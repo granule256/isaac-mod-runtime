@@ -350,6 +350,13 @@ int RepentogonMenuManagerSetInputMask(lua_State* state) {
     return 0;
 }
 
+int RepentogonMenuManagerGetInputMask(lua_State* state) {
+    RequireGameThread(state, "MenuManager.GetInputMask");
+    static_cast<void>(RequireMenuManager(state));
+    lua_pushinteger(state, g_InputMask);
+    return 1;
+}
+
 bool RepentogonMenuManagerInputMaskAllows(
     std::uint32_t buttonAction) noexcept {
     if (!g_InputMaskEnabled || g_InputMaskSuspended) return true;

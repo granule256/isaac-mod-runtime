@@ -35,6 +35,7 @@
 #include "interfaces/lua/lua_integer_argument.hpp"
 #include "interfaces/lua/owner_binding.hpp"
 #include "interfaces/lua/object_identity_registry.hpp"
+#include "interfaces/lua/repentogon_environment.hpp"
 #include "interfaces/lua/repentogon_room_mutations.hpp"
 
 #include "game_observer.hpp"
@@ -4749,6 +4750,18 @@ bool TryWriteGameMutableScalar(lua_State* state) noexcept {
 int IgnoredObjectFieldWrite(lua_State* state) {
     const char* key=lua_tostring(state,2);
     const char* owner=luaL_testudata(state,1,LuaRuntime::kGameMetatable)?"Game":luaL_testudata(state,1,LuaRuntime::kLevelMetatable)?"Level":nullptr;
+    if (owner && std::strcmp(owner, "Game") == 0 && key &&
+        std::strcmp(key, "Difficulty") == 0 && RepentogonEnvironmentActive()) {
+        const auto difficulty = static_cast<std::int32_t>(luaL_checkinteger(state, 3));
+        if (difficulty < 0 || difficulty > 3) return 0;
+        std::uintptr_t game{};
+        if (!LuaRuntime::IsOnGameThread() || !ResolveCurrentLevel(&game) ||
+            !engine_memory::WriteField(game, kGameDifficultyOffset, difficulty,
+                                       engine_memory::EngineMemoryWritable)) {
+            return luaL_error(state, "Game difficulty is not writable");
+        }
+        return 0;
+    }
     if(owner && !std::strcmp(owner,"Level") && key && !std::strcmp(key,"EnterDoor")) {
         // PC setter @0x5699D0 is a plain i32 store. Native ChangeRoom's
         // @0x3D9E9C store proves the same slot used by the existing getter.
@@ -5554,5 +5567,33 @@ bool TransformScreenToWorldPosition(const float* screen, float* output) noexcept
     return true;
 }
 
+
+std::int32_t FindCustomItemPoolForCollectible(void* itemPool,
+                                            std::int32_t collectible) {
+    const auto count = xml_data::CountEntries(xml_data::XmlNodeType::ItemPool);
+    if (!count) return 0;
+    custom_pool::Bindings bindings{};
+#if defined(__SWITCH__)
+    bindings = CustomPoolBindings();
+#else
+    const auto* host = custom_pool::HostBindingsForTests();
+    if (!host) return 0;
+    bindings = *host;
+#endif
+    std::int32_t first{};
+    for (std::size_t order = 1; order <= count; ++order) {
+        const auto* record = xml_data::FindEntryByOrder(
+            xml_data::XmlNodeType::ItemPool, static_cast<int>(order));
+        if (!record || record->id < xml_data::kFirstCustomItemPoolId ||
+            (first && record->id >= first)) continue;
+        const auto* entry = custom_pool::AcquireNativePool(
+            itemPool, static_cast<std::uint32_t>(record->id), bindings);
+        if (!entry) continue;
+        for (auto* item = entry->pool.begin; item != entry->pool.end; ++item) {
+            if (item->itemId == collectible) { first = record->id; break; }
+        }
+    }
+    return first;
+}
 
 } // namespace isaac::runtime

@@ -1,6 +1,7 @@
 #include "interfaces/lua/repentogon_persistent_api.hpp"
 
 #include "interfaces/lua/repentogon_achievement_notification.hpp"
+#include "interfaces/lua/repentogon_callbacks.hpp"
 #include "interfaces/lua/isaac_api.hpp"
 #include "interfaces/lua/lua_integer_argument.hpp"
 #include "infrastructure/memory/engine_field_access.hpp"
@@ -45,6 +46,88 @@ std::uintptr_t PersistentObject(lua_State* state) {
     return object;
 }
 
+using NativeTryUnlock = bool (*)(std::uintptr_t, int);
+
+bool CallNativeUnlock(std::uintptr_t object, std::uintptr_t popupFlag,
+                      int id, bool force, NativeTryUnlock call,
+                      bool* unlocked) {
+    std::uint8_t readonly{}, popupEnabled{};
+    if (force &&
+        (!engine_memory::ReadField(object, 1, &readonly,
+                                    engine_memory::EngineMemoryReadable) ||
+         !engine_memory::EngineMemoryWritable(object + 1, 1))) return false;
+    if (popupFlag &&
+        (!engine_memory::ReadAt(popupFlag, &popupEnabled,
+                                engine_memory::EngineMemoryReadable) ||
+         !engine_memory::EngineMemoryWritable(popupFlag, 1))) return false;
+
+    if (force && !engine_memory::WriteField(
+            object, 1, std::uint8_t{0}, engine_memory::EngineMemoryWritable))
+        return false;
+    if (popupFlag && !engine_memory::WriteAt(
+            popupFlag, std::uint8_t{0}, engine_memory::EngineMemoryWritable)) {
+        if (force) static_cast<void>(engine_memory::WriteField(
+            object, 1, readonly, engine_memory::EngineMemoryWritable));
+        return false;
+    }
+
+    *unlocked = call(object, id);
+    bool restored = true;
+    if (popupFlag) restored = engine_memory::WriteAt(
+        popupFlag, popupEnabled, engine_memory::EngineMemoryWritable);
+    if (force) restored = engine_memory::WriteField(
+        object, 1, readonly, engine_memory::EngineMemoryWritable) && restored;
+    return restored;
+}
+
+int UnlockNativeAchievement(lua_State* state, std::uintptr_t object,
+                            int id, bool force) {
+    auto entry = api100_native::Resolve(
+        state, {0x4393d0, kTryUnlockGuard}, g_TryUnlockEntry
+#if !defined(__SWITCH__)
+        , g_AchievementNativeTest.tryUnlock
+#endif
+    );
+#if defined(__SWITCH__)
+    // Call the verified original so 1476 is delivered after flags are restored.
+    entry = repentogon::OriginalAchievementTryUnlockEntry();
+#endif
+    if (!entry) return luaL_error(state, "Native achievement unlock is unavailable");
+
+    const bool skipPopup = lua_isboolean(state, 3) && lua_toboolean(state, 3);
+    std::uintptr_t popupFlag{};
+    if (skipPopup) {
+        std::uintptr_t manager{};
+#if defined(__SWITCH__)
+        std::uintptr_t slot{};
+        const auto base = LuaRuntime::EngineModuleBase();
+        if (!base || !engine_memory::ReadField(
+                base, kGameManagerGlobalSlotOffset, &slot,
+                engine_memory::EngineMemoryReadable) || !slot ||
+            !engine_memory::ReadAt(slot, &manager,
+                                  engine_memory::EngineMemoryReadable))
+            return luaL_error(state, "Achievement popup manager is unavailable");
+#else
+        manager = g_AchievementNativeTest.manager;
+#endif
+        // Manager::ShowAchievement @0x3fa150 tests this byte before enqueuing.
+        constexpr std::uintptr_t popupEnabledOffset = 0x36509;
+        if (!manager || manager > UINTPTR_MAX - popupEnabledOffset)
+            return luaL_error(state, "Achievement popup manager is unavailable");
+        popupFlag = manager + popupEnabledOffset;
+    }
+
+    bool unlocked{};
+    const bool restored = CallNativeUnlock(
+        object, popupFlag, id, force,
+        engine_call::AsFunction<NativeTryUnlock>(entry), &unlocked);
+    if (!restored)
+        return luaL_error(state, "Native achievement unlock flags are unavailable");
+    if (unlocked) repentogon::DispatchAchievementUnlocked(id);
+    lua_pushboolean(state, unlocked);
+    return 1;
+}
+
 int UnlockCustomAchievement(lua_State* state, int id,
                             const xml_data::XmlRecord& record) {
     bool unlocked{};
@@ -71,9 +154,11 @@ int UnlockCustomAchievement(lua_State* state, int id,
         if (PumpRepentogonAchievementNotifications(state) < 0) {
             // Pump has returned, so its std::string locals are already gone.
             // The error object is the only extra value on the Lua stack.
+            repentogon::DispatchAchievementUnlocked(id);
             return lua_error(state);
         }
     }
+    if (changed) repentogon::DispatchAchievementUnlocked(id);
     lua_pushboolean(state, changed);
     return 1;
 }
@@ -126,14 +211,7 @@ int RepentogonPersistentGameDataTryUnlock(lua_State* state) {
         return 1;
     }
     if (id < xml_data::kFirstCustomAchievementId) {
-        const auto entry = api100_native::Resolve(state, {0x4393d0, kTryUnlockGuard}, g_TryUnlockEntry
-#if !defined(__SWITCH__)
-            , g_AchievementNativeTest.tryUnlock
-#endif
-        );
-        const auto call = engine_call::AsFunction<bool (*)(std::uintptr_t, int)>(entry);
-        lua_pushboolean(state, call(object, id));
-        return 1;
+        return UnlockNativeAchievement(state, object, id, false);
     }
     const auto* record = xml_data::FindEntryById(xml_data::XmlNodeType::Achievement, id);
     std::uint8_t readonly{};
@@ -147,11 +225,10 @@ int RepentogonPersistentGameDataTryUnlock(lua_State* state) {
 }
 
 int RepentogonPersistentGameDataUnlock(lua_State* state) {
-    static_cast<void>(PersistentObject(state));
+    const auto object = PersistentObject(state);
     const int id = static_cast<int>(luaL_checkinteger(state, 2));
     if (id >= 1 && id <= 637) {
-        return luaL_error(
-            state, "PersistentGameData:Unlock native force-unlock is unavailable");
+        return UnlockNativeAchievement(state, object, id, true);
     }
     if (id < xml_data::kFirstCustomAchievementId) {
         lua_pushboolean(state, false);

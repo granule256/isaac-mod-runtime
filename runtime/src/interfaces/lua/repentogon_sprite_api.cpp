@@ -93,12 +93,13 @@ constexpr std::uintptr_t kNullFramePosOffset = 0x00;
 constexpr std::uintptr_t kNullFrameScaleOffset = 0x10;
 constexpr std::uintptr_t kNullFrameColorOffset = 0x18;
 constexpr std::uintptr_t kNullFrameRotationOffset = 0x44;
-constexpr std::uintptr_t kNullFrameVisibleOffset = 0x48;
+constexpr std::uintptr_t kNullFrameVisibleOffset = 0x0c;
 constexpr std::size_t kNullLayerStride = 0x18;
 constexpr std::uintptr_t kNullLayerFramesOffset = 0x08;
 constexpr std::uintptr_t kNullLayerCountOffset = 0x10;
 // AnmCache::read_nullframes_binary @0x15C04 uses a 0x54 stride and writes pos
-// +0, scale +0x10, ColorMod +0x18, rotation +0x44, and visible +0x48.
+// +0, visible +0x0c, scale +0x10, ColorMod +0x18, rotation +0x44, and
+// interpolated +0x48. Entity::get_null_offset @0x65FE4 checks visible +0x0c.
 // Entity::get_null_offset @0x65FE4 and get_null_capsule @0x66094 consume the
 // same vectors. AnimationState::GetNullFrame(int) @0xB008
 // walks AnimationData's 0x18-byte null-layer records at +0x28/+0x30; each

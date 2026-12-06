@@ -20,6 +20,28 @@ inline constexpr char kRoomMetatable[] = "IsaacRuntime.Room";
 inline constexpr char kGridEntityMetatable[] = "IsaacRuntime.GridEntity";
 // `Room:GetDoor(slot)` 的返回值（同时是 `GridEntity`，见 `DoorHandle` 的说明）。
 inline constexpr char kGridEntityDoorMetatable[] = "IsaacRuntime.GridEntityDoor";
+// REPENTOGON downcast identities. Each keeps the same one-pointer handle layout
+// and delegates indexing to the base GridEntity implementation.
+inline constexpr char kGridEntityDecorationMetatable[] = "IsaacRuntime.GridEntityDecoration";
+inline constexpr char kGridEntityFireMetatable[] = "IsaacRuntime.GridEntityFire";
+inline constexpr char kGridEntityGravityMetatable[] = "IsaacRuntime.GridEntityGravity";
+inline constexpr char kGridEntityLockMetatable[] = "IsaacRuntime.GridEntityLock";
+inline constexpr char kGridEntityStairsMetatable[] = "IsaacRuntime.GridEntityStairs";
+inline constexpr char kGridEntityStatueMetatable[] = "IsaacRuntime.GridEntityStatue";
+inline constexpr char kGridEntityTeleporterMetatable[] = "IsaacRuntime.GridEntityTeleporter";
+inline constexpr char kGridEntityWallMetatable[] = "IsaacRuntime.GridEntityWall";
+inline constexpr char kGridEntityWebMetatable[] = "IsaacRuntime.GridEntityWeb";
+inline constexpr const char* kGridEntitySubtypeMetatables[] = {
+    kGridEntityDecorationMetatable,
+    kGridEntityFireMetatable,
+    kGridEntityGravityMetatable,
+    kGridEntityLockMetatable,
+    kGridEntityStairsMetatable,
+    kGridEntityStatueMetatable,
+    kGridEntityTeleporterMetatable,
+    kGridEntityWallMetatable,
+    kGridEntityWebMetatable,
+};
 // 地基二期新增（`Level` 的三个房间描述符 API 的返回值）。
 inline constexpr char kRoomDescriptorMetatable[] = "IsaacRuntime.RoomDescriptor";
 inline constexpr char kRoomDescriptorListMetatable[] = "IsaacRuntime.RoomDescriptorList";

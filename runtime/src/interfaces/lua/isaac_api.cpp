@@ -10566,8 +10566,8 @@ bool IsLiveGridEntityPointer(std::uintptr_t candidate) noexcept {
 // 判据只有这一份：`remaining_api.cpp` 的 `GridEntityArgument`（手写处理器用）现在转发到这里，
 //   `FieldReceipt::GridEntity`（数据行的接收者）也用它 —— 之前前者是"两张元表各测一次"的唯一一份，
 //   数据行要用就得再抄一遍（本项目点名的"第二份判据"风险）。
-// 接受两张元表：`GridEntity`（`GridEntityHandle`）与 `GridEntityDoor`（`DoorHandle`，
-// 门多记一个自己的槽位 ⇒ 另一个结构体）。
+// 接受基类、门与 REPENTOGON 的九个子类元表。除门多记一个槽位外，其余视图
+// 都复用 `GridEntityHandle` 的单指针布局。
 void* GridEntityHandleArgument(lua_State* state, int index) noexcept {
     if (state == nullptr) {
         return nullptr;
@@ -10577,6 +10577,11 @@ void* GridEntityHandleArgument(lua_State* state, int index) noexcept {
     }
     if (void* raw = luaL_testudata(state, index, LuaRuntime::kGridEntityDoorMetatable)) {
         return static_cast<LuaRuntime::DoorHandle*>(raw)->entity;
+    }
+    for (const char* metatable : LuaRuntime::kGridEntitySubtypeMetatables) {
+        if (void* raw = luaL_testudata(state, index, metatable)) {
+            return static_cast<LuaRuntime::GridEntityHandle*>(raw)->entity;
+        }
     }
     return nullptr;
 }

@@ -471,7 +471,7 @@ struct CategoryState {
 };
 
 struct Store {
-    CategoryState categories[7];
+    CategoryState categories[8];
 };
 
 Store* g_store = nullptr;
@@ -493,6 +493,8 @@ int CategoryIndex(XmlNodeType type) noexcept {
             return 5;
         case XmlNodeType::ItemPool:
             return 6;
+        case XmlNodeType::CraftingRecipe:
+            return 7;
         default:
             return -1;
     }
@@ -514,6 +516,8 @@ XmlNodeType NodeTypeFor(XmlDataFileKind kind) noexcept {
             return XmlNodeType::Achievement;
         case XmlDataFileKind::ItemPools:
             return XmlNodeType::ItemPool;
+        case XmlDataFileKind::CraftingRecipes:
+            return XmlNodeType::CraftingRecipe;
     }
     return XmlNodeType::Mod;
 }
@@ -534,6 +538,8 @@ const char* ExpectedRoot(XmlNodeType type) noexcept {
             return "achievements";
         case XmlNodeType::ItemPool:
             return "ItemPools";
+        case XmlNodeType::CraftingRecipe:
+            return "recipes";
         default:
             return nullptr;
     }
@@ -713,7 +719,7 @@ bool AddRecord(XmlDataFileKind kind, XmlRecord record, bool isContent,
         AddEntity(&g_store->categories[CategoryIndex(type)], std::move(record), isContent);
     } else if (type == XmlNodeType::Challenge || type == XmlNodeType::Backdrop ||
                type == XmlNodeType::GiantBook || type == XmlNodeType::Achievement ||
-               type == XmlNodeType::Player) {
+               type == XmlNodeType::Player || type == XmlNodeType::CraftingRecipe) {
         ApplySource(&record, sourceId);
         if (type == XmlNodeType::Player) ProcessPlayerAttributes(&record, translator);
         if (type == XmlNodeType::Backdrop) ProcessBackdropName(&record);

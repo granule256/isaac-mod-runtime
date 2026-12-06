@@ -150,6 +150,13 @@ struct EngineEntries {
     OpenVirtualKeyboardFn openKeyboard{nullptr};
 };
 
+using RegisteredMacroDispatcher = bool (*)(const char*, std::size_t) noexcept;
+inline RegisteredMacroDispatcher g_RegisteredMacroDispatcher{};
+
+inline void SetRegisteredMacroDispatcher(RegisteredMacroDispatcher dispatcher) noexcept {
+    g_RegisteredMacroDispatcher = dispatcher;
+}
+
 // 系统软键盘参数块。布局来自 `Console::ShowKeyboard` 的反汇编（引擎自己那份配方），
 // 由 `static_assert` 钉在 0x30 字节（改错就对不上，编译期就红）。
 struct VirtualKeyboardParams {
@@ -692,7 +699,12 @@ struct ExecutionOutcome {
         // 必须恢复外层重定向，否则外层后续print会漏出返回串。
         std::uintptr_t previousOutput{};
         std::memcpy(&previousOutput,core.consoleObject+0x150,sizeof(previousOutput));
-        entries.runCommand(core.consoleObject, commandString, core.outputString, nullptr);
+        const auto outputAddress = engine_memory::AddressOf(core.outputString);
+        std::memcpy(core.consoleObject+0x150,&outputAddress,sizeof(outputAddress));
+        const bool macroHandled = g_RegisteredMacroDispatcher &&
+            g_RegisteredMacroDispatcher(command, length);
+        if (!macroHandled)
+            entries.runCommand(core.consoleObject, commandString, core.outputString, nullptr);
         std::memcpy(core.consoleObject+0x150,&previousOutput,sizeof(previousOutput));
     }
     const std::size_t after = EngineStringSize(core.outputString);

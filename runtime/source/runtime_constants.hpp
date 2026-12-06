@@ -1866,6 +1866,22 @@ inline constexpr uintptr_t kGridEntity_PoopVtableOffset = 0xA37C70;
 inline constexpr uintptr_t kGridEntity_PressurePlateVtableOffset = 0xA37CF8;
 inline constexpr uintptr_t kGridEntity_SpikesVtableOffset = 0xA37E08;
 
+// REPENTOGON GridEntity subtype downcasts. The nine `_ZTV` symbols are defined
+// in the fixed Repentance.nro and each runtime pointer is `_ZTV + 0x10` under
+// the Itanium ABI (same formula as the seven constants above).
+//   Decoration 0xA37900  Fire 0xA37A40  Gravity 0xA37AC8  Lock 0xA37B50
+//   Stairs     0xA37E80  Statue 0xA37F08  Teleporter 0xA38000
+//   Wall       0xA38198  Web 0xA38220
+inline constexpr uintptr_t kGridEntity_DecorationVtableOffset = 0xA37910;
+inline constexpr uintptr_t kGridEntity_FireVtableOffset = 0xA37A50;
+inline constexpr uintptr_t kGridEntity_GravityVtableOffset = 0xA37AD8;
+inline constexpr uintptr_t kGridEntity_LockVtableOffset = 0xA37B60;
+inline constexpr uintptr_t kGridEntity_StairsVtableOffset = 0xA37E90;
+inline constexpr uintptr_t kGridEntity_StatueVtableOffset = 0xA37F18;
+inline constexpr uintptr_t kGridEntity_TeleporterVtableOffset = 0xA38010;
+inline constexpr uintptr_t kGridEntity_WallVtableOffset = 0xA381A8;
+inline constexpr uintptr_t kGridEntity_WebVtableOffset = 0xA38230;
+
 
 // ---- `GridEntity` 子类的 vtable 偏移（7 条转换要用）----------------------
 //

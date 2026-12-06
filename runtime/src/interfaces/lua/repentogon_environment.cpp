@@ -3,6 +3,10 @@
 #include "interfaces/lua/repentogon_batch_player.hpp"
 #include "interfaces/lua/repentogon_callbacks.hpp"
 #include "interfaces/lua/repentogon_entity_bomb_api.hpp"
+#include "interfaces/lua/repentogon_entity_config_api.hpp"
+#include "interfaces/lua/repentogon_grid_entity_api.hpp"
+#include "interfaces/lua/repentogon_history_api.hpp"
+#include "interfaces/lua/repentogon_room_level_api.hpp"
 #include "interfaces/lua/repentogon_color_modifier_api.hpp"
 #include "interfaces/lua/repentogon_render_value_api.hpp"
 #include "interfaces/lua/repentogon_score_sheet_api.hpp"
@@ -196,7 +200,9 @@ const RepentogonCatalog& DefaultRepentogonCatalog() noexcept {
         &repentogon::kCallbackBatch, &kPlayerBatch, &kRepentogonStaticWorldBatch,
         &kRepentogonColorBatch, &kCapsuleBatch, &kRepentogonRenderValueBatch,
         &kRepentogonScoreSheetBatch, &kRepentogonGameStateApiBatch,
-        &kRepentogonWeaponMethodsBatch, &kRepentogonEntityBombBatch};
+        &kRepentogonWeaponMethodsBatch, &kRepentogonEntityBombBatch,
+        &kRepentogonGridEntityBatch, &kRepentogonHistoryBatch,
+        &kRepentogonEntityConfigBatch, &kRepentogonRoomLevelBatch};
     static constexpr RepentogonCatalog catalog{nullptr,std::size(batches),"0.0.0",batches};
     static constexpr RepentogonCatalog empty{};
     return repentogon::HasNativePortAvailable()?catalog:empty;

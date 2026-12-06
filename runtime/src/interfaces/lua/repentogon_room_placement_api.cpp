@@ -80,7 +80,7 @@ constexpr std::array<std::uint8_t, 16> kGridEntityDoorSetRoomTypesGuard = {
 constexpr std::uintptr_t kGridEntityDoorPlayAnimationOffset = 0x3840ac;
 constexpr std::array<std::uint8_t, 16> kGridEntityDoorPlayAnimationGuard = {
     0xff, 0x03, 0x02, 0xd1, 0xfd, 0x7b, 0x02, 0xa9,
-    0xfd, 0x83, 0x00, 0x91, 0xfc, 0x6f, 0x03, 0xa9,
+    0xfd, 0x83, 0x00, 0x91, 0xfb, 0x1b, 0x00, 0xf9,
 };
 constexpr std::uintptr_t kEntityRemoveOffset = 0x5d3e0;
 constexpr std::array<std::uint8_t, 16> kEntityRemoveGuard = {

@@ -269,6 +269,9 @@ int main() {
     const auto base = reinterpret_cast<std::uintptr_t>(module.data());
     Put(module, kGameOwnerGlobalSlotOffset, reinterpret_cast<std::uintptr_t>(&gamePointer));
     Put(room, 0x1f30, RepentogonColorModifierValue{8, 9, 10, 11, 12, 13});
+    Put(game, 0x345e5c, RepentogonColorModifierValue{1, 2, 3, 4, 5, 6});
+    Put(game, 0x345e74, RepentogonColorModifierValue{7, 8, 9, 10, 11, 12});
+    Put(game, 0x345e8c, RepentogonColorModifierValue{13, 14, 15, 16, 17, 18});
     const std::array<unsigned char, 16> setGuard{
         0x2d,0x08,0x40,0xf9,0x89,0xd0,0x8b,0x52,0x89,0x06,0xa0,0x72,0x2b,0x30,0x40,0xa9};
     const std::array<unsigned char, 16> computeGuard{
@@ -287,6 +290,13 @@ int main() {
     const char* script = R"lua(
 local game = Game()
 local room = game:GetRoom()
+local current = game:GetCurrentColorModifier()
+assert(current.R == 1 and current.Contrast == 6)
+assert(game:GetTargetColorModifier().R == 7 and game:GetTargetColorModifier().Contrast == 12)
+assert(game:GetLerpColorModifier().R == 13 and game:GetLerpColorModifier().Contrast == 18)
+current.R = 42
+assert(game:GetCurrentColorModifier().R == 1)
+assert(not pcall(game.GetCurrentColorModifier, {}))
 game:SetColorModifier(ColorModifier(1,2,3,4,5,6))
 room:UpdateColorModifier(true, true, 1)
 room:UpdateColorModifier(false, false, 0.25)

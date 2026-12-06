@@ -65,6 +65,7 @@ int RepentogonEntityNPCTryThrow(lua_State* state);
 int RepentogonEntityNPCTrySplit(lua_State* state);
 int RepentogonEntityNPCUpdatePickupGhosts(lua_State* state);
 int RepentogonGridEntityHurtSurroundings(lua_State* state);
+int RepentogonGridEntityHurtDamage(lua_State* state);
 int RepentogonGridEntityRockRegisterRockDestroyed(lua_State* state);
 int RepentogonEntityTearMakeMultidimensionalCopy(lua_State* state);
 

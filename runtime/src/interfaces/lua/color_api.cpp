@@ -1,10 +1,12 @@
 #include "interfaces/lua/api100_bindings.hpp"
 #include "interfaces/lua/color_api.hpp"
+#include "interfaces/lua/repentogon_environment.hpp"
 
 #include "interfaces/lua/owner_binding.hpp"
 
 #include "lua_object_handles.hpp"
 
+#include <cstdio>
 #include <cstring>
 
 extern "C" {
@@ -76,6 +78,68 @@ constexpr ColorConstant kColorConstants[] = {
     {"Transparent", 0.0f, 0.0f, 0.0f, 0.0f},
 };
 
+struct RepentogonColorPreset {
+    const char* name;
+    float red;
+    float green;
+    float blue;
+    float alpha;
+    float offsetRed;
+    float offsetGreen;
+    float offsetBlue;
+    float colorizeRed;
+    float colorizeGreen;
+    float colorizeBlue;
+    float colorizeAmount;
+};
+
+// Values are copied from REPENTOGON 03e04726 main_ex.lua. ProjectileCorpseClusterLight
+// intentionally follows the executable source (tint 4), not the generated page (tint 1).
+constexpr RepentogonColorPreset kRepentogonColorPresets[] = {
+    {"EmberFade", 0, 0, 0, 1.1F, 1, 0.514F, 0.004F, 0, 0, 0, 0},
+    {"LaserAlmond", 1, 1, 1, 1, 0, 0, 0, 5.6F, 5.2F, 3.8F, 1},
+    {"LaserChocolate", 1, 1, 1, 1, 0, 0, 0, 3, 1.7F, 1.7F, 1},
+    {"LaserCoal", 3, 3, 3, 1, -0.5F, -0.5F, -0.5F, 1.3F, 1.2F, 1.2F, 1},
+    {"LaserFireMind", 1, 1, 1, 1, 0, 0, 0, 5, 3, 1, 1},
+    {"LaserHoming", 1, 1, 1, 1, 0, 0, 0, 3, 1, 3.5F, 1},
+    {"LaserIpecac", 1, 1, 1, 1, 0, 0, 0, 1.8F, 3, 1, 1},
+    {"LaserMother", 1, 1, 1, 1, 0, 0, 0, 2, 2.2F, 1, 1},
+    {"LaserNumberOne", 1, 1, 1, 1, 0, 0, 0, 5, 4.9F, 1, 1},
+    {"LaserPoison", 1, 1, 1, 1, 0, 0, 0, 1.8F, 4, 1, 1},
+    {"LaserSoy", 1, 1, 1, 1, 0, 0, 0, 5.6F, 5, 4.2F, 1},
+    {"ProjectileCageBlue", 1, 1, 1, 1, 0, 0, 0, 0.8F, 1, 0.85F, 1},
+    {"ProjectileCorpseClusterDark", 1, 1, 1, 1, 0, 0, 0, 0.63F, 0.85F, 0.32F, 1},
+    {"ProjectileCorpseClusterLight", 4, 4, 4, 1, 0, 0, 0, 0.63F, 0.85F, 0.32F, 1},
+    {"ProjectileCorpseGreen", 1, 1, 1, 1, 0, 0, 0, 1.5F, 2, 1, 1},
+    {"ProjectileCorpsePink", 1, 1, 1, 1, 0, 0, 0, 4, 3.5F, 3.2F, 1},
+    {"ProjectileCorpseWhite", 1, 1, 1, 1, 0, 0, 0, 2.7F, 3, 2, 1},
+    {"ProjectileCorpseYellow", 1, 1, 1, 1, 0, 0, 0, 3.5F, 2.5F, 1, 1},
+    {"ProjectileFireWave", 1, 1, 1, 1, 1, 0.3F, 0, 0, 0, 0, 0},
+    {"ProjectileHoming", 1, 1, 1, 1, 0.26F, 0.05F, 0.4F, 0.8F, 0.15F, 1, 1},
+    {"ProjectileHushBlue", 1, 1, 1, 1, 0, 0.2F, 0.4F, 0, 0, 0, 0},
+    {"ProjectileHushGreen", 1, 1, 1, 1, 0.2F, 0.2F, 0, 0, 0, 0, 0},
+    {"ProjectileHushYellow", 1, 1, 1, 1, 0.4F, 0.2F, 0, 0, 0, 0, 0},
+    {"ProjectileIpecac", 1, 1, 1, 1, 0, 0, 0, 0.4F, 2, 0.5F, 1},
+    {"ProjectileMegaSatanBlack", 1, 1, 1, 1, 0, 0, 0, 0.6F, 0.6F, 0.6F, 1},
+    {"ProjectileMegaSatanWhite", 1, 1, 1, 1, 0, 0, 0, 2, 2, 2, 1},
+    {"ProjectileSoy", 1, 1, 1, 1, 0.8F, 0.7F, 0.5F, 1, 1, 1, 1},
+    {"ProjectileTar", 1, 1, 1, 1, 0, 0, 0, 0.5F, 0.5F, 0.5F, 1},
+    {"TearAlmond", 1.8F, 1.7F, 1, 1, 0, 0, 0, 0, 0, 0, 0},
+    {"TearChocolate", 0.33F, 0.18F, 0.18F, 1, 66.0F / 255.0F, 40.0F / 255.0F,
+     40.0F / 255.0F, 0, 0, 0, 0},
+    {"TearCoal", 0.2F, 0.09F, 0.065F, 1, 0, 0, 0, 0, 0, 0, 0},
+    {"TearCommonCold", 0.4F, 0.97F, 0.5F, 1, 0, 0, 0, 0, 0, 0, 0},
+    {"TearHoming", 0.4F, 0.15F, 0.38F, 1, 71.0F / 255.0F, 0, 116.0F / 255.0F,
+     0, 0, 0, 0},
+    {"TearIpecac", 0.5F, 0.9F, 0.4F, 1, 0, 0, 0, 0, 0, 0, 0},
+    {"TearNumberOne", 1, 1, 0, 1, 45.0F / 255.0F, 15.0F / 255.0F, 0, 0, 0, 0, 0},
+    {"TearScorpio", 50.0F / 255.0F, 1, 50.0F / 255.0F, 1, 0, 0, 0, 0, 0, 0, 0},
+    {"TearSerpentsKiss", 0.5F, 0.97F, 0.5F, 1, 0, 0, 0, 0, 0, 0, 0},
+    {"TearSoy", 1.5F, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0},
+    {"TearTar", 0.95F, 0.8F, 0.6F, 1, -150.0F / 255.0F, -150.0F / 255.0F,
+     -150.0F / 255.0F, 0, 0, 0, 0},
+};
+
 int ColorFirstArgument(lua_State* state) noexcept {
     if (lua_gettop(state) < 1 || !lua_istable(state, 1)) return 1;
     const int candidate = lua_absindex(state, 1);
@@ -113,6 +177,53 @@ void PushColorComponentTable(lua_State* state, const ColorHandle& color,
         lua_pushnumber(state, color.alpha);
         lua_setfield(state, -2, "A");
     }
+}
+
+void SetColorValue(ColorHandle* color, const RepentogonColorPreset& preset) noexcept {
+    *color = {};
+    color->red = preset.red;
+    color->green = preset.green;
+    color->blue = preset.blue;
+    color->alpha = preset.alpha;
+    color->offsetRed = preset.offsetRed;
+    color->offsetGreen = preset.offsetGreen;
+    color->offsetBlue = preset.offsetBlue;
+    color->colorizeRed = preset.colorizeRed;
+    color->colorizeGreen = preset.colorizeGreen;
+    color->colorizeBlue = preset.colorizeBlue;
+    color->colorizeAmount = preset.colorizeAmount;
+}
+
+int PushColorString(lua_State* state, const ColorHandle& color, bool bracketed) {
+    char buffer[320];
+    const int length = bracketed
+        ? std::snprintf(buffer, sizeof(buffer),
+                        "[Color: Tint %g %g %g %g | Colorize %g %g %g %g | Offset %g %g %g]",
+                        static_cast<double>(color.red), static_cast<double>(color.green),
+                        static_cast<double>(color.blue), static_cast<double>(color.alpha),
+                        static_cast<double>(color.colorizeRed),
+                        static_cast<double>(color.colorizeGreen),
+                        static_cast<double>(color.colorizeBlue),
+                        static_cast<double>(color.colorizeAmount),
+                        static_cast<double>(color.offsetRed),
+                        static_cast<double>(color.offsetGreen),
+                        static_cast<double>(color.offsetBlue))
+        : std::snprintf(buffer, sizeof(buffer),
+                        "Color: %g %g %g %g\nColorize: %g %g %g %g\nOffset: %g %g %g",
+                        static_cast<double>(color.red), static_cast<double>(color.green),
+                        static_cast<double>(color.blue), static_cast<double>(color.alpha),
+                        static_cast<double>(color.colorizeRed),
+                        static_cast<double>(color.colorizeGreen),
+                        static_cast<double>(color.colorizeBlue),
+                        static_cast<double>(color.colorizeAmount),
+                        static_cast<double>(color.offsetRed),
+                        static_cast<double>(color.offsetGreen),
+                        static_cast<double>(color.offsetBlue));
+    if (length < 0 || static_cast<std::size_t>(length) >= sizeof(buffer)) {
+        return luaL_error(state, "Color string representation is too long");
+    }
+    lua_pushlstring(state, buffer, static_cast<std::size_t>(length));
+    return 1;
 }
 
 }  // namespace
@@ -197,7 +308,29 @@ std::size_t AttachColorMethods(lua_State* state) noexcept {
     // `KColor` is read through `__index`, so it owns no method table of its own yet; the
     // catalog-driven attach still runs so a future method lands here without touching Lua
     // registration code.
-    return AttachApi100Methods(state,"Color") + AttachOwnerMethods(state,kColorOwner,kColorMethods,sizeof(kColorMethods)/sizeof(kColorMethods[0]));
+    std::size_t attached = AttachApi100Methods(state,"Color") +
+        AttachOwnerMethods(state,kColorOwner,kColorMethods,sizeof(kColorMethods)/sizeof(kColorMethods[0]));
+    // This family is registered while REPENTOGON is still building, before
+    // CompleteRepentogonEnvironment flips Active. The extension pointer is the
+    // available production-time signal; it remains null when REPENTOGON is disabled.
+    // Color and KColor intentionally share one class table, instance metatable, and
+    // userdata representation, so these REPENTOGON members are necessarily visible
+    // through both names while the extension is active.
+    if (g_LuaApiExtension != nullptr) {
+        lua_pushcfunction(state, ColorPrint);
+        lua_setfield(state, -2, "Print");
+        lua_pushcfunction(state, ColorToString);
+        lua_setfield(state, -2, "__tostring");
+        ++attached;
+        luaL_getmetatable(state, kColorMetatable);
+        if (lua_istable(state, -1)) {
+            lua_pushcfunction(state, ColorToString);
+            lua_setfield(state, -2, "__tostring");
+        }
+        lua_pop(state, 1);
+        ++attached;
+    }
+    return attached;
 }
 
 // `KColor` 类表的 `__index`：文档化的 9 个常量。每次读取都产出**新**的颜色值 —— 共享同一个
@@ -226,6 +359,28 @@ int KColorClassIndex(lua_State* state) {
         luaL_getmetatable(state, kColorMetatable);
         lua_setmetatable(state, -2);
         return 1;
+    }
+    // The same documented Color == KColor alias makes the REPENTOGON presets
+    // visible through both names once the environment is active.
+    if (RepentogonEnvironmentActive()) {
+        for (const RepentogonColorPreset& candidate : kRepentogonColorPresets) {
+            if (std::strcmp(candidate.name, field) != 0) {
+                continue;
+            }
+            auto* color = static_cast<ColorHandle*>(
+                lua_newuserdata(state, sizeof(ColorHandle)));
+            SetColorValue(color, candidate);
+            luaL_getmetatable(state, kColorMetatable);
+            lua_setmetatable(state, -2);
+            // REPENTOGON stores one preset object in the class table. Cache our value the
+            // same way so later lookups are stable and avoid another userdata allocation.
+            const int self = lua_absindex(state, 1);
+            const int value = lua_absindex(state, -1);
+            lua_pushvalue(state, 2);
+            lua_pushvalue(state, value);
+            lua_rawset(state, self);
+            return 1;
+        }
     }
     lua_pushnil(state);
     return 1;
@@ -281,6 +436,18 @@ int ColorGetOffset(lua_State* state) {
     lua_pushnumber(state, color->offsetBlue);
     lua_setfield(state, -2, "B");
     return 1;
+}
+
+int ColorToString(lua_State* state) {
+    return PushColorString(state, *RequireColorArgument(state, 1), true);
+}
+
+int ColorPrint(lua_State* state) {
+    auto* color = RequireColorArgument(state, 1);
+    lua_getglobal(state, "print");
+    static_cast<void>(PushColorString(state, *color, false));
+    static_cast<void>(lua_pcall(state, 1, 0, 0));
+    return 0;
 }
 
 int ColorMultiply(lua_State* state) {

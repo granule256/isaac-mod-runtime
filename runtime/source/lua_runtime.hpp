@@ -38,6 +38,7 @@ enum class LuaInitResult : u32 {
 LuaInitResult Initialize();
 bool UnloadManifestMods() noexcept;
 void DispatchExecuteCommand(const isaac::runtime::ConsoleCommandView&) noexcept;
+bool DispatchRegisteredConsoleMacro(const char*, std::size_t) noexcept;
 LuaInitResult InitializeFromBuffer(const char* script, std::size_t length, const char* chunkName);
 #if !defined(EXL_DIAGNOSTIC_STAGE) || EXL_DIAGNOSTIC_STAGE == 13
 // 幂等建立共享Lua运行时，不额外注册菜单模组；函数名沿用历史接口。
@@ -310,6 +311,19 @@ struct InputActionOutcome {
 [[nodiscard]] InputActionOutcome DispatchLogicalInputAction(std::uint32_t luaAction,
                                                             std::int32_t inputHook,
                                                             std::uintptr_t entity);
+// Direct KAGE menu queries have no Entity argument. A higher Manager query
+// uses this scope while forwarding, so its KAGE callee cannot dispatch twice.
+class ForwardedInputQueryScope {
+public:
+    ForwardedInputQueryScope() noexcept;
+    ~ForwardedInputQueryScope();
+    ForwardedInputQueryScope(const ForwardedInputQueryScope&) = delete;
+    ForwardedInputQueryScope& operator=(const ForwardedInputQueryScope&) = delete;
+private:
+    bool active_{};
+};
+[[nodiscard]] InputActionOutcome DispatchMenuInputAction(
+    std::uint32_t action, std::uint32_t controllerIndex, std::int32_t inputHook);
 
 // --- `Input` 类读取必须绕开上面那条覆盖 -----------------------------
 //

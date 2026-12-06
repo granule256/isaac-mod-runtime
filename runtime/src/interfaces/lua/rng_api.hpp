@@ -25,6 +25,12 @@ int RepentogonRngPrevious(lua_State* state);
 int RepentogonRngPhantomPrevious(lua_State* state);
 int RepentogonRngPhantomInt(lua_State* state);
 int RepentogonRngPhantomFloat(lua_State* state);
+int RepentogonRngGetShiftIdx(lua_State* state);
+int RepentogonRngRandomVector(lua_State* state);
+int RepentogonRngPhantomVector(lua_State* state);
+#if !defined(__SWITCH__)
+void SetRepentogonRngVectorTestBinding(std::uintptr_t address) noexcept;
+#endif
 
 // Registers the `RNG` owner methods (SetSeed / Next) from the API catalog.
 //

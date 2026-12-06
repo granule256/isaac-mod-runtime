@@ -1,4 +1,4 @@
-"""Partial PersistentGameData:Unlock: custom force only; native force stays unavailable."""
+"""PersistentGameData unlocks preserve native flags and notification ordering."""
 import subprocess
 import tempfile
 import unittest
@@ -16,6 +16,7 @@ COMPILE_FLAGS = (
 DRIVER = r'''
 #include "interfaces/lua/repentogon_persistent_api.hpp"
 #include "interfaces/lua/repentogon_achievement_notification.hpp"
+#include "interfaces/lua/repentogon_callbacks.hpp"
 #include "interfaces/lua/api100_native.hpp"
 #include "interfaces/lua/isaac_api.hpp"
 #include "ports/save_file_port.hpp"
@@ -43,6 +44,29 @@ static unsigned queueCalls{}, pumpCalls{}, resetCalls{};
 static bool persistedBeforeQueue = true;
 static bool failPump = false;
 static std::vector<int> eventOrder;
+static bool nativeUnlocked{};
+static unsigned nativeCallbacks{};
+static unsigned char manager[0x36510]{};
+static unsigned nativePopupFlag{};
+
+static bool NativeTryUnlock(std::uintptr_t object, int id) {
+    assert(object == reinterpret_cast<std::uintptr_t>(persistent));
+    nativePopupFlag = manager[0x36509];
+    if (persistent[1] || id != 2 || nativeUnlocked) return false;
+    nativeUnlocked = true;
+    return true;
+}
+
+namespace isaac::runtime::repentogon {
+Result Dispatch(const Event& event) noexcept {
+    if (event.id == 1476 && event.first == 2) {
+        assert(persistent[1] == 1);
+        assert(manager[0x36509] == 1);
+        ++nativeCallbacks;
+    }
+    return {};
+}
+}
 
 namespace isaac::runtime {
 struct Files : ISaveFilePort {
@@ -116,7 +140,7 @@ int ReportAndRecordLuaError(lua_State* state, const char* format, ...) {
 }
 
 namespace isaac::runtime::api100_native {
-std::uintptr_t Resolve(lua_State*, const Entry&, Cache&, std::uintptr_t) { return 0; }
+std::uintptr_t Resolve(lua_State*, const Entry&, Cache&, std::uintptr_t host) { return host; }
 }
 
 namespace isaac::runtime::xml_data {
@@ -206,8 +230,17 @@ int main() {
     Run(L, "assert(not tryUnlock({},999))");
     Run(L, "assert(not unlock({},999))");
     persistent[1] = 1;
-    Run(L, "local ok,e=pcall(function() return unlock({},2) end);"
-           "assert(not ok and e=='PersistentGameData:Unlock native force-unlock is unavailable')");
+    manager[0x36509] = 1;
+    SetRepentogonAchievementNativeTestBindings({
+        0, reinterpret_cast<std::uintptr_t>(&NativeTryUnlock),
+        reinterpret_cast<std::uintptr_t>(manager)});
+    Run(L, "assert(not tryUnlock({},2))");
+    assert(!nativeUnlocked && nativeCallbacks == 0 && persistent[1] == 1);
+    Run(L, "assert(unlock({},2,true))");
+    assert(nativeUnlocked && nativeCallbacks == 1 && persistent[1] == 1);
+    assert(nativePopupFlag == 0 && manager[0x36509] == 1);
+    Run(L, "assert(not unlock({},2,true) and not unlock({},3,true))");
+    assert(nativeCallbacks == 1 && manager[0x36509] == 1);
     assert(persistent[1] == 1);
     persistent[1] = 0;
     Run(L, "assert(not unlock({},0) and not unlock({},-1))");
@@ -232,7 +265,7 @@ int main() {
 
 
 class PersistentUnlockTests(unittest.TestCase):
-    def test_custom_force_unlock_partial_native_rejected_without_mutating_readonly(self):
+    def test_native_and_custom_force_unlock_restore_readonly_before_callbacks(self):
         with tempfile.TemporaryDirectory(prefix="persistent-unlock-") as folder:
             folder = Path(folder)
             compatibility = folder / "compatibility"

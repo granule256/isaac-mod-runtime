@@ -6,6 +6,9 @@
 namespace isaac::runtime { struct EngineColorMod; struct RepentogonBatch; struct ExtendedCallbackState; struct Api600MultiShotParams; }
 
 namespace isaac::runtime::repentogon {
+inline constexpr std::uint32_t kPreRenderCallbackId = 1135;
+inline constexpr std::uint32_t kPreMusicPlayJingleCallbackId = 1094;
+
 constexpr bool UsesItemConfigCallbackFilter(std::uint32_t id) noexcept {
     return id == 1268 || id == 1269 || id == 1273 || id == 1274 ||
            (id >= 1281 && id <= 1284);
@@ -99,6 +102,7 @@ struct Event {
     std::uintptr_t lootList{}, lootRng{};
     EngineColorMod* color{};
     const NativeCallbackArguments* nativeArguments{};
+    Vector* outputVector{};
 };
 struct Result {
     bool hasBoolean{}, boolean{}, hasOffset{}; Vector offset{};
@@ -114,6 +118,17 @@ struct Result {
     bool hasColor{};
 };
 Result Dispatch(const Event&) noexcept;
+inline void DispatchAchievementUnlocked(std::int32_t achievement) noexcept {
+    NativeCallbackArguments arguments{};
+    arguments.AddInteger(achievement);
+    arguments.filterByFirst = true;
+    Event event{};
+    event.id = 1476;
+    event.kind = EventKind::NativeBatch2;
+    event.first = achievement;
+    event.nativeArguments = &arguments;
+    static_cast<void>(Dispatch(event));
+}
 const ExtendedCallbackState* FindCallbackState(std::uint32_t id) noexcept;
 bool Listening(std::uint32_t id) noexcept;
 struct NativePort {
@@ -122,7 +137,9 @@ struct NativePort {
     bool (*spriteAlive)(std::uintptr_t) noexcept{};
     bool (*updatePaused)() noexcept{};
     void (*resetCustomCacheRun)() noexcept{};
+    std::uintptr_t (*achievementTryUnlockOriginal)() noexcept{};
 };
+std::uintptr_t OriginalAchievementTryUnlockEntry() noexcept;
 bool UpdatePaused() noexcept;
 bool HasSpriteValidator() noexcept;
 bool CallbackSpriteAlive(std::uintptr_t) noexcept;

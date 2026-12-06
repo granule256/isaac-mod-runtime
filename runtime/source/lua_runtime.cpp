@@ -3046,6 +3046,7 @@ std::uintptr_t RngSetSeedThunk() noexcept {
 namespace {
 // 嵌套计数（> 0 = 正在直读）。游戏线程单线程访问；用原子只是与相邻状态同形。
 std::atomic<std::uint32_t> g_RawEngineInputQueryDepth{0};
+std::atomic<std::uint32_t> g_ForwardedInputQueryDepth{0};
 
 bool RawInputActionPressedShell(void* manager, std::uint32_t action, std::uint32_t controller,
                                 void* out) {
@@ -3082,6 +3083,15 @@ RawEngineInputQueryScope::RawEngineInputQueryScope() noexcept {
 
 RawEngineInputQueryScope::~RawEngineInputQueryScope() noexcept {
     g_RawEngineInputQueryDepth.fetch_sub(1, std::memory_order_relaxed);
+}
+
+ForwardedInputQueryScope::ForwardedInputQueryScope() noexcept {
+    active_ = isaac::runtime::repentogon::Listening(1464);
+    if (active_) g_ForwardedInputQueryDepth.fetch_add(1, std::memory_order_relaxed);
+}
+
+ForwardedInputQueryScope::~ForwardedInputQueryScope() {
+    if (active_) g_ForwardedInputQueryDepth.fetch_sub(1, std::memory_order_relaxed);
 }
 
 // 返回直读壳（不是引擎胶水地址）—— 所有消费者（Lua 的 `Input.*`、每帧全动作
@@ -4636,6 +4646,7 @@ public:
     const char* textFilter{};
     std::size_t textFilterSize{};
     std::uintptr_t callbackLootListDestination{};
+    isaac::runtime::repentogon::Vector* callbackVectorDestination{};
     bool ownerBatch{false};
     void (*extendedReturn)(lua_State*,void*){};
     void* extendedContext{};
@@ -4689,6 +4700,7 @@ private:
         isaac::runtime::EngineColorMod* color = nullptr;
         int colorAnchor = 0;
         int lootListAnchor = 0;
+        int vectorAnchor = 0;
         if (self->argumentPacking == ArgumentPacking::InputAction) {
             // MC_INPUT_ACTION's fixed `(Entity, InputHook, ButtonAction)` pack. The filter is the
             // InputHook value already stored for the batch runner, so it does not need a second
@@ -4816,7 +4828,15 @@ private:
                     break;
                 case CallbackArgument::Kind::Vector:
                     // 渲染偏移（`Vector` userdata，与 `Room:GetRenderScrollOffset()` 给出的是同一种值类型）。
-                    isaac::runtime::PushLuaVector(state, argument.x, argument.y);
+                    if (index == 0 && self->callbackVectorDestination) {
+                        const auto* value = self->callbackVectorDestination;
+                        isaac::runtime::PushLuaVector(state, value->x, value->y);
+                        lua_pushvalue(state, -1);
+                        vectorAnchor = argumentRoot;
+                        lua_insert(state, vectorAnchor);
+                    } else {
+                        isaac::runtime::PushLuaVector(state, argument.x, argument.y);
+                    }
                     break;
                 case CallbackArgument::Kind::Float:
                     // PC 契约写的是 float（`Amount`）⇒ 压 number，不是 integer。
@@ -4856,6 +4876,10 @@ private:
             static_cast<int>(packedArgumentCount);
         lua_callk(state, argumentCount, collecting ? 1 : 0, 0, nullptr);
         if(color)static_cast<void>(isaac::runtime::FillEngineColorMod(state,colorAnchor,color));
+        if (vectorAnchor && self->callbackVectorDestination) {
+            const auto* value = isaac::runtime::RequireVectorArgument(state, vectorAnchor);
+            *self->callbackVectorDestination = {value->x, value->y};
+        }
         if(lootListAnchor&&self->callbackLootListDestination)
             static_cast<void>(isaac::runtime::MoveRepentogonPickupLootListToNative(
                 state,lootListAnchor,self->callbackLootListDestination));
@@ -5157,6 +5181,17 @@ void ParseRepentogonReturn(lua_State* state,void* opaque) {
         context.result.fourth=value(5,event.fourth);
         return;
     }
+    if (id == isaac::runtime::repentogon::kPreMusicPlayJingleCallbackId) {
+        if (lua_isboolean(state, -1)) {
+            context.result.hasBoolean = true;
+            context.result.boolean = lua_toboolean(state, -1) != 0;
+        } else if (lua_isinteger(state, -1)) {
+            // Match the upstream native int conversion before checking the track table.
+            context.result.hasInteger = true;
+            context.result.integer = static_cast<std::int32_t>(lua_tointeger(state, -1));
+        }
+        return;
+    }
     if(id==1034||id==1213) {
         if(lua_isboolean(state,-1)) {
             context.result.hasBoolean=true;
@@ -5189,7 +5224,8 @@ void ParseRepentogonReturn(lua_State* state,void* opaque) {
     }
     if(id==1222) {
         if(lua_isuserdata(state,-1)) {
-            const auto entity=isaac::runtime::EntityPointerArgument(state,-1);
+            const auto entity=isaac::runtime::EntityPointerArgument(
+                state,lua_absindex(state,-1));
             if(entity) {context.result.hasObject=true;context.result.object=entity;}
         }
         return;
@@ -5232,6 +5268,28 @@ void ParseRepentogonReturn(lua_State* state,void* opaque) {
         if(id!=1133&&!lua_isnumber(state,-1))return;
         context.result.hasNumber=true;
         context.result.number=static_cast<float>(lua_tonumber(state,-1));
+        return;
+    }
+    if (id == 1119 && lua_istable(state, -1)) {
+        context.result.hasTable = true;
+        const char* keys[] = {"HideItem", "HideOutline", "HideChargeBar"};
+        bool* values[] = {&context.result.firstFlag, &context.result.secondFlag,
+                          &context.result.thirdFlag};
+        for (std::size_t index = 0; index < 3; ++index) {
+            lua_pushstring(state, keys[index]);
+            lua_rawget(state, -2);
+            if (lua_isboolean(state, -1))
+                *values[index] = lua_toboolean(state, -1) != 0;
+            lua_pop(state, 1);
+        }
+        lua_pushliteral(state, "CropOffset");
+        lua_rawget(state, -2);
+        if (lua_isuserdata(state, -1)) {
+            const auto* value = isaac::runtime::RequireVectorArgument(state, -1);
+            context.result.hasOffset = true;
+            context.result.offset = {value->x, value->y};
+        }
+        lua_pop(state, 1);
         return;
     }
     if(id==1061) {
@@ -5410,6 +5468,7 @@ isaac::runtime::repentogon::Result DispatchRepentogonCallback(
             invoker.arguments.AddVector(event.offset->x,event.offset->y);
             invoker.arguments.AddFloat(event.scale);
             invoker.arguments.AddEntity(event.object);
+            invoker.callbackVectorDestination = event.outputVector;
             break;
         case EventKind::LegacyMultiShot:
             filter=event.first;
@@ -7672,6 +7731,15 @@ InputActionOutcome DispatchInputAction(std::uint32_t action, std::uint32_t contr
                                       inputHook, entity);
 }
 
+InputActionOutcome DispatchMenuInputAction(std::uint32_t action,
+    std::uint32_t controllerIndex, std::int32_t inputHook) {
+    if (!isaac::runtime::repentogon::Listening(1464) ||
+        g_ForwardedInputQueryDepth.load(std::memory_order_relaxed) ||
+        IsRawEngineInputQuery() || !IsOnGameThread() || RepentogonGameplayScene())
+        return {};
+    return DispatchInputAction(action, controllerIndex, inputHook, 0);
+}
+
 InputActionOutcome DispatchLogicalInputAction(std::uint32_t luaAction,
                                                std::int32_t inputHook, std::uintptr_t entity) {
     InputActionOutcome outcome{};
@@ -8501,9 +8569,16 @@ bool ClosingForModReload() noexcept {
 #include "interfaces/lua/console_autocomplete.hpp"
 #include "infrastructure/console/console_bridge.hpp"
 #include "infrastructure/console/console_clear.hpp"
+#include "domain/console/console_commands.hpp"
 namespace LuaRuntime {
 namespace {
 const isaac::runtime::ConsoleCommandView* s_ActiveConsoleCommand{};
+constexpr std::uint32_t kMaximumConsoleCommandDepth = 32;
+#if !defined(__SWITCH__)
+using ConsoleMacroRunnerForHostTesting = bool (*)(const char*,std::size_t,void*);
+ConsoleMacroRunnerForHostTesting g_ConsoleMacroRunnerForHostTesting{};
+void* g_ConsoleMacroRunnerUserForHostTesting{};
+#endif
 struct ConsoleAutocompleteRequest {
     const char* command{};
     std::size_t commandLength{};
@@ -8515,6 +8590,75 @@ struct ConsoleAutocompleteRequest {
 };
 bool ConsoleTokenEquals(const char* text,std::size_t length,const char* wanted) noexcept {
     return length==std::strlen(wanted) && std::memcmp(text,wanted,length)==0;
+}
+struct ConsoleMacroExecution {
+    isaac::runtime::console::EngineEntries entries{};
+    std::uintptr_t base{};
+    bool nativeReady{};
+};
+int ExecuteRegisteredConsoleMacro(lua_State* state) {
+    const auto* view=s_ActiveConsoleCommand;
+    if(!view)return luaL_error(state,"console macro has no active command");
+
+    const char* name{};std::size_t nameLength{};
+    if(view->count<2 || !isaac::runtime::ReadConsoleToken(*view,1,&name,&nameLength)) {
+        constexpr char message[]="Macro name is missing.\n";
+        static_cast<void>(WriteActiveConsoleOutput(message,sizeof(message)-1));
+        return 0;
+    }
+
+    const auto& macros=isaac::runtime::console::ConsoleRegisteredMacros();
+    const auto selected=std::find_if(
+        macros.begin(),macros.end(),
+        [name,nameLength](const isaac::runtime::console::ConsoleMacro& macro) {
+            return macro.name.size()==nameLength &&
+                std::memcmp(macro.name.data(),name,nameLength)==0;
+        });
+    if(selected==macros.end()) {
+        constexpr char message[]="No macro with that name.\n";
+        static_cast<void>(WriteActiveConsoleOutput(message,sizeof(message)-1));
+        return 0;
+    }
+
+    if(isaac::runtime::console::Storage().executionDepth>
+       kMaximumConsoleCommandDepth) {
+        constexpr char message[]="Console command recursion limit reached.\n";
+        static_cast<void>(WriteActiveConsoleOutput(message,sizeof(message)-1));
+        return 0;
+    }
+
+    ConsoleMacroExecution execution{};
+#if !defined(__SWITCH__)
+    if(!g_ConsoleMacroRunnerForHostTesting) {
+#endif
+        execution.base=EngineModuleBase();
+        execution.nativeReady=execution.base &&
+            isaac::runtime::console::ResolveConsoleEntries(
+                execution.base,kGameModuleRangeCheckSize,&execution.entries);
+        if(!execution.nativeReady) {
+            constexpr char message[]="Console macro execution is unavailable.\n";
+            static_cast<void>(WriteActiveConsoleOutput(message,sizeof(message)-1));
+            return 0;
+        }
+#if !defined(__SWITCH__)
+    }
+#endif
+
+    for(const auto& command:selected->commands) {
+#if !defined(__SWITCH__)
+        if(g_ConsoleMacroRunnerForHostTesting) {
+            static_cast<void>(g_ConsoleMacroRunnerForHostTesting(
+                command.data(),command.size(),
+                g_ConsoleMacroRunnerUserForHostTesting));
+            continue;
+        }
+#endif
+        static_cast<void>(isaac::runtime::console::ExecuteCommand(
+            execution.entries,execution.base,command.data(),command.size()));
+    }
+    constexpr char message[]="Macro finished.\n";
+    static_cast<void>(WriteActiveConsoleOutput(message,sizeof(message)-1));
+    return 0;
 }
 #if !defined(EXL_DIAGNOSTIC_STAGE) || EXL_DIAGNOSTIC_STAGE == 13
 int ReloadModBody(lua_State* state){
@@ -8607,6 +8751,10 @@ int ExecuteCommandCallbackProtected(lua_State* state) {
     const char* token{};std::size_t length{};
     if(!isaac::runtime::ReadConsoleToken(*view,0,&token,&length))return luaL_error(state,"invalid native console token");
     const bool luaCommand=ConsoleTokenEquals(token,length,"lua") || ConsoleTokenEquals(token,length,"l");
+    if (ConsoleTokenEquals(token,length,"macro") ||
+        ConsoleTokenEquals(token,length,"m")) {
+        return ExecuteRegisteredConsoleMacro(state);
+    }
     if (ConsoleTokenEquals(token,length,"clear")) {
         if (!isaac::runtime::console::ClearVisibleConsole(view->console,
             isaac::runtime::console::ResolveClearHistory(EngineModuleBase())))
@@ -8701,6 +8849,42 @@ void DispatchExecuteCommand(const isaac::runtime::ConsoleCommandView& view) noex
     g_ErrorContextOwner=previousOwner;g_ErrorContextCallbackId=previousId;
     if(!previousGuard)isaac::runtime::EngineGuardLeaveDispatch();
 }
+
+bool DispatchRegisteredConsoleMacro(const char* text, std::size_t length) noexcept {
+    if (!text || !length || !IsOnGameThread() || !IsReady()) return false;
+    std::string_view command(text, length);
+    const auto first = command.find_first_not_of(" \t\r\n");
+    if (first == std::string_view::npos) return false;
+    command.remove_prefix(first);
+    const auto separator = command.find_first_of(" \t\r\n");
+    if (separator == std::string_view::npos) return false;
+    const auto verb = command.substr(0, separator);
+    if (verb != "macro" && verb != "m") return false;
+    command.remove_prefix(separator);
+    const auto nameStart = command.find_first_not_of(" \t\r\n");
+    if (nameStart == std::string_view::npos) return false;
+    command.remove_prefix(nameStart);
+    const auto name = command.substr(0, command.find_first_of(" \t\r\n"));
+    const auto& macros = isaac::runtime::console::ConsoleRegisteredMacros();
+    if (std::none_of(macros.begin(), macros.end(), [name](const auto& macro) {
+            return macro.name == name;
+        })) return false;
+    alignas(8) std::array<std::array<unsigned char, 24>, 2> tokens{};
+    if (!isaac::runtime::console::BuildBorrowedCommandString(
+            verb.data(), verb.size(), tokens[0].data()) ||
+        !isaac::runtime::console::BuildBorrowedCommandString(
+            name.data(), name.size(), tokens[1].data())) return false;
+    using Print = isaac::runtime::ConsoleCommandView::Print;
+    const auto print = isaac::runtime::engine_call::ResolveFunction<Print>(
+        EngineModuleBase(), kGameModuleRangeCheckSize,
+        isaac::runtime::console::native_panel::kPrintOffset,
+        isaac::runtime::console::native_panel::kPrintBytes,
+        &isaac::runtime::engine_memory::EngineMemoryReadable);
+    const isaac::runtime::ConsoleCommandView view{
+        tokens.data(), tokens.size(), isaac::runtime::console::Storage().consoleObject, print};
+    DispatchExecuteCommand(view);
+    return true;
+}
 bool DispatchConsoleAutocomplete(
     const char* command, std::size_t commandLength,
     const char* parameters, std::size_t parameterLength,
@@ -8737,6 +8921,14 @@ bool DispatchConsoleAutocomplete(
     if(!previousGuard)isaac::runtime::EngineGuardLeaveDispatch();
     return request.delivered;
 }
+
+#if !defined(__SWITCH__)
+void SetConsoleMacroRunnerForHostTesting(
+    bool (*runner)(const char*,std::size_t,void*),void* user) noexcept {
+    g_ConsoleMacroRunnerForHostTesting=runner;
+    g_ConsoleMacroRunnerUserForHostTesting=user;
+}
+#endif
 }
 
 namespace LuaRuntime {

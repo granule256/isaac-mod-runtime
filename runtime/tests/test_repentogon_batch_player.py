@@ -1191,11 +1191,11 @@ fails(function() player_hud:SetFlashRedHearts(1, 2) end)
     assert(g_lastInteger[static_cast<std::size_t>(
                Batch::PlayDelayedSFX)] == 123);
     assert(g_lastFloat[static_cast<std::size_t>(
-               Batch::PlayDelayedSFX)] == 7.0F);
+               Batch::PlayDelayedSFX)] == 1.75F);
     assert(g_lastInteger2[static_cast<std::size_t>(
-               Batch::PlayDelayedSFX)] == 3);
+               Batch::PlayDelayedSFX)] == 7);
     assert(g_lastInteger3[static_cast<std::size_t>(
-               Batch::PlayDelayedSFX)] == 1);
+               Batch::PlayDelayedSFX)] == 3);
     assert(g_calls[static_cast<std::size_t>(
                Batch::RerollAllCollectibles)] == 2);
     assert(g_lastBoolean[static_cast<std::size_t>(

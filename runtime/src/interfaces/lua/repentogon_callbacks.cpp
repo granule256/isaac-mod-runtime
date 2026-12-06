@@ -18,6 +18,7 @@
 #include "interfaces/lua/repentogon_sprite_api.hpp"
 #include "interfaces/lua/rplus_content_names.hpp"
 #include "interfaces/lua/repentogon_menu_world_api.hpp"
+#include "interfaces/lua/music_api.hpp"
 #include "interfaces/lua/repentogon_character_menu_api.hpp"
 #include "interfaces/lua/repentogon_color_modifier_api.hpp"
 #include "interfaces/lua/repentogon_item_overlay_api.hpp"
@@ -94,6 +95,7 @@ constexpr RepentogonCallbackBinding kCallbacks[]={
     {1089,"MC_PRE_SLOT_RENDER"},
     {1090,"MC_POST_SLOT_RENDER"},
     {1091,"MC_POST_PLAYERHUD_RENDER_HEARTS"},
+    {kPreMusicPlayJingleCallbackId,"MC_PRE_MUSIC_PLAY_JINGLE"},
     {1095,"MC_POST_TRIGGER_COLLECTIBLE_REMOVED"},
     {1096,"MC_POST_TRIGGER_TRINKET_ADDED"},
     {1098,"MC_POST_TRIGGER_WEAPON_FIRED"},
@@ -112,6 +114,7 @@ constexpr RepentogonCallbackBinding kCallbacks[]={
     {1131,"MC_PRE_DEVIL_APPLY_STAGE_PENALTY"},
     {1132,"MC_PRE_DEVIL_APPLY_SPECIAL_ITEMS"},
     {1133,"MC_POST_DEVIL_CALCULATE"},
+    {kPreRenderCallbackId,"MC_PRE_RENDER"},
     {1137,"MC_PRE_LEVEL_PLACE_ROOM"},
     {1160,"MC_PRE_PLAYER_UPDATE"},
     {1161,"MC_PRE_TEAR_UPDATE"},
@@ -256,6 +259,9 @@ constexpr RepentogonCallbackBinding kCallbacks[]={
     {1105,"MC_POST_WEAPON_FIRE"},
     {1075,"MC_POST_ITEM_OVERLAY_UPDATE"},
     {1139,"MC_POST_ITEM_OVERLAY_RENDER"},
+    {1140,"MC_POST_DISCHARGE_ACTIVE_ITEM"},
+    {1129,"MC_POST_FORCE_ADD_PILL_EFFECT"},
+    {1476,"MC_POST_ACHIEVEMENT_UNLOCK"},
     {1150,"MC_PRE_GET_LIGHTING_ALPHA"},
     {1151,"MC_PRE_RENDER_GRID_LIGHTING"},
     {1152,"MC_PRE_RENDER_ENTITY_LIGHTING"},
@@ -311,7 +317,7 @@ constexpr RepentogonCallbackBinding kCallbacks[]={
     {1495,"MC_POST_SHUFFLE_COSTUMES"},
 };
 constexpr auto kCallbackCount=sizeof(kCallbacks)/sizeof(kCallbacks[0]);
-static_assert(kCallbackCount==261);
+static_assert(kCallbackCount==266);
 constexpr RepentogonEnumBinding kEnums[]={
     {"AnimRenderFlags","GLITCH",1<<1},
     {"AnimRenderFlags","COLOROFFSET_CHAMPION",1<<4},
@@ -527,6 +533,8 @@ constexpr RepentogonApiBinding kApis[]={
       ApiMaturity::Experimental},RepentogonEntityNPCUpdatePickupGhosts},
     {{0x0E03006D,ApiDomain::Isaac,"GridEntity","HurtSurroundings",{},0,ThreadAffinity::ManagedCallback,
       ApiMaturity::Experimental},RepentogonGridEntityHurtSurroundings},
+    {{0x0E030070,ApiDomain::Isaac,"GridEntity","HurtDamage",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonGridEntityHurtDamage},
     {{0x0E03006E,ApiDomain::Isaac,"GridEntityRock","RegisterRockDestroyed",{},0,ThreadAffinity::ManagedCallback,
       ApiMaturity::Experimental},RepentogonGridEntityRockRegisterRockDestroyed},
     {{0x0E03006F,ApiDomain::Isaac,"EntityTear","MakeMultidimensionalCopy",{},0,ThreadAffinity::ManagedCallback,
@@ -679,6 +687,46 @@ constexpr RepentogonApiBinding kApis[]={
       ApiMaturity::Experimental},RepentogonMenuManagerSetColorModifier},
     {{0x02020001,ApiDomain::Game,"Game","IsPauseMenuOpen",{},0,ThreadAffinity::ManagedCallback,
       ApiMaturity::Experimental},RepentogonGameIsPauseMenuOpen},
+    {{0x02020003,ApiDomain::Game,"Game","GetPauseMenuState",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonGameGetPauseMenuState},
+    {{0x02020004,ApiDomain::Game,"Game","GetCurrentColorModifier",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonGameGetCurrentColorModifier},
+    {{0x02020005,ApiDomain::Game,"Game","GetTargetColorModifier",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonGameGetTargetColorModifier},
+    {{0x02020006,ApiDomain::Game,"Game","GetLerpColorModifier",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonGameGetLerpColorModifier},
+    {{0x0E024113,ApiDomain::Isaac,"MenuManager","GetCurrentColorModifier",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonMenuGetCurrentColorModifier},
+    {{0x0E024114,ApiDomain::Isaac,"MenuManager","GetTargetColorModifier",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonMenuGetTargetColorModifier},
+    {{0x0E024115,ApiDomain::Isaac,"MenuManager","GetColorModifierLerpAmount",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonMenuGetColorModifierLerpAmount},
+    {{0x0E024116,ApiDomain::Isaac,"MenuManager","GetInputMask",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonMenuManagerGetInputMask},
+    {{0x0E024117,ApiDomain::Isaac,"MenuManager","SetViewPosition",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonMenuManagerSetViewPosition},
+    {{0x0E024118,ApiDomain::Isaac,"MainMenu","GetGameMenuSprite",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonMainMenuGetGameMenuSprite},
+    {{0x0E024119,ApiDomain::Isaac,"MainMenu","GetSelectedElement",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonMainMenuGetSelectedElement},
+    {{0x0E02411A,ApiDomain::Isaac,"MainMenu","SetSelectedElement",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonMainMenuSetSelectedElement},
+    {{0x0E02411B,ApiDomain::Isaac,"MenuManager","SetActiveMenu",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonMenuManagerSetActiveMenu},
+    {{0x0E02411C,ApiDomain::Isaac,"MenuManager","GetShadowSprite",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonMenuManagerGetShadowSprite},
+    {{0x0601F201,ApiDomain::Music,"MusicManager","GetCurrentPitch",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonMusicGetCurrentPitch},
+    {{0x0601F202,ApiDomain::Music,"MusicManager","SetCurrentPitch",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonMusicSetCurrentPitch},
+    {{0x0601F203,ApiDomain::Music,"MusicManager","PlayJingle",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonMusicPlayJingle},
+    {{0x0601F204,ApiDomain::Music,"MusicManager","StopJingle",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonMusicStopJingle},
+    {{0x0601F205,ApiDomain::Music,"MusicManager","Crossfade",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonMusicCrossfade,nullptr,nullptr,true},
+    {{0x0601F206,ApiDomain::Music,"MusicManager","GetCurrentJingleID",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonMusicGetCurrentJingleID},
     {{0x0E024020,ApiDomain::Isaac,"NightmareScene","GetBackgroundSprite",{},0,ThreadAffinity::ManagedCallback,
       ApiMaturity::Experimental},RepentogonNightmareSceneGetBackgroundSprite},
     {{0x0E024021,ApiDomain::Isaac,"Isaac","GetCompletionMark",{},0,ThreadAffinity::ManagedCallback,
@@ -697,6 +745,12 @@ constexpr RepentogonApiBinding kApis[]={
       ApiMaturity::Experimental},RepentogonRngPhantomInt},
     {{0x07020006,ApiDomain::Rng,"RNG","PhantomFloat",{},0,ThreadAffinity::ManagedCallback,
       ApiMaturity::Experimental},RepentogonRngPhantomFloat},
+    {{0x07020007,ApiDomain::Rng,"RNG","GetShiftIdx",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonRngGetShiftIdx},
+    {{0x07020008,ApiDomain::Rng,"RNG","RandomVector",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonRngRandomVector},
+    {{0x07020009,ApiDomain::Rng,"RNG","PhantomVector",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonRngPhantomVector},
     {{0x03020001,ApiDomain::Level,"Level","GetDimension",{},0,ThreadAffinity::ManagedCallback,
       ApiMaturity::Experimental},RepentogonLevelGetDimension},
     {{0x03020002,ApiDomain::Level,"Level","SetStage",{},0,ThreadAffinity::ManagedCallback,
@@ -755,6 +809,12 @@ constexpr RepentogonApiBinding kApis[]={
       ApiMaturity::Experimental},RepentogonPauseMenuGetMyStuffSprite},
     {{0x0E02410F,ApiDomain::Isaac,"PauseMenu","GetCompletionMarksSprite",{},0,ThreadAffinity::ManagedCallback,
       ApiMaturity::Experimental},RepentogonPauseMenuGetCompletionMarksSprite},
+    {{0x0E024110,ApiDomain::Isaac,"PauseMenu","SetState",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonPauseMenuSetState},
+    {{0x0E024111,ApiDomain::Isaac,"PauseMenu","GetSelectedElement",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonPauseMenuGetSelectedElement},
+    {{0x0E024112,ApiDomain::Isaac,"PauseMenu","SetSelectedElement",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonPauseMenuSetSelectedElement},
     {{0x0E02000A,ApiDomain::Isaac,"EntityPlayer","GetDeadEyeCharge",{},0,ThreadAffinity::ManagedCallback,
       ApiMaturity::Experimental},RepentogonEntityPlayerGetDeadEyeCharge},
     {{0x0E02000B,ApiDomain::Isaac,"EntityPlayer","GetPurityState",{},0,ThreadAffinity::ManagedCallback,
@@ -1075,6 +1135,8 @@ constexpr RepentogonApiBinding kApis[]={
       ApiMaturity::Experimental},RepentogonEntitiesSaveStateVectorLen},
     {{0x0E027012,ApiDomain::Isaac,"EntitiesSaveStateVector","Clear",{},0,ThreadAffinity::ManagedCallback,
       ApiMaturity::Experimental},RepentogonEntitiesSaveStateVectorClear},
+    {{0x0E027013,ApiDomain::Isaac,"EntitiesSaveStateVector","GetByType",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonEntitiesSaveStateVectorGetByType},
     {{0x0E027020,ApiDomain::Isaac,"EntitiesSaveState","GetType",{},0,ThreadAffinity::ManagedCallback,
       ApiMaturity::Experimental},RepentogonEntitiesSaveStateGetType},
     {{0x0E027021,ApiDomain::Isaac,"EntitiesSaveState","GetVariant",{},0,ThreadAffinity::ManagedCallback,
@@ -1087,6 +1149,8 @@ constexpr RepentogonApiBinding kApis[]={
       ApiMaturity::Experimental},RepentogonGridEntitiesSaveStateVectorGet},
     {{0x0E027031,ApiDomain::Isaac,"GridEntitiesSaveStateVector","__len",{},0,ThreadAffinity::ManagedCallback,
       ApiMaturity::Experimental},RepentogonGridEntitiesSaveStateVectorLen},
+    {{0x0E027032,ApiDomain::Isaac,"GridEntitiesSaveStateVector","GetByType",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonGridEntitiesSaveStateVectorGetByType},
     {{0x0E028000,ApiDomain::Isaac,"EntityPlayer","CalculateBagOfCraftingOutput",{},0,ThreadAffinity::ManagedCallback,
       ApiMaturity::Experimental},RepentogonEntityPlayerCalculateBagOfCraftingOutput},
     {{0x0E028001,ApiDomain::Isaac,"EntityPlayer","GetBagOfCraftingContent",{},0,ThreadAffinity::ManagedCallback,
@@ -1315,6 +1379,10 @@ bool HasNativePort() noexcept { return g_ExtendedCallbackDelivery&&g_NativePort!
 // Catalog construction happens before the environment becomes active. Keep
 // availability separate so the OFF path cannot observe an active capability.
 bool HasNativePortAvailable() noexcept { return g_NativePort!=nullptr; }
+std::uintptr_t OriginalAchievementTryUnlockEntry() noexcept {
+    return HasNativePort() && g_NativePort->achievementTryUnlockOriginal
+        ? g_NativePort->achievementTryUnlockOriginal() : 0;
+}
 constinit const RepentogonBatch kCallbackBatch{"callbacks",kApis,sizeof(kApis)/sizeof(kApis[0]),kEnums,sizeof(kEnums)/sizeof(kEnums[0]),kCallbacks,kCallbackCount,Initialize,Reset,Ready};
 const RepentogonBatch& CallbackBatch() noexcept {return kCallbackBatch;}
 const ExtendedCallbackState* FindCallbackState(std::uint32_t id) noexcept {

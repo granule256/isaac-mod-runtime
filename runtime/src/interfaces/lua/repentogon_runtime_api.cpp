@@ -589,6 +589,27 @@ int RepentogonEntityNPCUpdatePickupGhosts(lua_State* state) {
     return RuntimeCall<void>(state, receiver, {0x1115e4, guard}, cache);
 }
 
+int RepentogonGridEntityHurtDamage(lua_State* state) {
+    static constexpr std::uint8_t guard[] = {
+        0xff, 0x03, 0x04, 0xd1, 0xea, 0x43, 0x00, 0xfd,
+        0xe9, 0x23, 0x09, 0x6d, 0xfd, 0x7b, 0x0a, 0xa9,
+    };
+    static api100_native::Cache cache{};
+    const auto receiver = QueryReceiver(state, FieldReceipt::GridEntity, nullptr);
+    auto entity = EntityPointerArgument(state, 2);
+    if (!entity && EntityRefBufferAt(state, 2)) {
+        const auto* ref = static_cast<const unsigned char*>(LiveEntityRef(state));
+        std::memcpy(&entity, ref + kApi600EntityRefEntityOffset, sizeof(entity));
+    }
+    luaL_argcheck(state, entity != 0, 2, "live Entity expected");
+    const auto playerDamage = Int(state, 3);
+    const auto flags = static_cast<std::uint64_t>(luaL_checkinteger(state, 4));
+    const auto enemyDamage = static_cast<float>(luaL_checknumber(state, 5));
+    const auto ignoreGridCollision = RequiredBool(state, 6);
+    return RuntimeCall<void>(state, receiver, {0x37e57c, guard}, cache,
+        engine_memory::AsObject(entity), enemyDamage, playerDamage, flags, ignoreGridCollision);
+}
+
 int RepentogonGridEntityHurtSurroundings(lua_State* state) {
     static constexpr std::uint8_t guard[] = {0xff, 0x83, 0x02, 0xd1, 0xeb, 0x2b, 0x02, 0x6d, 0xe9, 0x23, 0x03, 0x6d, 0xfd, 0x7b, 0x04, 0xa9};
     static api100_native::Cache cache{};

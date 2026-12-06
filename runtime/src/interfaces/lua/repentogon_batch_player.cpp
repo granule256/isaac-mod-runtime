@@ -175,18 +175,6 @@ std::int32_t OptionalInteger(lua_State* state, int index, const char* name,
     return static_cast<std::int32_t>(value);
 }
 
-std::int32_t OptionalNumberAsInteger(lua_State* state, int index,
-                                     const char* name,
-                                     lua_Number fallback) {
-    const auto value = luaL_optnumber(state, index, fallback);
-    if (!(value >= std::numeric_limits<std::int32_t>::min() &&
-          value <= std::numeric_limits<std::int32_t>::max())) {
-        luaL_argerror(state, index, "number is outside the 32-bit range");
-    }
-    static_cast<void>(name);
-    return static_cast<std::int32_t>(value);
-}
-
 std::int32_t ActiveSlot(lua_State* state, int index) {
     const auto slot = luaL_optinteger(state, index, 0);
     if (slot < 0 || slot > 3) {
@@ -799,15 +787,14 @@ int EntityPlayDelayedSFX(lua_State* state) {
     const auto frameDelay =
         OptionalInteger(
             state, 4, "EntityPlayer:PlayDelayedSFX", 2);
-    const auto volume = OptionalNumberAsInteger(
-        state, 5, "EntityPlayer:PlayDelayedSFX", 1.0);
+    const auto volume = static_cast<float>(luaL_optnumber(state, 5, 1.0));
     // The pinned NRO ABI is (SoundEffect, float, int, int).
     using Fn = void (*)(void*, std::uint32_t, float, std::int32_t,
                         std::int32_t);
     NativeFunction<Fn>(state, Native::PlayDelayedSFX)(
         engine_memory::AsObject(player),
         static_cast<std::uint32_t>(soundEffect),
-        static_cast<float>(soundDelay), frameDelay, volume);
+        volume, soundDelay, frameDelay);
     return 0;
 }
 

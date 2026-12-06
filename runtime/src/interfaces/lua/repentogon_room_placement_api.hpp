@@ -13,6 +13,8 @@ int RegisterRepentogonRoomPlacementApi(lua_State* state);
 struct RepentogonRoomPlacementVector {
     std::int32_t x{};
     std::int32_t y{};
+    // Native XY has a non-trivial destructor and returns through x8 on AArch64.
+    ~RepentogonRoomPlacementVector() noexcept {}
 };
 
 #if !defined(__SWITCH__)

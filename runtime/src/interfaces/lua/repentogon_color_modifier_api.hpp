@@ -65,6 +65,11 @@ int RepentogonColorModifierAdd(lua_State* state);
 int RepentogonColorModifierSubtract(lua_State* state);
 int RepentogonColorModifierMultiply(lua_State* state);
 int RepentogonColorModifierDivide(lua_State* state);
+int PushRepentogonColorModifierSnapshot(lua_State* state, std::uintptr_t owner,
+                                       std::uintptr_t offset);
+int RepentogonGameGetCurrentColorModifier(lua_State* state);
+int RepentogonGameGetTargetColorModifier(lua_State* state);
+int RepentogonGameGetLerpColorModifier(lua_State* state);
 int RepentogonGameSetColorModifier(lua_State* state);
 int RepentogonRoomUpdateColorModifier(lua_State* state);
 

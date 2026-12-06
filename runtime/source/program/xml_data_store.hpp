@@ -65,6 +65,7 @@ enum class XmlDataFileKind : std::uint8_t {
     Achievements = 26,
     GiantBooks = 27,
     ItemPools = 10,
+    CraftingRecipes = 20,
 };
 
 struct XmlAttribute {

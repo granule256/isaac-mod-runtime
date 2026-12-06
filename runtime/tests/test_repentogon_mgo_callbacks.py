@@ -48,12 +48,18 @@ m:AddPriorityCallback(1098,-10,function()error('wrong weapon filter')end,9)
 m:AddCallback(1020,function()
  assert(not pcall(function()return savedWeapon:GetCharge()end))
 end)
+m:AddCallback(1222,function(_,npc,currentTarget)
+ assert(npc and currentTarget==nil)
+ return npc
+end)
 )lua";
     }else if(mode=="off"||mode=="none"){
         script+=''',
             1,
         )
         source = source.replace('if(mode=="catalog"){\n            assert(', '''if(mode=="mgo"){
+            const auto npcVtable=Address(module.data())+kEntityNpcVtableOffset;
+            std::memcpy(entity,&npcVtable,sizeof(npcVtable));
             Event health{};health.id=1009;health.kind=EventKind::PlayerAddHearts;
             health.object=Address(entity);health.first=6;health.second=1;
             auto r=Dispatch(health);Check();assert(r.hasInteger&&r.integer==3);
@@ -77,6 +83,10 @@ end)
             Vector direction{1,-2};
             Dispatch({1098,EventKind::WeaponFired,owner,Address(weapon),&direction,false,nullptr,2,3});
             Check();Dispatch({1020});Check();
+            Event target{};target.id=1222;target.kind=EventKind::NpcTarget;
+            target.object=Address(entity);
+            r=Dispatch(target);Check();
+            assert(r.hasObject&&r.object==Address(entity));
         }else if(mode=="catalog"){
             assert(''', 1)
         with tempfile.TemporaryDirectory(prefix="mgo-callbacks-") as temporary:

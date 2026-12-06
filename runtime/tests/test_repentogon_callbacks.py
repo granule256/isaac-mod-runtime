@@ -245,6 +245,7 @@ static const RepentogonCallbackBinding expected[]={
 {1131,"MC_PRE_DEVIL_APPLY_STAGE_PENALTY"},
 {1132,"MC_PRE_DEVIL_APPLY_SPECIAL_ITEMS"},
 {1133,"MC_POST_DEVIL_CALCULATE"},
+{1135,"MC_PRE_RENDER"},
     {1137,"MC_PRE_LEVEL_PLACE_ROOM"},
 {1160,"MC_PRE_PLAYER_UPDATE"},
 {1161,"MC_PRE_TEAR_UPDATE"},
@@ -376,6 +377,10 @@ static const RepentogonCallbackBinding expected[]={
 {1105,"MC_POST_WEAPON_FIRE"},
     {1075,"MC_POST_ITEM_OVERLAY_UPDATE"},
     {1139,"MC_POST_ITEM_OVERLAY_RENDER"},
+    {1140,"MC_POST_DISCHARGE_ACTIVE_ITEM"},
+    {1129,"MC_POST_FORCE_ADD_PILL_EFFECT"},
+    {1476,"MC_POST_ACHIEVEMENT_UNLOCK"},
+    {1094,"MC_PRE_MUSIC_PLAY_JINGLE"},
     {1150,"MC_PRE_GET_LIGHTING_ALPHA"},
     {1151,"MC_PRE_RENDER_GRID_LIGHTING"},
     {1152,"MC_PRE_RENDER_ENTITY_LIGHTING"},
@@ -560,7 +565,7 @@ for owner, methods in pairs({
  Room={'CanPickupGridEntity','CanSpawnObstacleAtPosition','GetBossVictoryJingle','IsPersistentRoomEntity','SetPauseTimer','TryGetShopDiscount'},
  Entity={'CanDevolve','AddBaited','AddBleeding','AddBrimstoneMark','AddIce','AddMagnetized','AddWeakness','GetHitListIndex','AddKnockback','ComputeStatusEffectDuration','TeleportToRandomPosition'},
  EntityFamiliar={'CanCharm','CanBlockProjectiles','RemoveFromPlayer','UpdateDirtColor','TriggerRoomClear'},
- Sprite={'StopOverlay'},GridEntity={'IsBreakableRock','GetRenderPosition','HurtSurroundings'},
+ Sprite={'StopOverlay'},GridEntity={'IsBreakableRock','GetRenderPosition','HurtSurroundings','HurtDamage'},
  EntityTear={'MakeMultidimensionalCopy'},
  EntityPickup={'SetForceBlind','TryRemoveCollectible','GetAlternatePedestal','SetAlternatePedestal','MakeShopItem','ReloadGraphics','SetNewOptionsPickupIndex','TriggerTheresOptionsPickup','TryFlip','TryInitOptionCycle'},
  EntityLaser={'ResetSpriteScale','RotateToAngle'},
@@ -696,6 +701,11 @@ m:AddCallback(1030,function()return {9,0.25,4,'bad loop',1.5,0}end,5)
 )lua";
     }else if(mode=="level_boss"){
         script+=R"lua(
+m:AddCallback(ModCallbacks.MC_PRE_RENDER,function(...)
+    assert(select('#',...) == 1)
+    calls=calls+1
+    return false
+end)
 m:AddCallback(1060,function(...)
     assert(select('#',...) == 1)
     calls=calls+1
@@ -941,13 +951,15 @@ local f;f=function()m:RemoveCallback(1400,f);calls=calls+1 end;m:AddCallback(140
             LuaRuntime::LuaErrorHistoryEntryView errors[8]{};
             const auto n=LuaRuntime::CopyLuaErrorHistory(errors,8);assert(n==1&&errors[0].owner!=0&&errors[0].callbackId==1030);
         }else if(mode=="level_boss"){
+            Dispatch(Event{1135,EventKind::Global});
+            Check();assert(Number("calls")==1);
             auto result=Dispatch(Event{1060});
             assert(!result.hasBoolean&&!result.hasOffset);
             Event boss{};
             boss.id=1270;boss.kind=EventKind::IntegerPair;boss.first=55;boss.second=-1;
             result=Dispatch(boss);
             assert(!result.hasBoolean&&!result.hasOffset);
-            Check();assert(Number("calls")==2);
+            Check();assert(Number("calls")==3);
         }else if(mode=="remaining_phases"){
             Event event{};event.id=1133;event.kind=EventKind::Number;event.number=.375f;
             auto result=Dispatch(event);Check();assert(result.hasNumber&&result.number==.75f);

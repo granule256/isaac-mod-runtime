@@ -89,7 +89,10 @@ static std::vector<unsigned char> moduleBytes;
 static std::vector<unsigned char> game;
 static std::vector<unsigned char> room;
 static std::vector<unsigned char> camera;
+static std::vector<unsigned char> entity;
+static std::vector<unsigned char> manager;
 static std::uintptr_t gamePointer{};
+static std::uintptr_t managerPointer{};
 static std::uintptr_t roomPointer{};
 static std::uintptr_t cameraPointer{};
 static unsigned setFocusCalls{};
@@ -102,6 +105,49 @@ static unsigned activeCalls{};
 static unsigned promptUpdateCalls{};
 static unsigned renderCalls{};
 static unsigned textCalls{};
+static unsigned unlockCalls{};
+static unsigned moveCalls{};
+static unsigned devolveCalls{};
+static unsigned craterCalls{};
+
+static bool TryUnlock(void* object, std::int32_t id) {
+    assert(object == manager.data() + kManagerPersistentGameDataObjectOffset);
+    assert(id == 379);
+    std::int32_t visits{};
+    std::memcpy(&visits, game.data() + 0x26fa7c, sizeof(visits));
+    assert(visits == (unlockCalls == 0 ? 7 : 8));
+    ++unlockCalls;
+    return false;
+}
+
+static void MoveToRandomRoom(void* object, bool errorRoom, std::uint32_t seed, void* player) {
+    assert(object == game.data() && player == nullptr);
+    assert(errorRoom == (moveCalls != 0));
+    assert(seed == (moveCalls == 0 ? 7U : UINT32_MAX));
+    ++moveCalls;
+}
+
+static bool DevolveEnemy(void* object, void* enemy) {
+    assert(object == game.data() && enemy == entity.data());
+    ++devolveCalls;
+    return true;
+}
+
+static void* SpawnBombCrater(void* object, const Vec& position, float radius) {
+    assert(object == game.data() && position.x == 5 && position.y == -9);
+    assert(radius == (craterCalls == 0 ? 1.0F : 2.5F));
+    ++craterCalls;
+    return entity.data();
+}
+
+static bool ShouldEraseEnemy(const void* object, std::int32_t type,
+                             std::int32_t variant, std::int32_t subtype) {
+    assert(object == game.data());
+    assert((type == 10 && variant == -1 && subtype == -1) ||
+           (type == 11 && variant == 5 && subtype == 7) ||
+           (type == 1000 && variant == 100 && subtype == 7));
+    return type != 11;
+}
 
 template<class T>
 static void Put(std::vector<unsigned char>& bytes, std::size_t offset, T value) {
@@ -188,6 +234,11 @@ static int ClearGame(lua_State*) {
     return 0;
 }
 
+static int SetDifficulty(lua_State* state) {
+    Put(game, kGameDifficultyOffset, static_cast<std::int32_t>(luaL_checkinteger(state, 1)));
+    return 0;
+}
+
 static void RegisterContainer(lua_State* state, const char* metatable) {
     luaL_newmetatable(state, metatable);
     lua_newtable(state);
@@ -207,25 +258,33 @@ static void PushContainer(lua_State* state, const char* metatable,
 
 int main() {
     moduleBytes.assign(kGameOwnerGlobalSlotOffset + sizeof(std::uintptr_t), 0);
-    game.assign(std::max<std::size_t>(0x26fa80, kRepentogonGameGenericPromptOffset +
+    game.assign(std::max<std::size_t>(0x345ef8, kRepentogonGameGenericPromptOffset +
                     kRepentogonGenericPromptObjectReadSize),
                 0);
     room.assign(kRepentogonRoomCameraOffset + sizeof(std::uintptr_t), 0);
     camera.assign(kRepentogonCameraObjectSize, 0);
+    entity.assign(0x500, 0);
+    manager.assign(0x500, 0);
 
     gamePointer = reinterpret_cast<std::uintptr_t>(game.data());
     roomPointer = reinterpret_cast<std::uintptr_t>(room.data());
     cameraPointer = reinterpret_cast<std::uintptr_t>(camera.data());
     const auto ownerSlot = reinterpret_cast<std::uintptr_t>(&gamePointer);
+    managerPointer = reinterpret_cast<std::uintptr_t>(manager.data());
+    Put(moduleBytes, kGameManagerGlobalSlotOffset, reinterpret_cast<std::uintptr_t>(&managerPointer));
     Put(moduleBytes, kGameOwnerGlobalSlotOffset, ownerSlot);
     Put(game, kGameRoomPointerOffset, roomPointer);
     Put(game, 0x26fa7c, std::int32_t{4});
+    Put(game, 0x26fa64, std::int32_t{3});
+    Put(game, 0x345eec, 0.5F);
+    Put(game, 0x345ef0, -0.5F);
+    Put(game, 0x345ef4, 91.0F);
     Put(room, kRepentogonRoomCameraOffset, cameraPointer);
     Put(game, kRepentogonGameGenericPromptOffset +
-                  kRepentogonGenericPromptCurrentSelectionOffset,
+                  0x802c0,
         std::int32_t{1});
     Put(game, kRepentogonGameGenericPromptOffset +
-                  kRepentogonGenericPromptSubmittedSelectionOffset,
+                  0x802c4,
         std::int32_t{2});
     for (const auto& entry : kRepentogonStaticWorldNativeEntries) {
         assert(entry.offset + entry.guard.size() <= moduleBytes.size());
@@ -234,6 +293,23 @@ int main() {
     }
 
     const auto base = reinterpret_cast<std::uintptr_t>(moduleBytes.data());
+    Put(entity, 0, base + kEntityVtableRangeBeginOffset);
+    Put(entity, kEntityTypeOffset, std::uint32_t{1000});
+    Put(entity, kEntityVariantOffset, std::uint32_t{100});
+    Put(entity, kEntitySubTypeOffset, std::uint32_t{7});
+    const unsigned char moveGuard[]{0xfd,0x7b,0xbd,0xa9,0xf5,0x0b,0x00,0xf9,
+                                    0xfd,0x03,0x00,0x91,0xf4,0x4f,0x02,0xa9};
+    const unsigned char evolveGuard[]{0xff,0x83,0x02,0xd1,0xe9,0x23,0x04,0x6d,
+                                      0xfd,0x7b,0x05,0xa9,0xfd,0x43,0x01,0x91};
+    const unsigned char craterGuard[]{0xff,0x03,0x03,0xd1,0xfd,0x7b,0x08,0xa9,
+                                      0xfd,0x03,0x02,0x91,0xf7,0x4b,0x00,0xf9};
+    const unsigned char eraseGuard[]{0x08,0xe0,0x8b,0x52,0x88,0x06,0xa0,0x72,
+                                     0x09,0x00,0x08,0x8b,0x28,0x25,0x40,0xa9};
+    std::memcpy(moduleBytes.data() + 0x4393d0, moveGuard, sizeof(moveGuard));
+    std::memcpy(moduleBytes.data() + 0x35406c, moveGuard, sizeof(moveGuard));
+    std::memcpy(moduleBytes.data() + 0x35b8e0, evolveGuard, sizeof(evolveGuard));
+    std::memcpy(moduleBytes.data() + 0x3565a0, craterGuard, sizeof(craterGuard));
+    std::memcpy(moduleBytes.data() + 0x35da30, eraseGuard, sizeof(eraseGuard));
     LuaRuntime::SetEngineModuleBase(base);
     LuaRuntime::SetGameBindings(base + kGameOwnerGlobalSlotOffset, 0);
     LuaRuntime::ObserveGameThread();
@@ -248,6 +324,11 @@ int main() {
         &PromptUpdate,
         &PromptRender,
         &PromptSetText,
+        &TryUnlock,
+        &MoveToRandomRoom,
+        &DevolveEnemy,
+        &SpawnBombCrater,
+        &ShouldEraseEnemy,
     });
 
     auto* state = luaL_newstate();
@@ -258,6 +339,7 @@ int main() {
     lua_pop(state, 1);
     RegisterContainer(state, LuaRuntime::kGameMetatable);
     RegisterContainer(state, LuaRuntime::kRoomMetatable);
+    RegisterContainer(state, LuaRuntime::kEntityMetatable);
     luaL_newmetatable(state, LuaRuntime::kVectorMetatable);
     lua_pushcfunction(state, VectorIndex);
     lua_setfield(state, -2, "__index");
@@ -270,6 +352,8 @@ int main() {
     lua_setglobal(state, "_override");
     lua_pushcfunction(state, ClearGame);
     lua_setglobal(state, "_clear");
+    lua_pushcfunction(state, SetDifficulty);
+    lua_setglobal(state, "_difficulty");
 
     const RepentogonBatch* batches[]{&kRepentogonStaticWorldBatch, &kRepentogonGameStateApiBatch};
     const RepentogonCatalog catalog{nullptr, std::size(batches), nullptr, batches};
@@ -294,6 +378,39 @@ int main() {
     const char* script = R"lua(
 assert(type(Camera) == 'table' and type(GenericPrompt) == 'table')
 assert(game:GetShopVisits() == 4)
+assert(game:GetPlanetariumsVisited() == 3)
+assert(game:GetDizzyAmount() == 0.5)
+assert(select('#', game:SetDizzyAmount(2.5)) == 0)
+assert(game:GetDizzyAmount() == 0.5)
+assert(select('#', game:SetDizzyAmount(-1.25, 0.75)) == 0)
+assert(game:GetDizzyAmount() == 0.75)
+assert(not pcall(game.SetDizzyAmount, game, 5, {}))
+assert(game:GetDizzyAmount() == 0.75)
+assert(select('#', game:AddShopVisits(1)) == 0 and game:GetShopVisits() == 5)
+assert(select('#', game:AddShopVisits(2)) == 0 and game:GetShopVisits() == 7)
+_difficulty(3)
+game:AddShopVisits(3)
+assert(game:GetShopVisits() == 10)
+_difficulty(0)
+game:AddShopVisits(-2)
+assert(game:GetShopVisits() == 8)
+assert(not pcall(game.AddShopVisits, game, 0.5))
+assert(not pcall(game.MoveToRandomRoom, game, false, 0))
+assert(not pcall(game.MoveToRandomRoom, game, false, 4294967296))
+assert(select('#', game:MoveToRandomRoom(false, 7)) == 0)
+assert(select('#', game:MoveToRandomRoom(true, -1)) == 0)
+local crater = game:SpawnBombCrater(_vector(5, -9))
+assert(type(crater) == 'userdata')
+assert(game:IsErased(10) and not game:IsErased(11, 5, 7))
+assert(game:IsErased(crater))
+assert(not pcall(game.IsErased, game, {}))
+assert(type(game:SpawnBombCrater(_vector(5, -9), 2.5)) == 'userdata')
+assert(not pcall(game.SpawnBombCrater, game, {}))
+assert(select('#', game:DevolveEnemy(crater)) == 0)
+assert(not pcall(game.DevolveEnemy, game, {}))
+assert(select('#', game:SetDonationModGreed(-173)) == 0)
+assert(select('#', game:SetDonationModAngel(257)) == 0)
+assert(not pcall(game.SetDonationModGreed, game, 0.5))
 assert(type(game.ClearErasedEnemies) == 'function')
 assert(type(game.AddErasedEnemy) == 'function')
 assert(type(game.RemoveErasedEnemy) == 'function')
@@ -343,6 +460,15 @@ assert(not pcall(function() return prompt:IsActive() end))
     assert(promptUpdateCalls == 1);
     assert(renderCalls == 1);
     assert(textCalls == 1);
+    std::int32_t greed{}, angel{};
+    std::memcpy(&greed, game.data() + 0x26fa74, sizeof(greed));
+    std::memcpy(&angel, game.data() + 0x26fa78, sizeof(angel));
+    assert(greed == -173 && angel == 257);
+    float target{}, timer{};
+    std::memcpy(&target, game.data() + 0x345ef0, sizeof(target));
+    std::memcpy(&timer, game.data() + 0x345ef4, sizeof(timer));
+    assert(target == -1.25F && timer == 91.0F);
+    assert(unlockCalls == 2 && moveCalls == 2 && craterCalls == 2 && devolveCalls == 1);
 
     EndRepentogonEnvironment(state);
     SetRepentogonStaticWorldNativeTestBindings({});

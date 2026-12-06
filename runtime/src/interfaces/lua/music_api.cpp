@@ -1,6 +1,7 @@
 #include "interfaces/lua/api100_bindings.hpp"
 #include "interfaces/lua/game_over_sfx.hpp"
 #include "interfaces/lua/music_api.hpp"
+#include "interfaces/lua/api100_native.hpp"
 
 #include "infrastructure/call/engine_call_access.hpp"  // 引擎调用层（调引擎只在这里转换签名）
 #include "interfaces/lua/api_call_stats.hpp"           // 编号保险的计数
@@ -8,6 +9,10 @@
 #include "interfaces/lua/engine_method_lookup.hpp"     // `EngineOffsetAddress<IsReadable>`
 #include "interfaces/lua/owner_binding.hpp"
 #include "interfaces/lua/lua_integer_argument.hpp"
+#include "interfaces/lua/field_api.hpp"
+#include "interfaces/lua/isaac_api.hpp"
+#include "interfaces/lua/repentogon_callbacks.hpp"
+#include "infrastructure/memory/engine_field_access.hpp"
 
 #include "lua_object_handles.hpp"
 #include "lua_runtime.hpp"
@@ -575,6 +580,167 @@ std::size_t AttachMusicMethods(lua_State* state) noexcept {
 
 // `SFXManager()` 返回对象的构造器（元表与全局由中枢 `lua_runtime.cpp` 建 —— 家族 TU
 // 不许自己写注册/建表循环，这是契约门禁的明文要求）。
+namespace {
+
+constexpr std::uintptr_t kMusicCurrentPitchOffset = 0x3d0;
+constexpr std::uintptr_t kJingleCountdownOffset = 0x43c;
+constexpr std::uintptr_t kJinglePlayingOffset = 0x41c;
+std::uintptr_t g_JingleMusic{};
+std::uint16_t g_JingleID{};
+#if !defined(__SWITCH__)
+void (*g_JinglePlayTest)(void*, std::int32_t, std::int32_t, bool){};
+void (*g_JingleStopTest)(void*){};
+void (*g_CrossfadeTest)(void*, std::int32_t, float){};
+#endif
+
+std::uintptr_t RequireMusicManager(lua_State* state) {
+    luaL_checkudata(state, 1, LuaRuntime::kMusicMetatable);
+    if (!LuaRuntime::IsOnGameThread()) luaL_error(state, "MusicManager requires the game thread");
+    const auto music = ResolveEngineReceiver(state, FieldReceipt::Music, 1);
+    if (!music) luaL_error(state, "MusicManager is unavailable");
+    return music;
+}
+
+}
+
+int RepentogonMusicGetCurrentPitch(lua_State* state) {
+    const auto music = RequireMusicManager(state);
+    float pitch{};
+    if (!engine_memory::ReadField(music, kMusicCurrentPitchOffset, &pitch,
+                                  engine_memory::EngineMemoryReadable)) {
+        return luaL_error(state, "MusicManager pitch is unavailable");
+    }
+    lua_pushnumber(state, pitch);
+    return 1;
+}
+
+int RepentogonMusicSetCurrentPitch(lua_State* state) {
+    const auto music = RequireMusicManager(state);
+    const auto pitch = static_cast<float>(luaL_checknumber(state, 2));
+    if (!engine_memory::WriteField(music, kMusicCurrentPitchOffset, pitch,
+                                   engine_memory::EngineMemoryWritable)) {
+        return luaL_error(state, "MusicManager pitch is not writable");
+    }
+    return 0;
+}
+
+int RepentogonMusicPlayJingle(lua_State* state) {
+    const auto music = RequireMusicManager(state);
+    const auto id = static_cast<std::int32_t>(luaL_checkinteger(state, 2));
+    const auto duration = static_cast<std::int32_t>(luaL_optinteger(state, 3, 140));
+    if (duration <= 0) return luaL_argerror(state, 3, "Duration must be greater than zero");
+    if (CheckMusicId(id) != MusicIdVerdict::Valid) {
+        return luaL_argerror(state, 2, "Music ID is unavailable");
+    }
+    // Unlike the PC build, the Switch function consumes the duration in w2.
+    static constexpr std::uint8_t guard[] = {
+        0xfd,0x7b,0xbd,0xa9,0xf6,0x57,0x01,0xa9,0xfd,0x03,0x00,0x91,0xf4,0x4f,0x02,0xa9,
+    };
+    static api100_native::Cache cache{};
+    const auto entry = api100_native::Resolve(state, {0x427940, guard}, cache
+#if !defined(__SWITCH__)
+        , engine_call::AddressOfFunction(g_JinglePlayTest)
+#endif
+    );
+    engine_call::AsFunction<MusicPlayJingleOriginal>(entry)(
+        engine_memory::AsObject(music), id, duration, false);
+    return 0;
+}
+
+void RunRepentogonMusicPlayJingle(void* music, std::int32_t id, std::int32_t duration,
+                                bool fade, MusicPlayJingleOriginal original) {
+    if (!LuaRuntime::IsOnGameThread()) {
+        original(music, id, duration, fade);
+        return;
+    }
+    if (repentogon::Listening(repentogon::kPreMusicPlayJingleCallbackId)) {
+        repentogon::NativeCallbackArguments arguments{};
+        arguments.AddInteger(id);
+        arguments.filterByFirst = true;
+        repentogon::Event event{};
+        event.id = repentogon::kPreMusicPlayJingleCallbackId;
+        event.kind = repentogon::EventKind::NativeBatch2;
+        event.first = id;
+        event.nativeArguments = &arguments;
+        const auto result = repentogon::Dispatch(event);
+        if (result.hasBoolean && !result.boolean) return;
+        if (result.hasInteger && CheckMusicId(result.integer) == MusicIdVerdict::Valid) {
+            id = result.integer;
+        }
+    }
+    original(music, id, duration, fade);
+    g_JingleMusic = engine_memory::AddressOf(music);
+    g_JingleID = static_cast<std::uint16_t>(id);
+}
+
+int RepentogonMusicGetCurrentJingleID(lua_State* state) {
+    const auto music = RequireMusicManager(state);
+    std::int32_t countdown{};
+    if (!engine_memory::ReadField(music, kJingleCountdownOffset, &countdown,
+                                  engine_memory::EngineMemoryReadable)) {
+        return luaL_error(state, "MusicManager jingle state is unavailable");
+    }
+    lua_pushinteger(state, music == g_JingleMusic && countdown > 0 ? g_JingleID : 0);
+    return 1;
+}
+
+int RepentogonMusicStopJingle(lua_State* state) {
+    const auto music = RequireMusicManager(state);
+    std::int32_t countdown{};
+    std::uint8_t playing{};
+    if (!engine_memory::ReadField(music, kJingleCountdownOffset, &countdown,
+                                  engine_memory::EngineMemoryReadable) ||
+        !engine_memory::ReadField(music, kJinglePlayingOffset, &playing,
+                                  engine_memory::EngineMemoryReadable)) {
+        return luaL_error(state, "MusicManager jingle state is unavailable");
+    }
+    if (countdown > 0 || playing) {
+        static constexpr std::uint8_t guard[] = {
+            0x68,0x0c,0x80,0x12,0x1f,0x1c,0x04,0xb9,0x08,0x3c,0x04,0xb9,0xc0,0x03,0x5f,0xd6,
+        };
+        static api100_native::Cache cache{};
+        const auto entry = api100_native::Resolve(state, {0x427a14, guard}, cache
+#if !defined(__SWITCH__)
+            , engine_call::AddressOfFunction(g_JingleStopTest)
+#endif
+        );
+        engine_call::AsFunction<void (*)(void*)>(entry)(engine_memory::AsObject(music));
+    }
+    return 0;
+}
+
+int RepentogonMusicCrossfade(lua_State* state) {
+    const auto music = RequireMusicManager(state);
+    const auto id = static_cast<std::int32_t>(luaL_checkinteger(state, 2));
+    const auto rate = static_cast<float>(luaL_optnumber(state, 3, 0.08));
+    if (CheckMusicId(id) != MusicIdVerdict::Valid) {
+        return luaL_argerror(state, 2, "Music ID is unavailable");
+    }
+    static constexpr std::uint8_t guard[] = {
+        0xe8,0x0f,0x1c,0xfc,0xfd,0xfb,0x00,0xa9,0xfd,0x23,0x00,0x91,0xf7,0x0f,0x00,0xf9,
+    };
+    static api100_native::Cache cache{};
+    const auto entry = api100_native::Resolve(state, {kMusicCrossfadeOffset, guard}, cache
+#if !defined(__SWITCH__)
+        , engine_call::AddressOfFunction(g_CrossfadeTest)
+#endif
+    );
+    engine_call::AsFunction<void (*)(void*, std::int32_t, float)>(entry)(
+        engine_memory::AsObject(music), id, rate);
+    return 0;
+}
+
+#if !defined(__SWITCH__)
+void SetRepentogonMusicTestBindings(
+    void (*play)(void*, std::int32_t, std::int32_t, bool),
+    void (*stop)(void*),
+    void (*crossfade)(void*, std::int32_t, float)) noexcept {
+    g_JinglePlayTest = play;
+    g_JingleStopTest = stop;
+    g_CrossfadeTest = crossfade;
+}
+#endif
+
 int SfxManagerCtor(lua_State* state) {
     if (lua_gettop(state) != 0) {
         return luaL_error(state, "SFXManager accepts no arguments");

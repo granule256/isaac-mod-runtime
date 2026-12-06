@@ -13,6 +13,7 @@
 #include "runtime_constants.hpp"
 
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -438,6 +439,188 @@ int GetShopVisits(lua_State* state) {
     return 1;
 }
 
+constexpr std::uintptr_t kShopVisitsOffset = 0x26fa7c;
+// Room::Render reads the current intensity. Game::SetDizzyAmount stores its
+// target one float later, followed by an independent timing parameter.
+constexpr std::uintptr_t kDizzyIntensityOffset = 0x345eec;
+constexpr std::uintptr_t kDizzyTargetOffset = 0x345ef0;
+
+constexpr std::uint8_t kMoveToRandomRoomGuard[16] = {
+    0xfd,0x7b,0xbd,0xa9,0xf5,0x0b,0x00,0xf9,0xfd,0x03,0x00,0x91,0xf4,0x4f,0x02,0xa9};
+constexpr std::uint8_t kTryUnlockGuard[16] = {
+    0xfd,0x7b,0xbd,0xa9,0xf5,0x0b,0x00,0xf9,0xfd,0x03,0x00,0x91,0xf4,0x4f,0x02,0xa9};
+constexpr std::uint8_t kDevolveEnemyGuard[16] = {
+    0xff,0x83,0x02,0xd1,0xe9,0x23,0x04,0x6d,0xfd,0x7b,0x05,0xa9,0xfd,0x43,0x01,0x91};
+constexpr std::uint8_t kSpawnBombCraterGuard[16] = {
+    0xff,0x03,0x03,0xd1,0xfd,0x7b,0x08,0xa9,0xfd,0x03,0x02,0x91,0xf7,0x4b,0x00,0xf9};
+constexpr std::uint8_t kShouldEraseEnemyGuard[16] = {
+    0x08,0xe0,0x8b,0x52,0x88,0x06,0xa0,0x72,0x09,0x00,0x08,0x8b,0x28,0x25,0x40,0xa9};
+api100_native::Cache g_MoveToRandomRoomCache{};
+api100_native::Cache g_TryUnlockCache{};
+api100_native::Cache g_DevolveEnemyCache{};
+api100_native::Cache g_SpawnBombCraterCache{};
+api100_native::Cache g_ShouldEraseEnemyCache{};
+
+template<class T>
+T ReadGameField(lua_State* state, std::uintptr_t game, std::uintptr_t offset) {
+    T value{};
+    if (!engine_memory::ReadField(game, offset, &value, engine_memory::EngineMemoryReadable)) {
+        luaL_error(state, "Game field is not readable");
+    }
+    return value;
+}
+
+int GetPlanetariumsVisited(lua_State* state) {
+    const auto game = engine_memory::AddressOf(GameReceiver(state));
+    // Room::Init increments this counter for a first visit to room type 24.
+    lua_pushinteger(state, ReadGameField<std::int32_t>(state, game, 0x26fa64));
+    return 1;
+}
+
+int IsErased(lua_State* state) {
+    const auto* game = GameReceiver(state);
+    std::int32_t type{}, variant{}, subtype{};
+    if (lua_type(state, 2) == LUA_TUSERDATA) {
+        const auto entity = ResolveEngineReceiver(state, FieldReceipt::Entity, 2);
+        luaL_argcheck(state, entity != 0, 2, "live Entity expected");
+        type = ReadGameField<std::int32_t>(state, entity, kEntityTypeOffset);
+        variant = ReadGameField<std::int32_t>(state, entity, kEntityVariantOffset);
+        subtype = ReadGameField<std::int32_t>(state, entity, kEntitySubTypeOffset);
+    } else {
+        type = static_cast<std::int32_t>(luaL_checkinteger(state, 2));
+        variant = static_cast<std::int32_t>(luaL_optinteger(state, 3, -1));
+        subtype = static_cast<std::int32_t>(luaL_optinteger(state, 4, -1));
+    }
+    const auto entry = api100_native::Resolve(state,
+        {0x35da30, kShouldEraseEnemyGuard}, g_ShouldEraseEnemyCache
+#if !defined(__SWITCH__)
+        , engine_call::AddressOfFunction(g_TestBindings.shouldEraseEnemy)
+#endif
+    );
+    const auto shouldErase = engine_call::AsFunction<
+        bool (*)(const void*, std::int32_t, std::int32_t, std::int32_t)>(entry);
+    lua_pushboolean(state, shouldErase(game, type, variant, subtype));
+    return 1;
+}
+
+int AddShopVisits(lua_State* state) {
+    const auto game = engine_memory::AddressOf(GameReceiver(state));
+    const auto increment = static_cast<std::uint32_t>(luaL_checkinteger(state, 2));
+    const auto visits = ReadGameField<std::uint32_t>(state, game, kShopVisitsOffset) + increment;
+    const auto difficulty = ReadGameField<std::uint32_t>(state, game, kGameDifficultyOffset);
+    std::uintptr_t persistent{}, entry{};
+    if (std::bit_cast<std::int32_t>(visits) >= 6 && (difficulty & ~1U) != 2U) {
+        const auto base = LuaRuntime::EngineModuleBase();
+        const auto slot = ReadGameField<std::uintptr_t>(state, base, kGameManagerGlobalSlotOffset);
+        const auto manager = ReadGameField<std::uintptr_t>(state, slot, 0);
+        if (!manager || manager > UINTPTR_MAX - kManagerPersistentGameDataObjectOffset) {
+            return luaL_error(state, "PersistentGameData is unavailable");
+        }
+        persistent = manager + kManagerPersistentGameDataObjectOffset;
+        if (!engine_memory::EngineMemoryReadable(persistent, 1)) {
+            return luaL_error(state, "PersistentGameData is unavailable");
+        }
+        entry = api100_native::Resolve(state, {0x4393d0, kTryUnlockGuard}, g_TryUnlockCache
+#if !defined(__SWITCH__)
+            , engine_call::AddressOfFunction(g_TestBindings.tryUnlock)
+#endif
+        );
+    }
+    if (!engine_memory::WriteField(game, kShopVisitsOffset, visits, engine_memory::EngineMemoryWritable)) {
+        return luaL_error(state, "Game shop visits are not writable");
+    }
+    if (entry) {
+        const auto tryUnlock = engine_call::AsFunction<bool (*)(void*, std::int32_t)>(entry);
+        static_cast<void>(tryUnlock(engine_memory::AsObject(persistent), 379));
+    }
+    return 0;
+}
+
+int GetDizzyAmount(lua_State* state) {
+    const auto game = engine_memory::AddressOf(GameReceiver(state));
+    lua_pushnumber(state, ReadGameField<float>(state, game, kDizzyIntensityOffset));
+    return 1;
+}
+
+int SetDizzyAmount(lua_State* state) {
+    const auto game = engine_memory::AddressOf(GameReceiver(state));
+    const auto target = static_cast<float>(luaL_checknumber(state, 2));
+    const auto current = lua_isnoneornil(state, 3)
+        ? ReadGameField<float>(state, game, kDizzyIntensityOffset)
+        : static_cast<float>(luaL_checknumber(state, 3));
+    static_assert(kDizzyTargetOffset == kDizzyIntensityOffset + sizeof(float));
+    const std::array values{current, target};
+    if (!engine_memory::WriteField(game, kDizzyIntensityOffset, values, engine_memory::EngineMemoryWritable)) {
+        return luaL_error(state, "Game dizzy intensity is not writable");
+    }
+    return 0;
+}
+
+int MoveToRandomRoom(lua_State* state) {
+    auto* game = GameReceiver(state);
+    const auto seed = static_cast<std::uint32_t>(luaL_checkinteger(state, 3));
+    if (!seed) return luaL_argerror(state, 3, "The given seed is not valid");
+    std::uintptr_t player{};
+    if (lua_type(state, 4) == LUA_TUSERDATA) {
+        player = ResolveEngineReceiver(state, FieldReceipt::EntityPlayer, 4);
+        luaL_argcheck(state, player != 0, 4, "live EntityPlayer expected");
+    }
+    const auto entry = api100_native::Resolve(state,
+        {kGameMoveToRandomRoomOffset, kMoveToRandomRoomGuard}, g_MoveToRandomRoomCache
+#if !defined(__SWITCH__)
+        , engine_call::AddressOfFunction(g_TestBindings.moveToRandomRoom)
+#endif
+    );
+    engine_call::AsFunction<void (*)(void*, bool, std::uint32_t, void*)>(entry)(
+        game, lua_toboolean(state, 2) != 0, seed, engine_memory::AsObject(player));
+    return 0;
+}
+
+int DevolveEnemy(lua_State* state) {
+    auto* game = GameReceiver(state);
+    const auto enemy = ResolveEngineReceiver(state, FieldReceipt::Entity, 2);
+    luaL_argcheck(state, enemy != 0, 2, "live Entity expected");
+    const auto entry = api100_native::Resolve(state, {0x35b8e0, kDevolveEnemyGuard}, g_DevolveEnemyCache
+#if !defined(__SWITCH__)
+        , engine_call::AddressOfFunction(g_TestBindings.devolveEnemy)
+#endif
+    );
+    static_cast<void>(engine_call::AsFunction<bool (*)(void*, void*)>(entry)(
+        game, engine_memory::AsObject(enemy)));
+    return 0;
+}
+
+int SpawnBombCrater(lua_State* state) {
+    auto* game = GameReceiver(state);
+    const auto position = RequireVector(state, 2);
+    const auto radius = static_cast<float>(luaL_optnumber(state, 3, 1.0));
+    const auto entry = api100_native::Resolve(state, {0x3565a0, kSpawnBombCraterGuard}, g_SpawnBombCraterCache
+#if !defined(__SWITCH__)
+        , engine_call::AddressOfFunction(g_TestBindings.spawnBombCrater)
+#endif
+    );
+    const auto spawn = engine_call::AsFunction<void* (*)(void*, const RepentogonStaticWorldVector&, float)>(entry);
+    const auto crater = engine_memory::AddressOf(spawn(game, position, radius));
+    if (!crater) {
+        lua_pushnil(state);
+        return 1;
+    }
+    if (!IsLiveEntityPointer(crater)) return luaL_error(state, "Bomb crater is unavailable");
+    PushEntityCallbackArgument(state, crater, LuaRuntime::kEntityMetatable);
+    return 1;
+}
+
+template <std::uintptr_t Offset>
+int SetDonationMod(lua_State* state) {
+    const auto game = engine_memory::AddressOf(GameReceiver(state));
+    const auto bits = static_cast<std::uint32_t>(luaL_checkinteger(state, 2));
+    // Same signed int32 cells as the existing donation getters/clearers.
+    if (!engine_memory::WriteField(game, Offset, bits, engine_memory::EngineMemoryWritable)) {
+        return luaL_error(state, "Game donation modifier is not writable");
+    }
+    return 0;
+}
+
 constexpr RepentogonApiBinding kGameStateApis[] = {
     {{0x0204F201, ApiDomain::Game, "Game", "AddErasedEnemy", {}, 0,
         ThreadAffinity::ManagedCallback, ApiMaturity::Experimental}, AddErasedEnemy},
@@ -447,6 +630,26 @@ constexpr RepentogonApiBinding kGameStateApis[] = {
         ThreadAffinity::ManagedCallback, ApiMaturity::Experimental}, RemoveErasedEnemy},
     {{0x0204F204, ApiDomain::Game, "Game", "GetShopVisits", {}, 0,
         ThreadAffinity::ManagedCallback, ApiMaturity::Experimental}, GetShopVisits},
+    {{0x0204F205, ApiDomain::Game, "Game", "SetDonationModGreed", {}, 0,
+        ThreadAffinity::ManagedCallback, ApiMaturity::Experimental}, SetDonationMod<0x26fa74>},
+    {{0x0204F206, ApiDomain::Game, "Game", "SetDonationModAngel", {}, 0,
+        ThreadAffinity::ManagedCallback, ApiMaturity::Experimental}, SetDonationMod<0x26fa78>},
+    {{0x0204F207, ApiDomain::Game, "Game", "GetDizzyAmount", {}, 0,
+        ThreadAffinity::ManagedCallback, ApiMaturity::Experimental}, GetDizzyAmount},
+    {{0x0204F208, ApiDomain::Game, "Game", "SetDizzyAmount", {}, 0,
+        ThreadAffinity::ManagedCallback, ApiMaturity::Experimental}, SetDizzyAmount},
+    {{0x0204F209, ApiDomain::Game, "Game", "AddShopVisits", {}, 0,
+        ThreadAffinity::ManagedCallback, ApiMaturity::Experimental}, AddShopVisits},
+    {{0x0204F20A, ApiDomain::Game, "Game", "MoveToRandomRoom", {}, 0,
+        ThreadAffinity::ManagedCallback, ApiMaturity::Experimental}, MoveToRandomRoom, nullptr, nullptr, true},
+    {{0x0204F20B, ApiDomain::Game, "Game", "DevolveEnemy", {}, 0,
+        ThreadAffinity::ManagedCallback, ApiMaturity::Experimental}, DevolveEnemy},
+    {{0x0204F20C, ApiDomain::Game, "Game", "SpawnBombCrater", {}, 0,
+        ThreadAffinity::ManagedCallback, ApiMaturity::Experimental}, SpawnBombCrater},
+    {{0x0204F20D, ApiDomain::Game, "Game", "GetPlanetariumsVisited", {}, 0,
+        ThreadAffinity::ManagedCallback, ApiMaturity::Experimental}, GetPlanetariumsVisited},
+    {{0x0204F20E, ApiDomain::Game, "Game", "IsErased", {}, 0,
+        ThreadAffinity::ManagedCallback, ApiMaturity::Experimental}, IsErased},
 };
 
 }  // namespace

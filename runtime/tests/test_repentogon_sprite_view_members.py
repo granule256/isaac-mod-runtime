@@ -167,7 +167,7 @@ static void InitFixture() {
     Put(nullFrame, 0x14, 3.5F);
     PutColor(nullFrame.data(), 0x18);
     Put(nullFrame, 0x44, 1.75F);
-    Put(nullFrame, 0x48, std::uint8_t{1});
+    Put(nullFrame, 0x48, std::uint8_t{0});
 
     Put(anm2, 0x30 + 0x08, reinterpret_cast<std::uintptr_t>(mainData));
     Put(anm2, 0x60 + 0x08, reinterpret_cast<std::uintptr_t>(overlayData));

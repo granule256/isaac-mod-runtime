@@ -103,7 +103,15 @@ assert(not pcall(Isaac.GetAchievementIdByName,{}))
 assert(XMLData.GetEntryById(XMLNode.ACHIEVEMENT,id).sourceid=='ModA')
 local p=Isaac.GetPersistentGameData()
 assert(p:Unlocked(-1) and p:Unlocked(2) and not p:Unlocked(-2))
+local nativeSeen = 0
+local nativeMod = RegisterMod('native-achievement-callback-test', 1)
+nativeMod:AddCallback(1476, function(_, id)
+ assert(id == 2)
+ nativeSeen = nativeSeen + 1
+end, 2)
+nativeMod:AddCallback(1476, function() error('wrong native achievement filter') end, 3)
 assert(p:TryUnlock(2))
+assert(nativeSeen == 1)
 assert(not p:Unlocked(id) and not p:Unlocked(99999))
 assert(p:TryUnlock(id) and p:Unlocked(id))
 assert(not p:TryUnlock(id) and not p:TryUnlock(99999))
@@ -122,6 +130,17 @@ assert(p:TryUnlock(643) and p:Unlocked(643))
  pgd[1]=1;run("assert(not Isaac.GetPersistentGameData():TryUnlock(642))");pgd[1]=0;
  files.fail=true;run("assert(not pcall(function()Isaac.GetPersistentGameData():TryUnlock(642)end))");files.fail=false;
  run("assert(not Isaac.GetPersistentGameData():Unlocked(642))");
+ run(R"lua(
+ local seen=0
+ local mod=RegisterMod('achievement events',1)
+ mod:AddCallback(ModCallbacks.MC_POST_ACHIEVEMENT_UNLOCK,function(_,id)
+  assert(id==642 and Isaac.GetPersistentGameData():Unlocked(id))
+  seen=seen+1
+ end,642)
+ local p=Isaac.GetPersistentGameData()
+ assert(p:TryUnlock(642) and seen==1)
+ assert(not p:TryUnlock(642) and seen==1)
+ )lua");
  assert(LuaRuntime::ShutdownForModReload());
 ''')
         with tempfile.TemporaryDirectory(prefix='repentogon-achievements-') as folder:

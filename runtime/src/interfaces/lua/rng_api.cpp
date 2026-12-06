@@ -1,9 +1,11 @@
 #include "interfaces/lua/rng_api.hpp"
 
 #include "infrastructure/call/engine_call_access.hpp"  // 引擎调用层（调引擎只在这里转换签名）
+#include "interfaces/lua/api100_native.hpp"
 #include "interfaces/lua/lua_integer_argument.hpp"
 #include "interfaces/lua/owner_binding.hpp"
 #include "interfaces/lua/repentogon_environment.hpp"
+#include "interfaces/lua/vector_api.hpp"
 
 #include "lua_object_handles.hpp"
 #include "infrastructure/memory/engine_field_access.hpp"
@@ -80,6 +82,23 @@ constexpr LuaHandlerBinding kRngHandlers[] = {
 };
 
 constexpr char kRngOwner[] = "RNG";
+
+// The SetSeed entry loads RNG::s_Shifts via its GOT slot, indexing 12-byte rows.
+// The same NRO's defined s_Shifts symbol resolves to this read-only range.
+constexpr std::uintptr_t kShiftTableOffset = 0x8c0260;
+constexpr std::size_t kShiftCount = 81;
+using ShiftTriple = std::array<std::uint32_t, 3>;
+api100_native::Cache g_ShiftTableGuard{};
+
+// RandomUnitVector(unsigned) receives seed in w0 and returns two floats in s0/s1.
+constexpr std::uintptr_t kSeedVectorOffset = 0x358d0;
+constexpr std::uint8_t kSeedVectorGuard[]{
+    0xff,0x03,0x01,0xd1,0xe9,0x23,0x02,0x6d,
+    0xfd,0x7b,0x03,0xa9,0xfd,0xc3,0x00,0x91};
+api100_native::Cache g_SeedVectorGuard{};
+#if !defined(__SWITCH__)
+std::uintptr_t g_SeedVectorTestBinding{};
+#endif
 
 int RngSetSeed(lua_State* state) {
     auto* rng = static_cast<RngHandle*>(luaL_checkudata(state, 1, kRngMetatable));
@@ -254,7 +273,68 @@ int RngPreviousImpl(lua_State* state) {
     return 1;
 }
 
+template <bool Phantom>
+int RngVectorImpl(lua_State* state) {
+    auto* rng = static_cast<RngHandle*>(luaL_checkudata(state, 1, kRngMetatable));
+    const auto next = RngNextThunk();
+    if constexpr (!Phantom) {
+        if (!ValidateRngNextBinding(next))
+            return luaL_error(state, "RNG:Next native binding is unavailable");
+    }
+    void* object = ResolveRngObject(state, rng, !Phantom);
+#if !defined(__SWITCH__)
+    if (!g_SeedVectorTestBinding)
+        return luaL_error(state, "RNG seeded vector host binding is unavailable");
+#endif
+    const auto entry = api100_native::Resolve(state, {kSeedVectorOffset, kSeedVectorGuard},
+        g_SeedVectorGuard
+#if !defined(__SWITCH__)
+        , g_SeedVectorTestBinding
+#endif
+    );
+    std::uint32_t seed{};
+    std::memcpy(&seed, object, sizeof(seed));
+    using SeedVector = LuaRuntime::VectorHandle (*)(std::uint32_t);
+    const auto vector = engine_call::AsFunction<SeedVector>(entry)(seed);
+    if constexpr (!Phantom) engine_call::AsFunction<void (*)(void*)>(next)(object);
+    PushLuaVector(state, vector.x, vector.y);
+    return 1;
+}
+
 } // namespace
+
+int RepentogonRngGetShiftIdx(lua_State* state) {
+    auto* rng = static_cast<RngHandle*>(luaL_checkudata(state, 1, kRngMetatable));
+    const void* object = ResolveRngObject(state, rng, false);
+    static_cast<void>(api100_native::Resolve(state,
+        {kRngSetSeedOffset, kRngSetSeedExpectedBytes.data()}, g_ShiftTableGuard));
+    const auto base = LuaRuntime::EngineModuleBase();
+    constexpr std::size_t tableBytes = kShiftCount * sizeof(ShiftTriple);
+    if (base > UINTPTR_MAX - kShiftTableOffset - tableBytes ||
+        !engine_memory::EngineMemoryReadable(base + kShiftTableOffset, tableBytes)) {
+        return luaL_error(state, "RNG shift table is unavailable");
+    }
+    const auto* shifts = reinterpret_cast<const unsigned char*>(base + kShiftTableOffset);
+    const auto* current = static_cast<const unsigned char*>(object) + sizeof(std::uint32_t);
+    for (std::size_t i = 0; i < kShiftCount; ++i) {
+        if (std::memcmp(current, shifts + i * sizeof(ShiftTriple), sizeof(ShiftTriple)) == 0) {
+            lua_pushinteger(state, static_cast<lua_Integer>(i));
+            return 1;
+        }
+    }
+    lua_pushnil(state);
+    return 1;
+}
+
+int RepentogonRngRandomVector(lua_State* state) { return RngVectorImpl<false>(state); }
+int RepentogonRngPhantomVector(lua_State* state) { return RngVectorImpl<true>(state); }
+
+#if !defined(__SWITCH__)
+void SetRepentogonRngVectorTestBinding(std::uintptr_t address) noexcept {
+    g_SeedVectorTestBinding = address;
+    g_SeedVectorGuard = {};
+}
+#endif
 
 int RepentogonRngPhantomNext(lua_State* state) {
     auto* rng = static_cast<RngHandle*>(luaL_checkudata(state, 1, kRngMetatable));

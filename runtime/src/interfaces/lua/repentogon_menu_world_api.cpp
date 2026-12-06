@@ -5,6 +5,7 @@
 #include "interfaces/lua/owner_binding.hpp"
 #include "interfaces/lua/remaining_api.hpp"
 #include "interfaces/lua/repentogon_callbacks.hpp"
+#include "interfaces/lua/repentogon_color_modifier_api.hpp"
 #include "interfaces/lua/repentogon_entity_config_api.hpp"
 #include "interfaces/lua/api100_native.hpp"
 #include "interfaces/lua/sprite_api.hpp"
@@ -29,10 +30,16 @@ namespace {
 constexpr std::uintptr_t kMenuManagerSlot = 0xAAD1B0;
 constexpr std::uintptr_t kMenuManagerState = 0x38;
 constexpr std::uintptr_t kMenuManagerViewPosition = 0x3C;
+// MenuManager::Init loads MenuShadow.anm2 into the ANM2 at this offset.
+constexpr std::uintptr_t kMenuManagerShadowSprite = 0x48;
+char g_CustomActiveMenuKey{};
 constexpr std::uintptr_t kMenuManagerViewPositionSet = 0x1AFF08;
 constexpr std::uintptr_t kMenuSavePage = 0x7D8;
 constexpr std::uintptr_t kMenuSaveDeletePopupSprite = 0x6E0;
 constexpr std::uintptr_t kMenuGamePage = 0x813A0;
+// Menu_Game::Update reads the selected row and Render draws the ANM2.
+constexpr std::uintptr_t kMenuGameSelectedElement = 0x4;
+constexpr std::uintptr_t kMenuGameSprite = 0x10;
 constexpr std::uintptr_t kMenuGameContinueWidgetSprite = 0x168;
 constexpr std::uintptr_t kMenuCollectionPage = 0x1A3DA8;
 constexpr std::uintptr_t kMenuCollectionSelectedPage = 0x04;
@@ -51,6 +58,8 @@ constexpr std::uintptr_t kNightmareProgressBarSprite = 0x2E8;
 constexpr std::uintptr_t kNightmareBackgroundSprite = 0x38;
 // Game::Render forms this PauseScreen; Show/Update write its leading state.
 constexpr std::uintptr_t kGamePauseScreen = 0x1AE128;
+// PauseScreen::ProcessInput changes the highlighted menu row at 0x431830.
+constexpr std::uintptr_t kPauseSelectedElement = 0x8;
 constexpr std::uintptr_t kPauseMainSprite = 0x30;
 constexpr std::uintptr_t kPauseStatsSprite = 0x188;
 // PauseScreen::Render uses the My Stuff ANM2 at 0x433138.
@@ -270,10 +279,42 @@ int RepentogonMenuManagerGetActiveMenu(lua_State* state) {
     RequireGameThread(state, "MenuManager.GetActiveMenu");
     // Upstream ignores the argument stack, including a colon-call's self.
     const auto menu = RequireMenuManager(state);
-    lua_pushinteger(
-        state,
-        static_cast<lua_Integer>(ReadField<std::int32_t>(
-            state, menu, kMenuManagerState, "MenuManager state is unavailable")));
+    const auto current = ReadField<std::int32_t>(
+        state, menu, kMenuManagerState, "MenuManager state is unavailable");
+    if (current == 0) {
+        lua_rawgetp(state, LUA_REGISTRYINDEX, &g_CustomActiveMenuKey);
+        const auto requested = lua_tointeger(state, -1);
+        lua_pop(state, 1);
+        lua_pushinteger(state, requested);
+    } else {
+        lua_pushnil(state);
+        lua_rawsetp(state, LUA_REGISTRYINDEX, &g_CustomActiveMenuKey);
+        lua_pushinteger(state, current);
+    }
+    return 1;
+}
+
+int RepentogonMenuManagerSetActiveMenu(lua_State* state) {
+    RequireGameThread(state, "MenuManager.SetActiveMenu");
+    const auto menu = RequireMenuManager(state);
+    const auto target = static_cast<std::int32_t>(luaL_checkinteger(state, 1));
+    const bool native = target >= kMinimumMainMenu && target <= kMaximumMainMenu;
+    const std::int32_t current = native ? target : 0;
+    if (!engine_memory::WriteField(menu, kMenuManagerState, current,
+                                   engine_memory::EngineMemoryWritable)) {
+        return luaL_error(state, "MenuManager state is not writable");
+    }
+    if (native) lua_pushnil(state);
+    else lua_pushinteger(state, target);
+    lua_rawsetp(state, LUA_REGISTRYINDEX, &g_CustomActiveMenuKey);
+    return 1;
+}
+
+int RepentogonMenuManagerGetShadowSprite(lua_State* state) {
+    RequireGameThread(state, "MenuManager.GetShadowSprite");
+    const auto menu = RequireMenuManager(state);
+    PushSceneSprite(state, menu + kMenuManagerShadowSprite,
+                    "MenuManager.GetShadowSprite");
     return 1;
 }
 
@@ -336,6 +377,60 @@ int RepentogonMainMenuGetContinueWidgetSprite(lua_State* state) {
                     menu + kMenuGamePage + kMenuGameContinueWidgetSprite,
                     "MainMenu.GetContinueWidgetSprite");
     return 1;
+}
+
+int RepentogonMainMenuGetGameMenuSprite(lua_State* state) {
+    RequireGameThread(state, "MainMenu.GetGameMenuSprite");
+    const auto menu = RequireMenuManager(state);
+    PushSceneSprite(state, menu + kMenuGamePage + kMenuGameSprite,
+                    "MainMenu.GetGameMenuSprite");
+    return 1;
+}
+
+int RepentogonMainMenuGetSelectedElement(lua_State* state) {
+    RequireGameThread(state, "MainMenu.GetSelectedElement");
+    lua_pushinteger(state, ReadField<std::int32_t>(state, RequireMenuManager(state),
+        kMenuGamePage + kMenuGameSelectedElement, "MainMenu selection is unavailable"));
+    return 1;
+}
+
+int RepentogonMainMenuSetSelectedElement(lua_State* state) {
+    RequireGameThread(state, "MainMenu.SetSelectedElement");
+    const auto value = static_cast<std::int32_t>(luaL_checkinteger(state, 1));
+    if (!engine_memory::WriteField(RequireMenuManager(state),
+            kMenuGamePage + kMenuGameSelectedElement, value,
+            engine_memory::EngineMemoryWritable)) {
+        return luaL_error(state, "MainMenu selection is not writable");
+    }
+    return 0;
+}
+
+int RepentogonMenuManagerSetViewPosition(lua_State* state) {
+    RequireGameThread(state, "MenuManager.SetViewPosition");
+    const auto* position = RequireVectorArgument(state, 1);
+    if (!position) return luaL_argerror(state, 1, "Vector expected");
+    if (!engine_memory::WriteField(RequireMenuManager(state),
+            kMenuManagerViewPosition, Vector2{position->x, position->y},
+            engine_memory::EngineMemoryWritable)) {
+        return luaL_error(state, "MenuManager view position is not writable");
+    }
+    return 0;
+}
+
+// MenuManager::SetColorModifier uses the same three packed float states as Game.
+int RepentogonMenuGetCurrentColorModifier(lua_State* state) {
+    RequireGameThread(state, "MenuManager.GetCurrentColorModifier");
+    return PushRepentogonColorModifierSnapshot(state, RequireMenuManager(state), 0x1aff94);
+}
+
+int RepentogonMenuGetTargetColorModifier(lua_State* state) {
+    RequireGameThread(state, "MenuManager.GetTargetColorModifier");
+    return PushRepentogonColorModifierSnapshot(state, RequireMenuManager(state), 0x1affac);
+}
+
+int RepentogonMenuGetColorModifierLerpAmount(lua_State* state) {
+    RequireGameThread(state, "MenuManager.GetColorModifierLerpAmount");
+    return PushRepentogonColorModifierSnapshot(state, RequireMenuManager(state), 0x1affc4);
 }
 
 int RepentogonWorldToMenuPosition(lua_State* state) {
@@ -489,11 +584,46 @@ int RepentogonGameIsPauseMenuOpen(lua_State* state) {
     return 1;
 }
 
+int RepentogonGameGetPauseMenuState(lua_State* state) {
+    RequireGameThread(state, "Game:GetPauseMenuState");
+    luaL_checkudata(state, 1, LuaRuntime::kGameMetatable);
+    lua_pushinteger(state, ReadField<std::int32_t>(state, RequireGame(state),
+        kGamePauseScreen, "PauseScreen state is unavailable"));
+    return 1;
+}
+
 int RepentogonPauseMenuGetState(lua_State* state) {
     RequireGameThread(state, "PauseMenu.GetState");
     lua_pushinteger(state, ReadField<std::int32_t>(state, RequireGame(state),
         kGamePauseScreen, "PauseScreen state is unavailable"));
     return 1;
+}
+
+int RepentogonPauseMenuSetState(lua_State* state) {
+    RequireGameThread(state, "PauseMenu.SetState");
+    const auto value = static_cast<std::int32_t>(luaL_checkinteger(state, 1));
+    if (!engine_memory::WriteField(RequireGame(state), kGamePauseScreen, value,
+                                   engine_memory::EngineMemoryWritable)) {
+        return luaL_error(state, "PauseScreen state is not writable");
+    }
+    return 0;
+}
+
+int RepentogonPauseMenuGetSelectedElement(lua_State* state) {
+    RequireGameThread(state, "PauseMenu.GetSelectedElement");
+    lua_pushinteger(state, ReadField<std::int32_t>(state, RequireGame(state),
+        kGamePauseScreen + kPauseSelectedElement, "PauseScreen selection is unavailable"));
+    return 1;
+}
+
+int RepentogonPauseMenuSetSelectedElement(lua_State* state) {
+    RequireGameThread(state, "PauseMenu.SetSelectedElement");
+    const auto value = static_cast<std::int32_t>(luaL_checkinteger(state, 1));
+    if (!engine_memory::WriteField(RequireGame(state), kGamePauseScreen + kPauseSelectedElement,
+                                   value, engine_memory::EngineMemoryWritable)) {
+        return luaL_error(state, "PauseScreen selection is not writable");
+    }
+    return 0;
 }
 
 namespace {
@@ -777,6 +907,10 @@ bool RepentogonMenuWorldSpriteAlive(std::uintptr_t sprite) noexcept {
     }
     const auto menu = TryReadSingleton(kMenuManagerSlot);
     if (menu != 0) {
+        if (menu <= UINTPTR_MAX - kMenuManagerShadowSprite &&
+            sprite == menu + kMenuManagerShadowSprite) {
+            return true;
+        }
         if (menu <= UINTPTR_MAX - kMenuSavePage -
                         kMenuSaveDeletePopupSprite &&
             sprite == menu + kMenuSavePage +
@@ -785,8 +919,8 @@ bool RepentogonMenuWorldSpriteAlive(std::uintptr_t sprite) noexcept {
         }
         if (menu <= UINTPTR_MAX - kMenuGamePage -
                         kMenuGameContinueWidgetSprite &&
-            sprite == menu + kMenuGamePage +
-                          kMenuGameContinueWidgetSprite) {
+            (sprite == menu + kMenuGamePage + kMenuGameContinueWidgetSprite ||
+             sprite == menu + kMenuGamePage + kMenuGameSprite)) {
             return true;
         }
     }

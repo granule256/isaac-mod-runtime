@@ -83,6 +83,18 @@ assert(not pcall(function() Console.GetHistory(1) end))
 
 
 class RepentogonConsoleApiTests(unittest.TestCase):
+    def test_print_error_entry_matches_the_pinned_switch_prologue(self):
+        guards = (
+            Path(__file__).resolve().parents[1]
+            / "src/infrastructure/console/console_panel_guards.hpp"
+        ).read_text(encoding="utf-8")
+        self.assertIn("kPrintErrorOffset=0x4D00C", guards)
+        self.assertIn(
+            "kPrintErrorBytes={0xFF,0x43,0x02,0xD1,0xFD,0x7B,0x05,0xA9,"
+            "0xFD,0x43,0x01,0x91,0xF8,0x5F,0x06,0xA9}",
+            guards,
+        )
+
     def test_print_and_history(self):
         with tempfile.TemporaryDirectory(prefix="repentogon-console-") as folder:
             binary = test_support.build_lua_harness(

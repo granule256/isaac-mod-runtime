@@ -1,17 +1,23 @@
 #include "interfaces/lua/repentogon_boc_api.hpp"
 
 #include "interfaces/lua/isaac_api.hpp"
+#include "interfaces/lua/api100_native.hpp"
 #include "interfaces/lua/entity_lifetime.hpp"
 #include "interfaces/lua/owner_binding.hpp"
+#include "interfaces/lua/remaining_api.hpp"
 #include "infrastructure/call/engine_call_access.hpp"
 #include "infrastructure/memory/engine_field_access.hpp"
 #include "lua_object_handles.hpp"
 #include "lua_runtime.hpp"
 #include "runtime_constants.hpp"
+#include "game_observer.hpp"
 
 #include <array>
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <unordered_map>
+#include <new>
 
 extern "C" {
 #include <lauxlib.h>
@@ -19,6 +25,13 @@ extern "C" {
 
 namespace isaac::runtime {
 namespace {
+
+struct CraftingRecipePools {
+    std::uintptr_t config{};
+    std::unordered_map<std::uint64_t, std::int32_t> entries;
+};
+CraftingRecipePools* g_RecipePools{};
+bool g_RecipePoolAllocationFailed{};
 
 constexpr std::uintptr_t kBagContentOffset = 0x2690;
 constexpr std::uintptr_t kBagOutputOffset = 0x2698;
@@ -35,6 +48,26 @@ constexpr std::array<std::uint8_t, 16> kCalculateGuard = {
     0xfd, 0x7b, 0x0a, 0xa9, 0xfd, 0x83, 0x02, 0x91,
 };
 constexpr std::uintptr_t kCalculateOffset = 0x2ff7c0;
+constexpr std::array<std::uint8_t, 16> kRecipeHashGuard = {
+    0xff, 0x83, 0x00, 0xd1, 0xff, 0x73, 0x01, 0xf8,
+    0xea, 0x03, 0x00, 0x91, 0xe8, 0x03, 0x1f, 0xaa,
+};
+constexpr std::array<std::uint8_t, 16> kRecipeOutputGuard = {
+    0x09, 0xfc, 0x40, 0xf9, 0xc9, 0x01, 0x00, 0xb4,
+    0x0a, 0xe0, 0x07, 0x91, 0xe8, 0x03, 0x0a, 0xaa,
+};
+constexpr std::array<std::uint8_t, 16> kGetCollectibleGuard = {
+    0x21, 0x01, 0xf8, 0x36, 0x68, 0x37, 0x00, 0x90,
+    0x08, 0x4d, 0x43, 0xf9, 0x08, 0x01, 0x40, 0xf9,
+};
+constexpr std::array<std::uint8_t, 16> kAvailableGuard = {
+    0xff, 0x43, 0x01, 0xd1, 0xfd, 0x7b, 0x01, 0xa9,
+    0xfd, 0x43, 0x00, 0x91, 0xf7, 0x13, 0x00, 0xf9,
+};
+api100_native::Cache g_RecipeHashCache{};
+api100_native::Cache g_RecipeOutputCache{};
+api100_native::Cache g_GetCollectibleCache{};
+api100_native::Cache g_AvailableCache{};
 #endif
 constexpr char kActiveItemDescMetatable[] = "IsaacRuntime.ActiveItemDesc";
 
@@ -49,6 +82,97 @@ struct ActiveItemDescHandle {
 #if !defined(__SWITCH__)
 RepentogonBocNativeTestBindings g_TestBindings{};
 #endif
+
+bool IsFixedRecipe(lua_State* state, const void* pickups, std::int32_t output) {
+#if defined(__SWITCH__)
+    const auto config = ResolveContentConfigRoot(false);
+    if (!config) return luaL_error(state, "crafting recipe config is unavailable");
+    using HashFn = std::uint64_t (*)(const void*, const void*);
+    using RecipeFn = std::int32_t (*)(const void*, std::uint64_t);
+    using ItemFn = const void* (*)(const void*, std::int32_t);
+    using AvailableFn = bool (*)(const void*, std::uint32_t);
+    const auto hash = engine_call::AsFunction<HashFn>(api100_native::Resolve(
+        state, {0x3bd9ec, kRecipeHashGuard.data()}, g_RecipeHashCache, 0));
+    const auto recipe = engine_call::AsFunction<RecipeFn>(api100_native::Resolve(
+        state, {0x3bdb1c, kRecipeOutputGuard.data()}, g_RecipeOutputCache, 0));
+    const auto* configObject = engine_memory::AsObject(config);
+    if (output == 0 || recipe(configObject, hash(configObject, pickups)) != output)
+        return false;
+    const auto item = engine_call::AsFunction<ItemFn>(api100_native::Resolve(
+        state, {0x3c0c50, kGetCollectibleGuard.data()}, g_GetCollectibleCache, 0));
+    const auto available = engine_call::AsFunction<AvailableFn>(api100_native::Resolve(
+        state, {0x3c101c, kAvailableGuard.data()}, g_AvailableCache, 0));
+    const auto* selected = item(configObject, output);
+    return selected && available(selected, UINT32_MAX);
+#else
+    static_cast<void>(state);
+    return g_TestBindings.isFixedRecipe &&
+           g_TestBindings.isFixedRecipe(pickups, output);
+#endif
+}
+
+std::int32_t OutputPool(lua_State* state, const void* pickups,
+                        std::int32_t output) {
+    // REP+ fixed recipes retain their XML pool field, whose default is zero.
+    // The loader records this extra field only after native insertion succeeds.
+    if (IsFixedRecipe(state, pickups, output)) {
+        if (g_RecipePoolAllocationFailed)
+            return luaL_error(state, "crafting recipe pool metadata is unavailable");
+#if defined(__SWITCH__)
+        const auto config = ResolveContentConfigRoot(false);
+#else
+        const auto config = g_TestBindings.itemConfig;
+#endif
+        if (g_RecipePools && config == g_RecipePools->config) {
+            std::array<std::int8_t, 8> content{};
+            std::memcpy(content.data(), pickups, content.size());
+            const auto found = g_RecipePools->entries.find(RepentogonCraftingRecipeKey(content));
+            if (found != g_RecipePools->entries.end()) return found->second;
+        }
+        return 0;
+    }
+
+    std::uintptr_t pool{};
+#if defined(__SWITCH__)
+    void* object{};
+    if (ReadCurrentGameItemPool(LuaRuntime::GameOwnerSlot(), &object) !=
+        GameItemPoolObservation::Success)
+        return luaL_error(state, "crafting item pool is unavailable");
+    pool = engine_memory::AddressOf(object);
+#else
+    pool = g_TestBindings.itemPool;
+#endif
+    if (!pool || !engine_memory::EngineMemoryReadable(pool, 31 * 0x48))
+        return luaL_error(state, "crafting item pool is unavailable");
+
+    // REP+ GetFirstItemPoolForCollectible scans pools 0..30 in order and
+    // checks membership regardless of weight. Its empty-list result is zero.
+    // NS GetPool @0x3c5580 returns root + 8 + index*0x48. Its caller at
+    // 0x3001f8 loads that record's vector at +8, hence root-relative +16/+24.
+    constexpr std::uintptr_t poolStride = 0x48;
+    constexpr std::uintptr_t itemStride = 0x18;
+    for (std::int32_t index = 0; index < 31; ++index) {
+        const auto header = pool + static_cast<std::uintptr_t>(index) * poolStride;
+        std::uintptr_t begin{}, end{};
+        if (!engine_memory::ReadField(header, 16, &begin,
+                                      engine_memory::EngineMemoryReadable) ||
+            !engine_memory::ReadField(header, 24, &end,
+                                      engine_memory::EngineMemoryReadable) ||
+            end < begin || (end - begin) % itemStride != 0 ||
+            (end - begin) / itemStride > 0x100000)
+            return luaL_error(state, "crafting item pool list is invalid");
+        if (begin == end) continue;
+        if (!begin || !engine_memory::EngineMemoryReadable(begin, end - begin))
+            return luaL_error(state, "crafting item pool list is unreadable");
+        for (auto address = begin; address < end; address += itemStride) {
+            std::int32_t collectible{};
+            std::memcpy(&collectible, engine_memory::AsObject(address),
+                        sizeof(collectible));
+            if (collectible == output) return index;
+        }
+    }
+    return FindCustomItemPoolForCollectible(engine_memory::AsObject(pool), output);
+}
 
 std::uintptr_t Player(lua_State* state) {
     if (!LuaRuntime::IsOnGameThread()) {
@@ -211,6 +335,50 @@ int ActiveDescNewIndex(lua_State* state) {
 
 }  // namespace
 
+std::uint64_t RepentogonCraftingRecipeKey(
+    std::array<std::int8_t, 8> pickups) noexcept {
+    std::sort(pickups.begin(), pickups.end());
+    std::uint64_t key{};
+    for (std::size_t index = 0; index < pickups.size(); ++index)
+        key |= static_cast<std::uint64_t>(static_cast<std::uint8_t>(pickups[index]))
+               << (index * 8);
+    return key;
+}
+
+bool ReadRepentogonCraftingRecipe(std::uintptr_t base, std::uintptr_t config,
+    std::uint64_t key, std::int32_t* output) noexcept {
+#if defined(__SWITCH__)
+    if (!output || !base || !config || base > UINTPTR_MAX - 0x3bdb1c ||
+        !engine_call::VerifyEntryBytes(base + 0x3bdb1c, kRecipeOutputGuard.data(),
+            kRecipeOutputGuard.size(), engine_memory::EngineMemoryReadable)) return false;
+    using RecipeFn = std::int32_t (*)(const void*, std::uint64_t);
+    *output = engine_call::AsFunction<RecipeFn>(base + 0x3bdb1c)(
+        engine_memory::AsObject(config), key);
+    return true;
+#else
+    static_cast<void>(base); static_cast<void>(config);
+    static_cast<void>(key); static_cast<void>(output);
+    return false;
+#endif
+}
+
+bool RecordRepentogonCraftingRecipePool(std::uintptr_t config,
+    std::uint64_t key, std::int32_t pool) {
+    if (!config) return false;
+    if (!g_RecipePools) g_RecipePools = new (std::nothrow) CraftingRecipePools;
+    if (!g_RecipePools) {
+        g_RecipePoolAllocationFailed = true;
+        return false;
+    }
+    if (config != g_RecipePools->config) {
+        g_RecipePools->entries.clear();
+        g_RecipePools->config = config;
+    }
+    g_RecipePools->entries[key] = pool;
+    g_RecipePoolAllocationFailed = false;
+    return true;
+}
+
 void RegisterRepentogonBocViews(lua_State* state) {
     if (!state) return;
     luaL_newmetatable(state, kActiveItemDescMetatable);
@@ -308,10 +476,8 @@ int RepentogonEntityPlayerCalculateBagOfCraftingOutput(lua_State* state) {
     output = g_TestBindings.calculate(nullptr, pickups.data(), false);
 #endif
     lua_pushinteger(state, output);
-    // The Switch player layout stores only the collectible. PC's second
-    // ItemPoolType component has no corresponding field; leave it absent
-    // rather than fabricating a pool id.
-    return 1;
+    lua_pushinteger(state, OutputPool(state, pickups.data(), output));
+    return 2;
 }
 
 #if !defined(__SWITCH__)

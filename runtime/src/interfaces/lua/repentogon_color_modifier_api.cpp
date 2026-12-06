@@ -297,6 +297,34 @@ int RepentogonColorModifierDivide(lua_State* state) {
     return 1;
 }
 
+int PushRepentogonColorModifierSnapshot(lua_State* state, std::uintptr_t owner,
+                                       std::uintptr_t offset) {
+    RepentogonColorModifierValue value{};
+    if (!engine_memory::ReadField(owner, offset, &value,
+                                  engine_memory::EngineMemoryReadable)) {
+        return luaL_error(state, "ColorModifier state is unavailable");
+    }
+    PushColorModifierValue(state, value);
+    return 1;
+}
+
+// Game::SetColorModifier stores the current, target and absolute rate states at
+// 0x35caec, 0x35ca74 and 0x35cac8 respectively.
+int RepentogonGameGetCurrentColorModifier(lua_State* state) {
+    luaL_checkudata(state, 1, LuaRuntime::kGameMetatable);
+    return PushRepentogonColorModifierSnapshot(state, CurrentGame(state), 0x345e5c);
+}
+
+int RepentogonGameGetTargetColorModifier(lua_State* state) {
+    luaL_checkudata(state, 1, LuaRuntime::kGameMetatable);
+    return PushRepentogonColorModifierSnapshot(state, CurrentGame(state), 0x345e74);
+}
+
+int RepentogonGameGetLerpColorModifier(lua_State* state) {
+    luaL_checkudata(state, 1, LuaRuntime::kGameMetatable);
+    return PushRepentogonColorModifierSnapshot(state, CurrentGame(state), 0x345e8c);
+}
+
 int RepentogonGameSetColorModifier(lua_State* state) {
     luaL_checkudata(state, 1, LuaRuntime::kGameMetatable);
     const auto* color = RequireRepentogonColorModifierArgument(state, 2);

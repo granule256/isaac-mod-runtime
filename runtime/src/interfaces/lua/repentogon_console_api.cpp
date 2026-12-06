@@ -129,6 +129,7 @@ int RepentogonConsoleRegisterMacro(lua_State* state) {
 }
 
 int RegisterRepentogonConsoleApi(lua_State* state) {
+    console::SetRegisteredMacroDispatcher(&LuaRuntime::DispatchRegisteredConsoleMacro);
     console::EnsureBuiltinConsoleCommands();
     lua_newtable(state);
     static_cast<void>(AttachOwnerMethods(state, "Console", nullptr, 0));

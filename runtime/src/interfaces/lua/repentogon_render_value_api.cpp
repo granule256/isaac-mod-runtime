@@ -25,6 +25,7 @@ using Vec = LuaRuntime::VectorHandle;
 
 constexpr char kPointMetatable[] = "IsaacRuntime.Point";
 constexpr char kDestinationQuadMetatable[] = "IsaacRuntime.DestinationQuad";
+constexpr char kSourceQuadMetatable[] = "IsaacRuntime.SourceQuad";
 constexpr float kPi = 3.14159265358979323846F;
 constexpr ApiVersion kVersion{1, 0};
 
@@ -48,6 +49,11 @@ struct DestinationQuadValue {
     Vec bottomRight;
 };
 static_assert(sizeof(DestinationQuadValue) == 4 * sizeof(Vec));
+
+struct SourceQuadValue {
+    DestinationQuadValue corners;
+    bool uvSpace;
+};
 
 struct RenderMatrix {
     float a;
@@ -90,6 +96,23 @@ DestinationQuadValue* CheckDestinationQuad(lua_State* state, int index) {
     return static_cast<DestinationQuadValue*>(value);
 }
 
+SourceQuadValue* TestSourceQuad(lua_State* state, int index) {
+    void* value = luaL_testudata(state, index, kSourceQuadMetatable);
+    return value != nullptr && lua_rawlen(state, index) == sizeof(SourceQuadValue)
+        ? static_cast<SourceQuadValue*>(value) : nullptr;
+}
+
+SourceQuadValue* CheckSourceQuad(lua_State* state, int index) {
+    auto* value = TestSourceQuad(state, index);
+    if (value == nullptr) luaL_argerror(state, index, "SourceQuad expected");
+    return value;
+}
+
+DestinationQuadValue* CheckQuad(lua_State* state, int index) {
+    if (auto* source = TestSourceQuad(state, index)) return &source->corners;
+    return CheckDestinationQuad(state, index);
+}
+
 std::array<Vec*, 4> Corners(DestinationQuadValue* quad) noexcept {
     return {&quad->topLeft, &quad->topRight, &quad->bottomLeft,
             &quad->bottomRight};
@@ -110,6 +133,13 @@ void PushDestinationQuad(lua_State* state,
     *quad = value;
     luaL_getmetatable(state, kDestinationQuadMetatable);
     lua_setmetatable(state, -2);
+}
+
+void PushSourceQuad(lua_State* state, const SourceQuadValue& value) {
+    auto* quad = static_cast<SourceQuadValue*>(
+        lua_newuserdata(state, sizeof(SourceQuadValue)));
+    *quad = value;
+    luaL_setmetatable(state, kSourceQuadMetatable);
 }
 
 void PushColor(lua_State* state, const LuaRuntime::ColorHandle& value) {
@@ -191,38 +221,46 @@ int PointSetIsWorldSpace(lua_State* state) {
     return 0;
 }
 
-int DestinationQuadConstruct(lua_State* state) {
-    const bool classCall =
-        lua_istable(state, 1) &&
-        lua_rawequal(state, 1, lua_upvalueindex(1));
-    const int first = classCall ? 2 : 1;
-    const DestinationQuadValue value{
+DestinationQuadValue ReadQuadCorners(lua_State* state, int first) {
+    return {
         RequireVector(state, first),
         RequireVector(state, first + 1),
         RequireVector(state, first + 2),
         RequireVector(state, first + 3),
     };
-    PushDestinationQuad(state, value);
+}
+
+int QuadConstructorStart(lua_State* state) {
+    return lua_istable(state, 1) && lua_rawequal(state, 1, lua_upvalueindex(1))
+        ? 2 : 1;
+}
+
+int DestinationQuadConstruct(lua_State* state) {
+    PushDestinationQuad(state, ReadQuadCorners(state, QuadConstructorStart(state)));
     return 1;
+}
+
+DestinationQuadValue QuadFromBounds(Vec topLeft, Vec bottomRight) {
+    return {topLeft, {bottomRight.x, topLeft.y},
+            {topLeft.x, bottomRight.y}, bottomRight};
 }
 
 int DestinationQuadNewFromBounds(lua_State* state) {
     const Vec topLeft = RequireVector(state, 1);
     const Vec bottomRight = RequireVector(state, 2);
-    PushDestinationQuad(
-        state, {topLeft, {bottomRight.x, topLeft.y},
-                {topLeft.x, bottomRight.y}, bottomRight});
+    PushDestinationQuad(state, QuadFromBounds(topLeft, bottomRight));
     return 1;
 }
 
-int DestinationQuadNewFromRectangle(lua_State* state) {
+DestinationQuadValue ReadQuadRectangle(lua_State* state) {
     const Vec topLeft = RequireVector(state, 1);
     const float width = static_cast<float>(luaL_checknumber(state, 2));
     const float height = static_cast<float>(luaL_checknumber(state, 3));
-    const Vec bottomRight{topLeft.x + width, topLeft.y + height};
-    PushDestinationQuad(
-        state, {topLeft, {bottomRight.x, topLeft.y},
-                {topLeft.x, bottomRight.y}, bottomRight});
+    return QuadFromBounds(topLeft, {topLeft.x + width, topLeft.y + height});
+}
+
+int DestinationQuadNewFromRectangle(lua_State* state) {
+    PushDestinationQuad(state, ReadQuadRectangle(state));
     return 1;
 }
 
@@ -232,51 +270,51 @@ int DestinationQuadCopy(lua_State* state) {
 }
 
 int DestinationQuadGetTopLeft(lua_State* state) {
-    const Vec value = CheckDestinationQuad(state, 1)->topLeft;
+    const Vec value = CheckQuad(state, 1)->topLeft;
     PushLuaVector(state, value.x, value.y);
     return 1;
 }
 
 int DestinationQuadGetTopRight(lua_State* state) {
-    const Vec value = CheckDestinationQuad(state, 1)->topRight;
+    const Vec value = CheckQuad(state, 1)->topRight;
     PushLuaVector(state, value.x, value.y);
     return 1;
 }
 
 int DestinationQuadGetBottomLeft(lua_State* state) {
-    const Vec value = CheckDestinationQuad(state, 1)->bottomLeft;
+    const Vec value = CheckQuad(state, 1)->bottomLeft;
     PushLuaVector(state, value.x, value.y);
     return 1;
 }
 
 int DestinationQuadGetBottomRight(lua_State* state) {
-    const Vec value = CheckDestinationQuad(state, 1)->bottomRight;
+    const Vec value = CheckQuad(state, 1)->bottomRight;
     PushLuaVector(state, value.x, value.y);
     return 1;
 }
 
 int DestinationQuadSetTopLeft(lua_State* state) {
-    CheckDestinationQuad(state, 1)->topLeft = RequireVector(state, 2);
+    CheckQuad(state, 1)->topLeft = RequireVector(state, 2);
     return 0;
 }
 
 int DestinationQuadSetTopRight(lua_State* state) {
-    CheckDestinationQuad(state, 1)->topRight = RequireVector(state, 2);
+    CheckQuad(state, 1)->topRight = RequireVector(state, 2);
     return 0;
 }
 
 int DestinationQuadSetBottomLeft(lua_State* state) {
-    CheckDestinationQuad(state, 1)->bottomLeft = RequireVector(state, 2);
+    CheckQuad(state, 1)->bottomLeft = RequireVector(state, 2);
     return 0;
 }
 
 int DestinationQuadSetBottomRight(lua_State* state) {
-    CheckDestinationQuad(state, 1)->bottomRight = RequireVector(state, 2);
+    CheckQuad(state, 1)->bottomRight = RequireVector(state, 2);
     return 0;
 }
 
 int DestinationQuadTranslate(lua_State* state) {
-    auto* quad = CheckDestinationQuad(state, 1);
+    auto* quad = CheckQuad(state, 1);
     const Vec offset = RequireVector(state, 2);
     for (Vec* corner : Corners(quad)) {
         corner->x += offset.x;
@@ -286,7 +324,7 @@ int DestinationQuadTranslate(lua_State* state) {
 }
 
 int DestinationQuadScale(lua_State* state) {
-    auto* quad = CheckDestinationQuad(state, 1);
+    auto* quad = CheckQuad(state, 1);
     const Vec scale = RequireVector(state, 2);
     const Vec anchor = RequireVector(state, 3);
     if (scale.x == 1.0F && scale.y == 1.0F) return 0;
@@ -298,7 +336,7 @@ int DestinationQuadScale(lua_State* state) {
 }
 
 int DestinationQuadRotate(lua_State* state) {
-    auto* quad = CheckDestinationQuad(state, 1);
+    auto* quad = CheckQuad(state, 1);
     const float rotation = static_cast<float>(luaL_checknumber(state, 2));
     const Vec anchor = RequireVector(state, 3);
     if (rotation == 0.0F) return 0;
@@ -316,7 +354,7 @@ int DestinationQuadRotate(lua_State* state) {
 }
 
 int DestinationQuadShear(lua_State* state) {
-    auto* quad = CheckDestinationQuad(state, 1);
+    auto* quad = CheckQuad(state, 1);
     const Vec shear = RequireVector(state, 2);
     const Vec anchor = RequireVector(state, 3);
     if (shear.x == 0.0F && shear.y == 0.0F) return 0;
@@ -364,7 +402,7 @@ RenderMatrix ReadRenderMatrix(lua_State* state, int index) {
 }
 
 int DestinationQuadApplyMatrix(lua_State* state) {
-    auto* quad = CheckDestinationQuad(state, 1);
+    auto* quad = CheckQuad(state, 1);
     const RenderMatrix matrix = ReadRenderMatrix(state, 2);
     const Vec anchor = RequireVector(state, 3);
     for (Vec* corner : Corners(quad)) {
@@ -377,7 +415,7 @@ int DestinationQuadApplyMatrix(lua_State* state) {
 }
 
 int DestinationQuadFlip(lua_State* state) {
-    auto* quad = CheckDestinationQuad(state, 1);
+    auto* quad = CheckQuad(state, 1);
     const bool flipX = lua_isnoneornil(state, 2) ? true
                                                   : lua_toboolean(state, 2) != 0;
     const bool flipY = lua_isnoneornil(state, 3) ? true
@@ -411,6 +449,49 @@ int DestinationQuadToString(lua_State* state) {
     return 1;
 }
 
+int SourceQuadConstruct(lua_State* state) {
+    const int first = QuadConstructorStart(state);
+    PushSourceQuad(state, {ReadQuadCorners(state, first),
+                           lua_toboolean(state, first + 4) != 0});
+    return 1;
+}
+
+int SourceQuadNewFromBounds(lua_State* state) {
+    const Vec topLeft = RequireVector(state, 1);
+    const Vec bottomRight = RequireVector(state, 2);
+    PushSourceQuad(state, {QuadFromBounds(topLeft, bottomRight),
+                           lua_toboolean(state, 3) != 0});
+    return 1;
+}
+
+int SourceQuadNewFromRectangle(lua_State* state) {
+    PushSourceQuad(state, {ReadQuadRectangle(state), lua_toboolean(state, 4) != 0});
+    return 1;
+}
+
+int SourceQuadCopy(lua_State* state) {
+    PushSourceQuad(state, *CheckSourceQuad(state, 1));
+    return 1;
+}
+
+int SourceQuadIsUVSpace(lua_State* state) {
+    lua_pushboolean(state, CheckSourceQuad(state, 1)->uvSpace);
+    return 1;
+}
+
+int SourceQuadToString(lua_State* state) {
+    const auto* quad = CheckSourceQuad(state, 1);
+    const auto& c = quad->corners;
+    lua_pushfstring(state,
+        "[SourceQuad: TopLeft %f %f | TopRight %f %f | BottomLeft %f %f | BottomRight %f %f | UV %s]",
+        static_cast<double>(c.topLeft.x), static_cast<double>(c.topLeft.y),
+        static_cast<double>(c.topRight.x), static_cast<double>(c.topRight.y),
+        static_cast<double>(c.bottomLeft.x), static_cast<double>(c.bottomLeft.y),
+        static_cast<double>(c.bottomRight.x), static_cast<double>(c.bottomRight.y),
+        quad->uvSpace ? "true" : "false");
+    return 1;
+}
+
 struct FunctionRow {
     const char* name;
     lua_CFunction function;
@@ -431,11 +512,7 @@ constexpr FunctionRow kPointFunctions[] = {
     {"SetHeight", PointSetSpritesheetCoordinate},
 };
 
-constexpr FunctionRow kDestinationQuadFunctions[] = {
-    {"DestinationQuad", DestinationQuadConstruct},
-    {"NewFromBounds", DestinationQuadNewFromBounds},
-    {"NewFromRectangle", DestinationQuadNewFromRectangle},
-    {"Copy", DestinationQuadCopy},
+constexpr FunctionRow kSharedQuadFunctions[] = {
     {"GetTopLeft", DestinationQuadGetTopLeft},
     {"GetTopRight", DestinationQuadGetTopRight},
     {"GetBottomLeft", DestinationQuadGetBottomLeft},
@@ -450,7 +527,23 @@ constexpr FunctionRow kDestinationQuadFunctions[] = {
     {"Shear", DestinationQuadShear},
     {"ApplyMatrix", DestinationQuadApplyMatrix},
     {"Flip", DestinationQuadFlip},
+};
+
+constexpr FunctionRow kDestinationQuadFunctions[] = {
+    {"DestinationQuad", DestinationQuadConstruct},
+    {"NewFromBounds", DestinationQuadNewFromBounds},
+    {"NewFromRectangle", DestinationQuadNewFromRectangle},
+    {"Copy", DestinationQuadCopy},
     {"__tostring", DestinationQuadToString},
+};
+
+constexpr FunctionRow kSourceQuadFunctions[] = {
+    {"SourceQuad", SourceQuadConstruct},
+    {"NewFromBounds", SourceQuadNewFromBounds},
+    {"NewFromRectangle", SourceQuadNewFromRectangle},
+    {"Copy", SourceQuadCopy},
+    {"IsUVSpace", SourceQuadIsUVSpace},
+    {"__tostring", SourceQuadToString},
 };
 
 void AddFallbackFunctions(lua_State* state, const FunctionRow* rows,
@@ -529,7 +622,45 @@ constexpr RepentogonApiBinding kApis[] = {
     MakeApi(0x0E031021, "DestinationQuad", "Shear", DestinationQuadShear),
     MakeApi(0x0E031022, "DestinationQuad", "Translate",
             DestinationQuadTranslate),
+
+    MakeApi(0x0E031030, "SourceQuad", "SourceQuad", SourceQuadConstruct),
+    MakeApi(0x0E031031, "SourceQuad", "NewFromBounds", SourceQuadNewFromBounds),
+    MakeApi(0x0E031032, "SourceQuad", "NewFromRectangle", SourceQuadNewFromRectangle),
+    MakeApi(0x0E031033, "SourceQuad", "Copy", SourceQuadCopy),
+    MakeApi(0x0E031034, "SourceQuad", "IsUVSpace", SourceQuadIsUVSpace),
+    MakeApi(0x0E031035, "SourceQuad", "__tostring", SourceQuadToString),
 };
+
+void RegisterQuad(lua_State* state, const char* metatable, const char* owner,
+                  const FunctionRow* functions, std::size_t count,
+                  lua_CFunction construct, lua_CFunction toString) {
+    luaL_newmetatable(state, metatable);
+    const int meta = lua_absindex(state, -1);
+    lua_newtable(state);
+    const int klass = lua_absindex(state, -1);
+    if (AttachRepentogonOwnerMethods(state, owner) == 0) {
+        AddFallbackFunctions(state, functions, count);
+    }
+    for (const auto& row : kSharedQuadFunctions) {
+        AddFunctionIfMissing(state, klass, row.name, row.function);
+    }
+    lua_pushvalue(state, klass);
+    lua_setfield(state, meta, "__index");
+    lua_pushcfunction(state, toString);
+    lua_setfield(state, meta, "__tostring");
+    for (const char* key : {"__name", "__type", "__class"}) {
+        lua_pushstring(state, owner);
+        lua_setfield(state, meta, key);
+    }
+
+    lua_newtable(state);
+    lua_pushvalue(state, klass);
+    lua_pushcclosure(state, construct, 1);
+    lua_setfield(state, -2, "__call");
+    lua_setmetatable(state, klass);
+    lua_setglobal(state, owner);
+    lua_pop(state, 1);
+}
 
 } // namespace
 
@@ -562,33 +693,12 @@ int RegisterRepentogonRenderValueApi(lua_State* state) {
     lua_pushcfunction(state, ConstructPoint);
     lua_setglobal(state, "Point");
 
-    luaL_newmetatable(state, kDestinationQuadMetatable);
-    const int quadMetatable = lua_absindex(state, -1);
-    lua_newtable(state);
-    const int quadClass = lua_absindex(state, -1);
-    if (AttachRepentogonOwnerMethods(state, "DestinationQuad") == 0) {
-        AddFallbackFunctions(state, kDestinationQuadFunctions,
-                             std::size(kDestinationQuadFunctions));
-    }
-    lua_pushvalue(state, quadClass);
-    lua_setfield(state, quadMetatable, "__index");
-    lua_pushcfunction(state, DestinationQuadToString);
-    lua_setfield(state, quadMetatable, "__tostring");
-    lua_pushliteral(state, "DestinationQuad");
-    lua_setfield(state, quadMetatable, "__name");
-    lua_pushliteral(state, "DestinationQuad");
-    lua_setfield(state, quadMetatable, "__type");
-    lua_pushliteral(state, "DestinationQuad");
-    lua_setfield(state, quadMetatable, "__class");
-
-    lua_newtable(state);
-    lua_pushvalue(state, quadClass);
-    lua_pushcclosure(state, DestinationQuadConstruct, 1);
-    lua_setfield(state, -2, "__call");
-    lua_setmetatable(state, quadClass);
-    lua_pushvalue(state, quadClass);
-    lua_setglobal(state, "DestinationQuad");
-    lua_pop(state, 2);
+    RegisterQuad(state, kDestinationQuadMetatable, "DestinationQuad",
+                 kDestinationQuadFunctions, std::size(kDestinationQuadFunctions),
+                 DestinationQuadConstruct, DestinationQuadToString);
+    RegisterQuad(state, kSourceQuadMetatable, "SourceQuad",
+                 kSourceQuadFunctions, std::size(kSourceQuadFunctions),
+                 SourceQuadConstruct, SourceQuadToString);
     return 0;
 }
 

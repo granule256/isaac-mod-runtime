@@ -106,7 +106,7 @@ struct ExpectedApi {
     const char* name;
 };
 
-static constexpr std::array<ExpectedApi, 30> kExpectedApis{{
+static constexpr std::array<ExpectedApi, 36> kExpectedApis{{
     {0x0E031000, "Point", "Point"},
     {0x0E031001, "Point", "GetColor"},
     {0x0E031002, "Point", "GetIsWorldSpace"},
@@ -137,6 +137,12 @@ static constexpr std::array<ExpectedApi, 30> kExpectedApis{{
     {0x0E031020, "DestinationQuad", "SetTopRight"},
     {0x0E031021, "DestinationQuad", "Shear"},
     {0x0E031022, "DestinationQuad", "Translate"},
+    {0x0E031030, "SourceQuad", "SourceQuad"},
+    {0x0E031031, "SourceQuad", "NewFromBounds"},
+    {0x0E031032, "SourceQuad", "NewFromRectangle"},
+    {0x0E031033, "SourceQuad", "Copy"},
+    {0x0E031034, "SourceQuad", "IsUVSpace"},
+    {0x0E031035, "SourceQuad", "__tostring"},
 }};
 
 static void OpenVector(lua_State* state) {
@@ -252,6 +258,8 @@ int main() {
     luaL_requiref(state, "_G", luaopen_base, 1);
     lua_pop(state, 1);
     luaL_requiref(state, LUA_MATHLIBNAME, luaopen_math, 1);
+    lua_pop(state, 1);
+    luaL_requiref(state, LUA_STRLIBNAME, luaopen_string, 1);
     lua_pop(state, 1);
     OpenVector(state);
     OpenColor(state);
@@ -402,6 +410,33 @@ assert(not pcall(function() quad:ApplyMatrix({}, Vector()) end))
 assert(not pcall(function() quad:ApplyMatrix({{1,0,0}}, Vector()) end))
 assert(not pcall(function() quad:ApplyMatrix({{1,0,'x'},{0,1,0}}, Vector()) end))
 assert(not pcall(function() quad:SetTopLeft({}) end))
+
+local uv = SourceQuad(Vector(0,0), Vector(1,0), Vector(0,1), Vector(1,1), true)
+assert(uv:IsUVSpace() and getmetatable(uv).__type == 'SourceQuad')
+assert(tostring(uv):match('^%[SourceQuad: .* | UV true%]$'))
+assert(tostring(uv) == uv:__tostring())
+local uvCopy = uv:Copy()
+assert(not rawequal(uv, uvCopy) and uvCopy:IsUVSpace())
+uvCopy:SetTopLeft(Vector(-2,3))
+uvCopy:Translate(Vector(1,2))
+assert(uvCopy:GetTopLeft().X == -1 and uvCopy:GetTopLeft().Y == 5)
+assert(uv:GetTopLeft().X == 0 and uv:GetTopLeft().Y == 0)
+uvCopy:Scale(Vector(2,3), Vector(0,0))
+uvCopy:ApplyMatrix({{1,0,1},{0,1,1}}, Vector(0,0))
+assert(uvCopy:GetTopLeft().X == -1 and uvCopy:GetTopLeft().Y == 16)
+uvCopy:Flip(true, false)
+assert(uvCopy:GetTopLeft().X == 5 and uvCopy:GetTopLeft().Y == 7)
+
+local px = SourceQuad.NewFromBounds(Vector(2,3), Vector(9,11), false)
+assert(not px:IsUVSpace() and not px:Copy():IsUVSpace())
+assert(px:GetTopRight().X == 9 and px:GetTopRight().Y == 3)
+assert(px:GetBottomLeft().X == 2 and px:GetBottomLeft().Y == 11)
+local rect = SourceQuad.NewFromRectangle(Vector(1,2), -3, 4, true)
+assert(rect:IsUVSpace() and rect:GetBottomRight().X == -2 and rect:GetBottomRight().Y == 6)
+assert(not SourceQuad.NewFromRectangle(Vector(1,2), 0, 0):IsUVSpace())
+assert(not pcall(SourceQuad.NewFromBounds, {}, Vector()))
+assert(not pcall(uv.IsUVSpace, quad))
+assert(not pcall(quad.Copy, uv))
 )lua";
 
     if (luaL_loadstring(state, script) != LUA_OK ||

@@ -3,11 +3,14 @@
 #include "interfaces/lua/api500_config.hpp"
 #include "interfaces/lua/owner_binding.hpp"
 #include "interfaces/lua/sprite_api.hpp"
+#include "interfaces/lua/repentogon_environment.hpp"
+#include "interfaces/lua/vector_api.hpp"
 #include "infrastructure/call/engine_call_access.hpp"
 #include "infrastructure/memory/engine_field_access.hpp"
 #include "lua_runtime.hpp"
 #include "runtime_constants.hpp"
 #include <climits>
+#include <iterator>
 extern "C" {
 #include <lauxlib.h>
 }
@@ -16,6 +19,7 @@ namespace isaac::runtime {
 namespace {
 constexpr char kEntityMt[]="IsaacRuntime.EntityConfigEntity";
 constexpr char kPlayerMt[]="IsaacRuntime.EntityConfigPlayer";
+constexpr char kBabyMt[]="IsaacRuntime.EntityConfigBaby";
 constexpr std::uint8_t kEntityGuard[]={0x0a,0x8c,0x40,0xf8,0x29,0x2c,0x0c,0x53,0xca,0x02,0x00,0xb4,0x28,0x21,0x02,0x2a};
 constexpr std::uint8_t kPlayerGuard[]={0x81,0x01,0xf8,0x37,0x08,0xa4,0x41,0xa9,0x29,0x01,0x08,0xcb,0x29,0xfd,0x43,0xd3};
 // LoadPlayers leaves the libc++ strings at +0x08/+0x20; the actual entity
@@ -24,6 +28,20 @@ constexpr std::uint8_t kPlayerGuard[]={0x81,0x01,0xf8,0x37,0x08,0xa4,0x41,0xa9,0
 constexpr std::uintptr_t kEntityAnm2PathOffset=0x90;
 // EntityConfig::Load writes the native XML tag mask at temporary record +0x118.
 constexpr std::uintptr_t kEntityTagsOffset=0x118;
+constexpr std::uintptr_t kEntityDevolveBeginOffset=0xd8;
+constexpr std::uintptr_t kEntityDevolveEndOffset=0xe0;
+constexpr std::size_t kEntityDevolveStride=0x0c;
+constexpr std::uintptr_t kEntityConfigBabyBeginOffset=0x30;
+constexpr std::uintptr_t kEntityConfigBabyEndOffset=0x38;
+constexpr std::size_t kEntityConfigBabyStride=0x40;
+constexpr std::uintptr_t kPlayerSkinPathOffset=0x20;
+constexpr std::uintptr_t kPlayerCostumeSuffixOffset=0x98;
+constexpr std::uintptr_t kPlayerCollectibleBeginOffset=0xd8;
+constexpr std::uintptr_t kPlayerCollectibleEndOffset=0xe0;
+constexpr std::uintptr_t kPlayerBirthrightDescriptionOffset=0x108;
+constexpr std::uintptr_t kBabyNameOffset=0x08;
+constexpr std::uintptr_t kBabySpritesheetPathOffset=0x20;
+constexpr std::uintptr_t kBabyAchievementOffset=0x38;
 constexpr std::uintptr_t kPlayerModdedMenuBackgroundOffset=0x150;
 constexpr std::uintptr_t kPlayerModdedMenuPortraitOffset=0x158;
 constexpr std::uintptr_t kPlayerModdedGameOverOffset=0x160;
@@ -33,6 +51,10 @@ struct View {
     std::uintptr_t config{},record{},base{};
     std::int32_t type{};
     std::uint32_t variant{},subtype{};
+};
+struct BabyView {
+    std::uintptr_t config{},record{},base{};
+    std::int32_t id{};
 };
 #if !defined(__SWITCH__)
 RepentogonEntityConfigNativeTestBindings g_Host{};
@@ -94,6 +116,103 @@ int Path(lua_State* L,std::uintptr_t offset) {
     if(record>UINTPTR_MAX-offset)return luaL_error(L,"EntityConfig path address is invalid");
     return Api500PushConfigString(L,record+offset);
 }
+int EntityInt(lua_State* L,std::uintptr_t offset) {
+    lua_pushinteger(L,Read<std::int32_t>(L,Record(L,false),offset));return 1;
+}
+int EntityBool(lua_State* L,std::uintptr_t offset) {
+    lua_pushboolean(L,Read<std::uint8_t>(L,Record(L,false),offset)!=0);return 1;
+}
+int EntityFloat(lua_State* L,std::uintptr_t offset) {
+    lua_pushnumber(L,Read<float>(L,Record(L,false),offset));return 1;
+}
+int EntityString(lua_State* L,std::uintptr_t offset) {
+    const auto record=Record(L,false);
+    if(record>UINTPTR_MAX-offset)return luaL_error(L,"EntityConfig string address is invalid");
+    return Api500PushConfigString(L,record+offset);
+}
+int EntityVector(lua_State* L,std::uintptr_t offset) {
+    const auto record=Record(L,false);
+    if(record>UINTPTR_MAX-offset-sizeof(float))
+        return luaL_error(L,"EntityConfig vector address is invalid");
+    PushLuaVector(L,Read<float>(L,record,offset),Read<float>(L,record,offset+sizeof(float)));
+    return 1;
+}
+int PlayerInt(lua_State* L,std::uintptr_t offset) {
+    lua_pushinteger(L,Read<std::int32_t>(L,Record(L,true),offset));return 1;
+}
+int PlayerBool(lua_State* L,std::uintptr_t offset) {
+    lua_pushboolean(L,Read<std::uint8_t>(L,Record(L,true),offset)!=0);return 1;
+}
+struct BabyRange {
+    std::uintptr_t begin{},end{};
+    std::size_t count{};
+};
+BabyRange BabyRecords(lua_State* L,std::uintptr_t config) {
+    const auto begin=Read<std::uintptr_t>(L,config,kEntityConfigBabyBeginOffset);
+    const auto end=Read<std::uintptr_t>(L,config,kEntityConfigBabyEndOffset);
+    if(end<begin||(end-begin)%kEntityConfigBabyStride||
+       (end-begin)/kEntityConfigBabyStride>INT_MAX)
+        luaL_error(L,"EntityConfig baby vector is invalid");
+    const auto count=(end-begin)/kEntityConfigBabyStride;
+    if(count&&(!begin||!engine_memory::EngineMemoryReadable(
+                         begin,static_cast<std::size_t>(end-begin))))
+        luaL_error(L,"EntityConfig baby vector is unreadable");
+    return {begin,end,count};
+}
+std::uintptr_t BabyRecord(lua_State* L) {
+    const auto config=Config(L);
+    auto* view=static_cast<BabyView*>(luaL_checkudata(L,1,kBabyMt));
+    const auto records=BabyRecords(L,config);
+    if(lua_rawlen(L,1)!=sizeof(BabyView)||view->config!=config||
+       view->base!=LuaRuntime::EngineModuleBase()||!view->record||
+       view->record<records.begin||view->record>=records.end||
+       (view->record-records.begin)%kEntityConfigBabyStride||
+       Read<std::int32_t>(L,view->record,0)!=view->id)
+        luaL_error(L,"EntityConfig baby record is no longer available");
+    return view->record;
+}
+std::uintptr_t FindBaby(lua_State* L,std::uintptr_t config,
+                        std::int32_t id) {
+    const auto records=BabyRecords(L,config);
+    for(std::size_t index=0;index<records.count;++index) {
+        const auto record=records.begin+index*kEntityConfigBabyStride;
+        if(Read<std::int32_t>(L,record,0)==id)return record;
+    }
+    return 0;
+}
+int PushBaby(lua_State* L,std::uintptr_t config,std::uintptr_t record,
+             std::int32_t id) {
+    if(!record){lua_pushnil(L);return 1;}
+    if(!engine_memory::EngineMemoryReadable(record,kEntityConfigBabyStride))
+        return luaL_error(L,"EntityConfig returned an unreadable baby record");
+    auto* view=static_cast<BabyView*>(lua_newuserdata(L,sizeof(BabyView)));
+    *view={config,record,LuaRuntime::EngineModuleBase(),id};
+    luaL_getmetatable(L,kBabyMt);lua_setmetatable(L,-2);return 1;
+}
+int BabyString(lua_State* L,std::uintptr_t offset) {
+    const auto record=BabyRecord(L);
+    if(record>UINTPTR_MAX-offset)
+        return luaL_error(L,"EntityConfig baby string address is invalid");
+    return Api500PushConfigString(L,record+offset);
+}
+int PlayerCollectibles(lua_State* L) {
+    const auto record=Record(L,true);
+    const auto begin=Read<std::uintptr_t>(L,record,kPlayerCollectibleBeginOffset);
+    const auto end=Read<std::uintptr_t>(L,record,kPlayerCollectibleEndOffset);
+    if(end<begin||(end-begin)%4U||(end-begin)/4U>INT_MAX||
+       (end!=begin&&(!begin||!engine_memory::EngineMemoryReadable(
+                                 begin,static_cast<std::size_t>(end-begin)))))
+        return luaL_error(L,"EntityConfig collectible vector is invalid");
+    const auto count=(end-begin)/4U;
+    lua_createtable(L,static_cast<int>(count),0);
+    for(std::size_t index=0;index<count;++index) {
+        lua_pushinteger(L,static_cast<lua_Integer>(index+1));
+        lua_pushinteger(L,Read<std::int32_t>(
+            L,begin+index*sizeof(std::int32_t),0));
+        lua_settable(L,-3);
+    }
+    return 1;
+}
 void Metatable(lua_State* L,const char* name,const char* owner) {
     luaL_newmetatable(L,name);
     lua_pushstring(L,owner);lua_setfield(L,-2,"__type");
@@ -108,6 +227,7 @@ void RegisterRepentogonEntityConfigViews(lua_State* L) {
     if(!lua_istable(L,-1))luaL_error(L,"EntityConfig owner is not a table");
     static_cast<void>(AttachOwnerMethods(L,"EntityConfig",nullptr,0));lua_setglobal(L,"EntityConfig");
     Metatable(L,kEntityMt,"EntityConfigEntity");Metatable(L,kPlayerMt,"EntityConfigPlayer");
+    Metatable(L,kBabyMt,"EntityConfigBaby");
 }
 int RepentogonEntityConfigGetEntity(lua_State* L) {
     const auto config=Config(L);
@@ -119,6 +239,11 @@ int RepentogonEntityConfigGetEntity(lua_State* L) {
 int RepentogonEntityConfigGetPlayer(lua_State* L) {
     const auto config=Config(L);
     return Push(L,config,static_cast<std::int32_t>(luaL_checkinteger(L,1)),0,0,true);
+}
+int RepentogonEntityConfigGetBaby(lua_State* L) {
+    const auto config=Config(L);
+    const auto id=static_cast<std::int32_t>(luaL_checkinteger(L,1));
+    return PushBaby(L,config,FindBaby(L,config,id),id);
 }
 int RepentogonEntityConfigEntityGetEntityTags(lua_State* L) {
     const auto tags=Read<std::uint64_t>(L,Record(L,false),kEntityTagsOffset);
@@ -147,6 +272,18 @@ int RepentogonEntityConfigGetMaxPlayerType(lua_State* L) {
                                   !engine_memory::EngineMemoryReadable(end-1,1))))
         return luaL_error(L,"EntityConfig player vector is invalid");
     lua_pushinteger(L,static_cast<lua_Integer>((end-begin)/0x178U)-1);
+    return 1;
+}
+int RepentogonEntityConfigGetMaxBabyID(lua_State* L) {
+    const auto config=Config(L);
+    const auto begin=Read<std::uintptr_t>(L,config,kEntityConfigBabyBeginOffset);
+    const auto end=Read<std::uintptr_t>(L,config,kEntityConfigBabyEndOffset);
+    if(end<begin||(end-begin)%kEntityConfigBabyStride||
+       (end-begin)/kEntityConfigBabyStride>INT_MAX||
+       (end!=begin&&(!begin||!engine_memory::EngineMemoryReadable(begin,1)||
+                                  !engine_memory::EngineMemoryReadable(end-1,1))))
+        return luaL_error(L,"EntityConfig baby vector is invalid");
+    lua_pushinteger(L,static_cast<lua_Integer>((end-begin)/kEntityConfigBabyStride)-1);
     return 1;
 }
 int RepentogonEntityConfigPlayerIsHidden(lua_State* L) {
@@ -201,6 +338,35 @@ bool RepentogonEntityConfigPlayerTaintedByType(
     return true;
 }
 // Load parses an Entity at sp+0x110 then assigns it unchanged to the config map.
+int RepentogonEntityConfigEntityGetType(lua_State* L) {return EntityInt(L,0x00);}
+int RepentogonEntityConfigEntityGetVariant(lua_State* L) {return EntityInt(L,0x04);}
+int RepentogonEntityConfigEntityGetSubType(lua_State* L) {return EntityInt(L,0x08);}
+int RepentogonEntityConfigEntityGetName(lua_State* L) {return EntityString(L,0x10);}
+int RepentogonEntityConfigEntityGetShadowSize(lua_State* L) {return EntityFloat(L,0x28);}
+int RepentogonEntityConfigEntityGetCollisionDamage(lua_State* L) {return EntityFloat(L,0x2c);}
+int RepentogonEntityConfigEntityIsBoss(lua_State* L) {return EntityBool(L,0x30);}
+int RepentogonEntityConfigEntityGetBossID(lua_State* L) {return EntityInt(L,0x34);}
+int RepentogonEntityConfigEntityGetCollisionRadiusMultiplier(lua_State* L) {return EntityVector(L,0x40);}
+int RepentogonEntityConfigEntityGetMass(lua_State* L) {return EntityFloat(L,0x48);}
+int RepentogonEntityConfigEntityGetGridCollisionPoints(lua_State* L) {return EntityInt(L,0x4c);}
+int RepentogonEntityConfigEntityGetFriction(lua_State* L) {return EntityFloat(L,0x50);}
+int RepentogonEntityConfigEntityGetBaseHP(lua_State* L) {return EntityFloat(L,0x54);}
+int RepentogonEntityConfigEntityGetDevolvedEntity(lua_State* L) {
+    const auto config=Config(L);
+    const auto record=Record(L,false);
+    const auto begin=Read<std::uintptr_t>(L,record,kEntityDevolveBeginOffset);
+    const auto end=Read<std::uintptr_t>(L,record,kEntityDevolveEndOffset);
+    if(end<begin||(end-begin)%kEntityDevolveStride)
+        return luaL_error(L,"EntityConfig devolve vector is invalid");
+    if(end==begin){lua_pushnil(L);return 1;}
+    if(!begin||!engine_memory::EngineMemoryReadable(begin,kEntityDevolveStride))
+        return luaL_error(L,"EntityConfig devolve vector is unreadable");
+    return Push(L,config,
+                Read<std::int32_t>(L,begin,0x00),
+                Read<std::uint16_t>(L,begin,0x04),
+                Read<std::uint16_t>(L,begin,0x06),
+                false);
+}
 int RepentogonEntityConfigEntityCanBeChampion(lua_State* L) {lua_pushboolean(L,Read<std::uint8_t>(L,Record(L,false),0x38)!=0);return 1;}
 int RepentogonEntityConfigEntityGetStageHP(lua_State* L) {lua_pushnumber(L,Read<float>(L,Record(L,false),0x58));return 1;}
 int RepentogonEntityConfigEntityGetCollisionRadius(lua_State* L) {lua_pushnumber(L,Read<float>(L,Record(L,false),0x3c));return 1;}
@@ -210,12 +376,70 @@ int RepentogonEntityConfigEntityGetAnm2Path(lua_State* L) {
         return luaL_error(L,"EntityConfig anm2 path address is invalid");
     return Api500PushConfigString(L,record+kEntityAnm2PathOffset);
 }
+int RepentogonEntityConfigEntityCanShutDoors(lua_State* L) {return EntityBool(L,0x5c);}
+int RepentogonEntityConfigEntityGetGibsAmount(lua_State* L) {return EntityInt(L,0x60);}
+int RepentogonEntityConfigEntityGetGibFlags(lua_State* L) {
+    lua_pushinteger(L,static_cast<lua_Integer>(
+        Read<std::uint64_t>(L,Record(L,false),0x68)));return 1;
+}
+int RepentogonEntityConfigEntityHasGibFlags(lua_State* L) {
+    const auto flags=static_cast<std::int32_t>(luaL_checkinteger(L,2));
+    const auto bits=static_cast<std::uint64_t>(flags);
+    const auto value=Read<std::uint64_t>(L,Record(L,false),0x68);
+    lua_pushboolean(L,flags>0&&(value&bits)==bits);return 1;
+}
+int RepentogonEntityConfigEntityGetPortraitID(lua_State* L) {return EntityInt(L,0x70);}
+int RepentogonEntityConfigEntityCanBeRerolledInto(lua_State* L) {return EntityBool(L,0x110);}
+int RepentogonEntityConfigEntityHasFloorAlts(lua_State* L) {return EntityBool(L,0x111);}
+int RepentogonEntityConfigEntityGetCollisionInterval(lua_State* L) {return EntityInt(L,0x114);}
+int RepentogonEntityConfigEntityGetShieldStrength(lua_State* L) {return EntityFloat(L,0x120);}
+int RepentogonEntityConfigEntityGetBestiaryOffset(lua_State* L) {return EntityVector(L,0x12c);}
+int RepentogonEntityConfigEntityGetBestiaryScale(lua_State* L) {return EntityFloat(L,0x134);}
+int RepentogonEntityConfigEntityGetBestiaryAnm2Path(lua_State* L) {return EntityString(L,0x138);}
+int RepentogonEntityConfigEntityGetBestiaryAnimation(lua_State* L) {return EntityString(L,0x150);}
+int RepentogonEntityConfigEntityGetBestiaryOverlay(lua_State* L) {return EntityString(L,0x168);}
+int RepentogonEntityConfigEntityGetBestiaryFloorAlt(lua_State* L) {return EntityString(L,0x180);}
 // LoadPlayers' player record: name+0x08, skin+0x20, nameimage+0x38,
 // portrait+0x50, extraportrait+0x80.
 int RepentogonEntityConfigPlayerGetName(lua_State* L) {return Path(L,kEntityConfigPlayerNameOffset);}
 int RepentogonEntityConfigPlayerGetPortraitPath(lua_State* L) {return Path(L,0x50);}
 int RepentogonEntityConfigPlayerGetExtraPortraitPath(lua_State* L) {return Path(L,0x80);}
 int RepentogonEntityConfigPlayerGetNameImagePath(lua_State* L) {return Path(L,0x38);}
+int RepentogonEntityConfigPlayerGetPlayerType(lua_State* L) {return PlayerInt(L,0x00);}
+int RepentogonEntityConfigPlayerGetSkinPath(lua_State* L) {return Path(L,kPlayerSkinPathOffset);}
+int RepentogonEntityConfigPlayerGetCostumeSuffix(lua_State* L) {return Path(L,kPlayerCostumeSuffixOffset);}
+int RepentogonEntityConfigPlayerGetCostumeID(lua_State* L) {return PlayerInt(L,0xb0);}
+int RepentogonEntityConfigPlayerGetSkinColor(lua_State* L) {return PlayerInt(L,0xf4);}
+int RepentogonEntityConfigPlayerGetRedHearts(lua_State* L) {return PlayerInt(L,0xb4);}
+int RepentogonEntityConfigPlayerGetSoulHearts(lua_State* L) {return PlayerInt(L,0xb8);}
+int RepentogonEntityConfigPlayerGetBlackHearts(lua_State* L) {return PlayerInt(L,0xbc);}
+int RepentogonEntityConfigPlayerGetBrokenHearts(lua_State* L) {return PlayerInt(L,0xfc);}
+int RepentogonEntityConfigPlayerGetCoins(lua_State* L) {return PlayerInt(L,0xc0);}
+int RepentogonEntityConfigPlayerGetBombs(lua_State* L) {return PlayerInt(L,0xc4);}
+int RepentogonEntityConfigPlayerGetKeys(lua_State* L) {return PlayerInt(L,0xc8);}
+int RepentogonEntityConfigPlayerGetCard(lua_State* L) {return PlayerInt(L,0xcc);}
+int RepentogonEntityConfigPlayerGetPill(lua_State* L) {return PlayerInt(L,0xd0);}
+int RepentogonEntityConfigPlayerGetTrinket(lua_State* L) {return PlayerInt(L,0xf0);}
+int RepentogonEntityConfigPlayerGetCollectibles(lua_State* L) {return PlayerCollectibles(L);}
+int RepentogonEntityConfigPlayerGetPocketActive(lua_State* L) {return PlayerInt(L,0x100);}
+int RepentogonEntityConfigPlayerCanShoot(lua_State* L) {return PlayerBool(L,0xd4);}
+int RepentogonEntityConfigPlayerGetAchievementID(lua_State* L) {return PlayerInt(L,0xf8);}
+int RepentogonEntityConfigPlayerGetBirthrightDescription(lua_State* L) {
+    return Path(L,kPlayerBirthrightDescriptionOffset);
+}
+int RepentogonEntityConfigBabyGetID(lua_State* L) {
+    lua_pushinteger(L,Read<std::int32_t>(L,BabyRecord(L),0));return 1;
+}
+int RepentogonEntityConfigBabyGetName(lua_State* L) {
+    return BabyString(L,kBabyNameOffset);
+}
+int RepentogonEntityConfigBabyGetSpritesheetPath(lua_State* L) {
+    return BabyString(L,kBabySpritesheetPathOffset);
+}
+int RepentogonEntityConfigBabyGetAchievementID(lua_State* L) {
+    lua_pushinteger(L,Read<std::int32_t>(
+        L,BabyRecord(L),kBabyAchievementOffset));return 1;
+}
 int PushPlayerSprite(lua_State* L,std::uintptr_t offset) {
     const auto record=Record(L,true);
     const auto sprite=Read<std::uintptr_t>(L,record,offset);
@@ -242,6 +466,79 @@ int RepentogonEntityConfigPlayerGetModdedCoopMenuSprite(lua_State* L) {
 int RepentogonEntityConfigPlayerGetModdedControlsSprite(lua_State* L) {
     return PushPlayerSprite(L,kPlayerModdedControlsOffset);
 }
+namespace {
+constexpr ApiVersion kEntityConfigApiVersion{1,0};
+constexpr RepentogonApiBinding MakeApi(std::uint32_t id,const char* owner,
+                                        const char* name,lua_CFunction handler) {
+    return {{id,ApiDomain::Isaac,owner,name,kEntityConfigApiVersion,0,
+             ThreadAffinity::ManagedCallback,ApiMaturity::Experimental},
+            handler,nullptr,nullptr,false};
+}
+constexpr RepentogonApiBinding kEntityConfigApis[]={
+    MakeApi(0x0E023020,"EntityConfigEntity","GetType",RepentogonEntityConfigEntityGetType),
+    MakeApi(0x0E023021,"EntityConfigEntity","GetVariant",RepentogonEntityConfigEntityGetVariant),
+    MakeApi(0x0E023022,"EntityConfigEntity","GetSubType",RepentogonEntityConfigEntityGetSubType),
+    MakeApi(0x0E023023,"EntityConfigEntity","GetName",RepentogonEntityConfigEntityGetName),
+    MakeApi(0x0E023024,"EntityConfigEntity","GetShadowSize",RepentogonEntityConfigEntityGetShadowSize),
+    MakeApi(0x0E023025,"EntityConfigEntity","GetCollisionDamage",RepentogonEntityConfigEntityGetCollisionDamage),
+    MakeApi(0x0E023026,"EntityConfigEntity","IsBoss",RepentogonEntityConfigEntityIsBoss),
+    MakeApi(0x0E023027,"EntityConfigEntity","GetBossID",RepentogonEntityConfigEntityGetBossID),
+    MakeApi(0x0E023028,"EntityConfigEntity","GetCollisionRadiusMultiplier",RepentogonEntityConfigEntityGetCollisionRadiusMultiplier),
+    MakeApi(0x0E023029,"EntityConfigEntity","GetMass",RepentogonEntityConfigEntityGetMass),
+    MakeApi(0x0E02302A,"EntityConfigEntity","GetGridCollisionPoints",RepentogonEntityConfigEntityGetGridCollisionPoints),
+    MakeApi(0x0E02302B,"EntityConfigEntity","GetFriction",RepentogonEntityConfigEntityGetFriction),
+    MakeApi(0x0E02302C,"EntityConfigEntity","GetBaseHP",RepentogonEntityConfigEntityGetBaseHP),
+    MakeApi(0x0E02302D,"EntityConfigEntity","GetDevolvedEntity",RepentogonEntityConfigEntityGetDevolvedEntity),
+    MakeApi(0x0E02302E,"EntityConfigEntity","CanShutDoors",RepentogonEntityConfigEntityCanShutDoors),
+    MakeApi(0x0E02302F,"EntityConfigEntity","GetGibsAmount",RepentogonEntityConfigEntityGetGibsAmount),
+    MakeApi(0x0E023030,"EntityConfigEntity","GetGibFlags",RepentogonEntityConfigEntityGetGibFlags),
+    MakeApi(0x0E023031,"EntityConfigEntity","HasGibFlags",RepentogonEntityConfigEntityHasGibFlags),
+    MakeApi(0x0E023032,"EntityConfigEntity","GetPortraitID",RepentogonEntityConfigEntityGetPortraitID),
+    MakeApi(0x0E023033,"EntityConfigEntity","CanBeRerolledInto",RepentogonEntityConfigEntityCanBeRerolledInto),
+    MakeApi(0x0E023034,"EntityConfigEntity","HasFloorAlts",RepentogonEntityConfigEntityHasFloorAlts),
+    MakeApi(0x0E023035,"EntityConfigEntity","GetCollisionInterval",RepentogonEntityConfigEntityGetCollisionInterval),
+    MakeApi(0x0E023036,"EntityConfigEntity","GetShieldStrength",RepentogonEntityConfigEntityGetShieldStrength),
+    MakeApi(0x0E023037,"EntityConfigEntity","GetBestiaryOffset",RepentogonEntityConfigEntityGetBestiaryOffset),
+    MakeApi(0x0E023038,"EntityConfigEntity","GetBestiaryScale",RepentogonEntityConfigEntityGetBestiaryScale),
+    MakeApi(0x0E023039,"EntityConfigEntity","GetBestiaryAnm2Path",RepentogonEntityConfigEntityGetBestiaryAnm2Path),
+    MakeApi(0x0E02303A,"EntityConfigEntity","GetBestiaryAnimation",RepentogonEntityConfigEntityGetBestiaryAnimation),
+    MakeApi(0x0E02303B,"EntityConfigEntity","GetBestiaryOverlay",RepentogonEntityConfigEntityGetBestiaryOverlay),
+    MakeApi(0x0E02303C,"EntityConfigEntity","GetBestiaryFloorAlt",RepentogonEntityConfigEntityGetBestiaryFloorAlt),
+    MakeApi(0x0E02303D,"EntityConfig","GetMaxBabyID",RepentogonEntityConfigGetMaxBabyID),
+    MakeApi(0x0E02303E,"EntityConfigPlayer","GetPlayerType",RepentogonEntityConfigPlayerGetPlayerType),
+    MakeApi(0x0E02303F,"EntityConfigPlayer","GetSkinPath",RepentogonEntityConfigPlayerGetSkinPath),
+    MakeApi(0x0E023040,"EntityConfigPlayer","GetCostumeSuffix",RepentogonEntityConfigPlayerGetCostumeSuffix),
+    MakeApi(0x0E023041,"EntityConfigPlayer","GetCostumeID",RepentogonEntityConfigPlayerGetCostumeID),
+    MakeApi(0x0E023042,"EntityConfigPlayer","GetSkinColor",RepentogonEntityConfigPlayerGetSkinColor),
+    MakeApi(0x0E023043,"EntityConfigPlayer","GetRedHearts",RepentogonEntityConfigPlayerGetRedHearts),
+    MakeApi(0x0E023044,"EntityConfigPlayer","GetSoulHearts",RepentogonEntityConfigPlayerGetSoulHearts),
+    MakeApi(0x0E023045,"EntityConfigPlayer","GetBlackHearts",RepentogonEntityConfigPlayerGetBlackHearts),
+    MakeApi(0x0E023046,"EntityConfigPlayer","GetBrokenHearts",RepentogonEntityConfigPlayerGetBrokenHearts),
+    MakeApi(0x0E023047,"EntityConfigPlayer","GetCoins",RepentogonEntityConfigPlayerGetCoins),
+    MakeApi(0x0E023048,"EntityConfigPlayer","GetBombs",RepentogonEntityConfigPlayerGetBombs),
+    MakeApi(0x0E023049,"EntityConfigPlayer","GetKeys",RepentogonEntityConfigPlayerGetKeys),
+    MakeApi(0x0E02304A,"EntityConfigPlayer","GetCard",RepentogonEntityConfigPlayerGetCard),
+    MakeApi(0x0E02304B,"EntityConfigPlayer","GetPill",RepentogonEntityConfigPlayerGetPill),
+    MakeApi(0x0E02304C,"EntityConfigPlayer","GetTrinket",RepentogonEntityConfigPlayerGetTrinket),
+    MakeApi(0x0E02304D,"EntityConfigPlayer","GetCollectibles",RepentogonEntityConfigPlayerGetCollectibles),
+    MakeApi(0x0E02304E,"EntityConfigPlayer","GetPocketActive",RepentogonEntityConfigPlayerGetPocketActive),
+    MakeApi(0x0E02304F,"EntityConfigPlayer","CanShoot",RepentogonEntityConfigPlayerCanShoot),
+    MakeApi(0x0E023050,"EntityConfigPlayer","GetAchievementID",RepentogonEntityConfigPlayerGetAchievementID),
+    MakeApi(0x0E023051,"EntityConfigPlayer","GetBirthrightDescription",RepentogonEntityConfigPlayerGetBirthrightDescription),
+    MakeApi(0x0E023052,"EntityConfig","GetBaby",RepentogonEntityConfigGetBaby),
+    MakeApi(0x0E023053,"EntityConfigBaby","GetID",RepentogonEntityConfigBabyGetID),
+    MakeApi(0x0E023054,"EntityConfigBaby","GetName",RepentogonEntityConfigBabyGetName),
+    MakeApi(0x0E023055,"EntityConfigBaby","GetSpritesheetPath",RepentogonEntityConfigBabyGetSpritesheetPath),
+    MakeApi(0x0E023056,"EntityConfigBaby","GetAchievementID",RepentogonEntityConfigBabyGetAchievementID),
+};
+static_assert(std::size(kEntityConfigApis)==55);
+}
+constinit const RepentogonBatch kRepentogonEntityConfigBatch{
+    .name="entity-config-fields",
+    .apis=kEntityConfigApis,
+    .apiCount=std::size(kEntityConfigApis),
+    .initialize=nullptr,
+};
 #if !defined(__SWITCH__)
 void SetRepentogonEntityConfigNativeTestBindings(RepentogonEntityConfigNativeTestBindings value) noexcept {g_Host=value;}
 #endif

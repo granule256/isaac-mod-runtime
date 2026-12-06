@@ -19,11 +19,11 @@ inline constexpr std::uintptr_t kRepentogonRoomCameraOffset = 0x1928;
 inline constexpr std::uintptr_t kRepentogonCameraOverrideOffset = 0xC0;
 inline constexpr std::size_t kRepentogonCameraObjectSize = 0xC8;
 // Game::ShowVictoryLapPrompt passes Game+0x26FD58 to GenericPrompt::Show.
-// GenericPrompt::Show clears the adjacent selection pair at +0x82C0/+0x82C4.
+// GenericPrompt::Show clears the adjacent selection pair at +0x802C0/+0x802C4.
 inline constexpr std::uintptr_t kRepentogonGameGenericPromptOffset = 0x26FD58;
-inline constexpr std::uintptr_t kRepentogonGenericPromptCurrentSelectionOffset = 0x82C0;
-inline constexpr std::uintptr_t kRepentogonGenericPromptSubmittedSelectionOffset = 0x82C4;
-inline constexpr std::size_t kRepentogonGenericPromptObjectReadSize = 0x82C8;
+inline constexpr std::uintptr_t kRepentogonGenericPromptCurrentSelectionOffset = 0x802C0;
+inline constexpr std::uintptr_t kRepentogonGenericPromptSubmittedSelectionOffset = 0x802C4;
+inline constexpr std::size_t kRepentogonGenericPromptObjectReadSize = 0x802C8;
 
 // KAGE::Math::Vector2 is two floats with no vtable.
 struct RepentogonStaticWorldVector {
@@ -170,6 +170,11 @@ struct RepentogonStaticWorldNativeTestBindings {
     void (*genericPromptRender)(void*){};
     void (*genericPromptSetText)(void*, const char*, const char*, const char*,
                                  const char*, const char*){};
+    bool (*tryUnlock)(void*, std::int32_t){};
+    void (*moveToRandomRoom)(void*, bool, std::uint32_t, void*){};
+    bool (*devolveEnemy)(void*, void*){};
+    void* (*spawnBombCrater)(void*, const RepentogonStaticWorldVector&, float){};
+    bool (*shouldEraseEnemy)(const void*, std::int32_t, std::int32_t, std::int32_t){};
 };
 
 void SetRepentogonStaticWorldNativeTestBindings(

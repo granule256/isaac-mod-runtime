@@ -17,6 +17,7 @@ int RepentogonCharacterMenuGetSelectedCharacterPlayerType(lua_State* state);
 int RepentogonCharacterMenuGetPlayerTypeFromCharacterMenuID(lua_State* state);
 
 int RepentogonMenuManagerSetInputMask(lua_State* state);
+int RepentogonMenuManagerGetInputMask(lua_State* state);
 int RepentogonMenuManagerSetColorModifier(lua_State* state);
 
 // Input actions use the PC ButtonAction numbering exposed to mods. While a

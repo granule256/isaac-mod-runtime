@@ -3,6 +3,7 @@
 #include "interfaces/lua/api100_native.hpp"
 #include "infrastructure/call/engine_call_access.hpp"
 #include "interfaces/lua/owner_binding.hpp"
+#include "interfaces/lua/vector_api.hpp"
 #include "infrastructure/memory/engine_field_access.hpp"
 #include "lua_object_handles.hpp"
 #include "lua_runtime.hpp"
@@ -27,7 +28,28 @@ constexpr std::size_t kGridEntityDescStride = 0x20;
 constexpr std::uintptr_t kEntitySaveStateType = 0x00;
 constexpr std::uintptr_t kEntitySaveStateVariant = 0x04;
 constexpr std::uintptr_t kEntitySaveStateSubType = 0x08;
+constexpr std::uintptr_t kEntitySaveStateI1 = 0x0c;
+constexpr std::uintptr_t kEntitySaveStateI2 = 0x10;
 constexpr std::uintptr_t kEntitySaveStateI3 = 0x14;
+constexpr std::uintptr_t kEntitySaveStateI4 = 0x18;
+constexpr std::uintptr_t kEntitySaveStateI5 = 0x1c;
+// Room::save_entity @ 0x4550c4--0x455118 copies these fields from Entity;
+// restore_entity @ 0x4556b8 sign-extends the saved grid index.
+constexpr std::uintptr_t kEntitySaveStateGridSpawnIdx = 0x20;
+constexpr std::uintptr_t kEntitySaveStateB1 = 0x22;
+constexpr std::uintptr_t kEntitySaveStateB2 = 0x23;
+constexpr std::uintptr_t kEntitySaveStateI6 = 0x24;
+constexpr std::uintptr_t kEntitySaveStatePosition = 0x28;
+constexpr std::uintptr_t kEntitySaveStateInitSeed = 0x34;
+constexpr std::uintptr_t kEntitySaveStateDropSeed = 0x38;
+constexpr std::uintptr_t kEntitySaveStateSpawnerType = 0x3c;
+constexpr std::uintptr_t kEntitySaveStateSpawnerVariant = 0x40;
+// The ARM64 NRO keeps the float/byte storage at 0x44/0x48/0x4c/0x50
+// (Room::save_entity @ 0x4554a0 and GameState::read/write_EntitySaveState).
+constexpr std::uintptr_t kEntitySaveStateF1 = 0x44;
+constexpr std::uintptr_t kEntitySaveStateF2 = 0x48;
+constexpr std::uintptr_t kEntitySaveStateI8 = 0x4c;
+constexpr std::uintptr_t kEntitySaveStateU1 = 0x50;
 constexpr std::uintptr_t kGridDescType = 0x00;
 constexpr std::uintptr_t kGridDescVariant = 0x04;
 constexpr std::uintptr_t kGridDescSpawnCount = 0x0c;
@@ -186,6 +208,8 @@ int EntityVectorIndex(lua_State* state) {
     const auto* key = luaL_checkstring(state, 2);
     if (!std::strcmp(key, "Get")) {
         lua_pushcfunction(state, RepentogonEntitiesSaveStateVectorGet);
+    } else if (!std::strcmp(key, "GetByType")) {
+        lua_pushcfunction(state, RepentogonEntitiesSaveStateVectorGetByType);
     } else if (!std::strcmp(key, "Clear")) {
         lua_pushcfunction(state, RepentogonEntitiesSaveStateVectorClear);
     } else {
@@ -200,6 +224,8 @@ int GridVectorIndex(lua_State* state) {
     const auto* key = luaL_checkstring(state, 2);
     if (!std::strcmp(key, "Get")) {
         lua_pushcfunction(state, RepentogonGridEntitiesSaveStateVectorGet);
+    } else if (!std::strcmp(key, "GetByType")) {
+        lua_pushcfunction(state, RepentogonGridEntitiesSaveStateVectorGetByType);
     } else if (!std::strcmp(key, "Clear")) {
         lua_pushcfunction(state, RepentogonGridEntitiesSaveStateVectorClear);
     } else {
@@ -209,6 +235,187 @@ int GridVectorIndex(lua_State* state) {
     }
     return 1;
 }
+
+std::uintptr_t EntityStateElement(lua_State* state) {
+    if (!LuaRuntime::IsOnGameThread()) {
+        luaL_error(state, "REPENTOGON save-state access requires the game thread");
+    }
+    auto* handle = static_cast<EntityStateHandle*>(
+        luaL_checkudata(state, 1, kEntityStateMetatable));
+    luaL_argcheck(state, lua_rawlen(state, 1) == sizeof(EntityStateHandle),
+                  1, "invalid EntitiesSaveState view");
+    return LiveVectorElement(state, handle, "EntitiesSaveState");
+}
+
+template <std::uintptr_t Offset, class T = std::uint32_t>
+int GetEntityStateInteger(lua_State* state) {
+    lua_pushinteger(state, Read<T>(state, EntityStateElement(state), Offset,
+                                   "EntitiesSaveState field"));
+    return 1;
+}
+
+template <std::uintptr_t Offset>
+int SetEntityStateInteger(lua_State* state) {
+    const auto element = EntityStateElement(state);
+    const auto value = static_cast<std::uint32_t>(
+        luaL_checkinteger(state, 2));
+    Write(state, element, Offset, value, "EntitiesSaveState field");
+    return 0;
+}
+
+template <std::uintptr_t Offset>
+int GetEntityStateSignedInteger(lua_State* state) {
+    lua_pushinteger(state, Read<std::int32_t>(
+                               state, EntityStateElement(state), Offset,
+                               "EntitiesSaveState field"));
+    return 1;
+}
+
+template <std::uintptr_t Offset>
+int SetEntityStateSignedInteger(lua_State* state) {
+    const auto element = EntityStateElement(state);
+    const auto value = static_cast<std::int32_t>(
+        luaL_checkinteger(state, 2));
+    Write(state, element, Offset, value, "EntitiesSaveState field");
+    return 0;
+}
+
+int GetEntityStateI1(lua_State* state) {
+    const auto element = EntityStateElement(state);
+    const auto type = Read<std::uint32_t>(
+        state, element, kEntitySaveStateType, "EntitiesSaveState Type");
+    const auto bits = Read<std::uint32_t>(
+        state, element, kEntitySaveStateI1, "EntitiesSaveState I1");
+    if (type == 4 || type == 33 || type == 292) {
+        float value{};
+        std::memcpy(&value, &bits, sizeof(value));
+        lua_pushnumber(state, value);
+    } else {
+        lua_pushinteger(state, bits);
+    }
+    return 1;
+}
+
+template <std::uintptr_t Offset>
+int GetEntityStateBoolean(lua_State* state) {
+    lua_pushboolean(state, Read<std::uint8_t>(
+                               state, EntityStateElement(state), Offset,
+                               "EntitiesSaveState field") != 0);
+    return 1;
+}
+
+template <std::uintptr_t Offset>
+int SetEntityStateBoolean(lua_State* state) {
+    if (lua_isnoneornil(state, 2)) {
+        return luaL_error(state, "EntitiesSaveState field expects a boolean");
+    }
+    Write(state, EntityStateElement(state), Offset,
+          static_cast<std::uint8_t>(lua_toboolean(state, 2) != 0),
+          "EntitiesSaveState field");
+    return 0;
+}
+
+template <std::uintptr_t Offset>
+int GetEntityStateFloat(lua_State* state) {
+    lua_pushnumber(state, Read<float>(
+                              state, EntityStateElement(state), Offset,
+                              "EntitiesSaveState field"));
+    return 1;
+}
+
+template <std::uintptr_t Offset>
+int SetEntityStateFloat(lua_State* state) {
+    const auto element = EntityStateElement(state);
+    const auto value = static_cast<float>(luaL_checknumber(state, 2));
+    Write(state, element, Offset, value, "EntitiesSaveState field");
+    return 0;
+}
+
+int GetEntityStateU1(lua_State* state) {
+    const auto element = EntityStateElement(state);
+    const auto type = Read<std::uint32_t>(
+        state, element, kEntitySaveStateType, "EntitiesSaveState Type");
+    if (type == 5) {
+        lua_pushboolean(state, Read<std::uint8_t>(
+                                    state, element, kEntitySaveStateU1,
+                                    "EntitiesSaveState U1") != 0);
+    } else {
+        lua_pushinteger(state, Read<std::int8_t>(
+                                   state, element, kEntitySaveStateU1,
+                                   "EntitiesSaveState U1"));
+    }
+    return 1;
+}
+
+int SetEntityStateU1(lua_State* state) {
+    const auto element = EntityStateElement(state);
+    const auto type = Read<std::uint32_t>(
+        state, element, kEntitySaveStateType, "EntitiesSaveState Type");
+    if (type == 5) {
+        if (lua_isnoneornil(state, 2)) {
+            return luaL_error(
+                state, "EntitiesSaveState U1 expects a boolean");
+        }
+        Write(state, element, kEntitySaveStateU1,
+              static_cast<std::uint8_t>(lua_toboolean(state, 2) != 0),
+              "EntitiesSaveState U1");
+    } else {
+        Write(state, element, kEntitySaveStateU1,
+              static_cast<std::int8_t>(luaL_checkinteger(state, 2)),
+              "EntitiesSaveState U1");
+    }
+    return 0;
+}
+
+int GetEntityStatePosition(lua_State* state) {
+    const auto pos = Read<LuaRuntime::VectorHandle>(state, EntityStateElement(state),
+        kEntitySaveStatePosition, "EntitiesSaveState position");
+    PushLuaVector(state, pos.x, pos.y);
+    return 1;
+}
+
+int SetEntityStatePosition(lua_State* state) {
+    const auto element = EntityStateElement(state);
+    const auto pos = *RequireVectorArgument(state, 2);
+    Write(state, element, kEntitySaveStatePosition, pos, "EntitiesSaveState position");
+    return 0;
+}
+
+constexpr luaL_Reg kEntityStateMembers[] = {
+    {"GetI1", GetEntityStateI1},
+    {"GetI2", GetEntityStateInteger<kEntitySaveStateI2>},
+    {"SetI2", SetEntityStateInteger<kEntitySaveStateI2>},
+    {"GetI4", GetEntityStateSignedInteger<kEntitySaveStateI4>},
+    {"SetI4", SetEntityStateSignedInteger<kEntitySaveStateI4>},
+    {"GetI5", GetEntityStateSignedInteger<kEntitySaveStateI5>},
+    {"SetI5", SetEntityStateSignedInteger<kEntitySaveStateI5>},
+    {"GetB1", GetEntityStateBoolean<kEntitySaveStateB1>},
+    {"SetB1", SetEntityStateBoolean<kEntitySaveStateB1>},
+    {"GetB2", GetEntityStateBoolean<kEntitySaveStateB2>},
+    {"SetB2", SetEntityStateBoolean<kEntitySaveStateB2>},
+    {"GetI6", GetEntityStateInteger<kEntitySaveStateI6>},
+    {"SetI6", SetEntityStateInteger<kEntitySaveStateI6>},
+    {"GetGridSpawnIdx", GetEntityStateInteger<kEntitySaveStateGridSpawnIdx, std::int16_t>},
+    {"GetInitSeed", GetEntityStateInteger<kEntitySaveStateInitSeed>},
+    {"GetDropSeed", GetEntityStateInteger<kEntitySaveStateDropSeed>},
+    {"GetSpawnerType", GetEntityStateInteger<kEntitySaveStateSpawnerType>},
+    {"GetSpawnerVariant", GetEntityStateInteger<kEntitySaveStateSpawnerVariant>},
+    {"GetF1", GetEntityStateFloat<kEntitySaveStateF1>},
+    {"SetF1", SetEntityStateFloat<kEntitySaveStateF1>},
+    {"GetF2", GetEntityStateFloat<kEntitySaveStateF2>},
+    {"SetF2", SetEntityStateFloat<kEntitySaveStateF2>},
+    {"GetI8", GetEntityStateInteger<kEntitySaveStateI8>},
+    {"SetI8", SetEntityStateInteger<kEntitySaveStateI8>},
+    {"GetU1", GetEntityStateU1},
+    {"SetU1", SetEntityStateU1},
+    {"GetPos", GetEntityStatePosition},
+    {"SetPos", SetEntityStatePosition},
+    {"SetType", SetEntityStateInteger<kEntitySaveStateType>},
+    {"SetVariant", SetEntityStateInteger<kEntitySaveStateVariant>},
+    {"SetSubType", SetEntityStateInteger<kEntitySaveStateSubType>},
+    {"SetI3", SetEntityStateInteger<kEntitySaveStateI3>},
+    {nullptr, nullptr},
+};
 
 int EntityStateIndex(lua_State* state) {
     const auto* key = luaL_checkstring(state, 2);
@@ -227,7 +434,10 @@ int EntityStateIndex(lua_State* state) {
             return 1;
         }
     }
-    lua_pushnil(state);
+    luaL_getmetatable(state, kEntityStateMetatable);
+    lua_getfield(state, -1, "__methods");
+    lua_pushvalue(state, 2);
+    lua_rawget(state, -2);
     return 1;
 }
 
@@ -346,6 +556,9 @@ void RegisterRepentogonSaveStateViews(lua_State* state) {
     lua_pop(state, 1);
     luaL_getmetatable(state, kEntityStateMetatable);
     static_cast<void>(AttachOwnerMethods(state, "EntitiesSaveState", nullptr, 0));
+    lua_createtable(state, 0, std::size(kEntityStateMembers) - 1);
+    luaL_setfuncs(state, kEntityStateMembers, 0);
+    lua_setfield(state, -2, "__methods");
     lua_pop(state, 1);
 }
 
@@ -386,6 +599,54 @@ int RepentogonEntitiesSaveStateVectorGet(lua_State* state) {
                 index, 0};
     luaL_getmetatable(state, kEntityStateMetatable);
     lua_setmetatable(state, -2);
+    return 1;
+}
+
+int RepentogonEntitiesSaveStateVectorGetByType(lua_State* state) {
+    auto* handle = static_cast<VectorHandle*>(luaL_checkudata(
+        state, 1, kEntityVectorMetatable));
+    const auto type = static_cast<std::int32_t>(
+        luaL_checkinteger(state, 2));
+    const auto variant = static_cast<std::int32_t>(
+        luaL_optinteger(state, 3, 0));
+    const auto subtype = static_cast<std::int32_t>(
+        luaL_optinteger(state, 4, 0));
+    const auto vector = engine_memory::AddressOf(handle->vector);
+    const auto view = ReadVector(state, vector, kEntitySaveStateStride,
+                                 "EntitiesSaveStateVector");
+    lua_newtable(state);
+    lua_Integer outputIndex = 1;
+    for (auto element = view.begin; element != view.end;
+         element += view.stride) {
+        if (Read<std::uint32_t>(state, element, kEntitySaveStateType,
+                                "EntitiesSaveState Type") !=
+            static_cast<std::uint32_t>(type)) {
+            continue;
+        }
+        if (variant != -1 &&
+            Read<std::uint32_t>(state, element, kEntitySaveStateVariant,
+                                "EntitiesSaveState Variant") !=
+                static_cast<std::uint32_t>(variant)) {
+            continue;
+        }
+        if (subtype != -1 &&
+            Read<std::uint32_t>(state, element, kEntitySaveStateSubType,
+                                "EntitiesSaveState SubType") !=
+                static_cast<std::uint32_t>(subtype)) {
+            continue;
+        }
+        auto* result = static_cast<EntityStateHandle*>(
+            lua_newuserdata(state, sizeof(EntityStateHandle)));
+        *result = {
+            handle->vector,
+            engine_memory::AsObject(element),
+            static_cast<std::uint32_t>((element - view.begin) / view.stride),
+            0,
+        };
+        luaL_getmetatable(state, kEntityStateMetatable);
+        lua_setmetatable(state, -2);
+        lua_rawseti(state, -2, outputIndex++);
+    }
     return 1;
 }
 
@@ -523,6 +784,37 @@ int RepentogonGridEntitiesSaveStateVectorGet(lua_State* state) {
                 index, 0};
     luaL_getmetatable(state, kGridDescMetatable);
     lua_setmetatable(state, -2);
+    return 1;
+}
+
+int RepentogonGridEntitiesSaveStateVectorGetByType(lua_State* state) {
+    auto* handle = static_cast<VectorHandle*>(luaL_checkudata(
+        state, 1, kGridVectorMetatable));
+    const auto type = static_cast<std::int32_t>(
+        luaL_checkinteger(state, 2));
+    const auto vector = engine_memory::AddressOf(handle->vector);
+    const auto view = ReadVector(state, vector, kGridEntityDescStride,
+                                 "GridEntitiesSaveStateVector");
+    lua_newtable(state);
+    lua_Integer outputIndex = 1;
+    for (auto element = view.begin; element != view.end;
+         element += view.stride) {
+        if (Read<std::int32_t>(state, element, kGridDescType,
+                               "GridEntityDesc Type") != type) {
+            continue;
+        }
+        auto* result = static_cast<GridDescHandle*>(
+            lua_newuserdata(state, sizeof(GridDescHandle)));
+        *result = {
+            handle->vector,
+            engine_memory::AsObject(element),
+            static_cast<std::uint32_t>((element - view.begin) / view.stride),
+            0,
+        };
+        luaL_getmetatable(state, kGridDescMetatable);
+        lua_setmetatable(state, -2);
+        lua_rawseti(state, -2, outputIndex++);
+    }
     return 1;
 }
 

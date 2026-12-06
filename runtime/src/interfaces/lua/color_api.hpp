@@ -65,6 +65,8 @@ int KColorClassIndex(lua_State* state);
 int ColorGetTint(lua_State* state);
 int ColorGetColorize(lua_State* state);
 int ColorGetOffset(lua_State* state);
+int ColorToString(lua_State* state);
+int ColorPrint(lua_State* state);
 
 } // namespace isaac::runtime
 

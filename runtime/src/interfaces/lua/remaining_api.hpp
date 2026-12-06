@@ -3,6 +3,10 @@
 #include <cstddef>
 #include <cstdint>
 
+namespace isaac::runtime {
+std::int32_t FindCustomItemPoolForCollectible(void* itemPool, std::int32_t collectible);
+}
+
 extern "C" {
 #include <lua.h>
 }

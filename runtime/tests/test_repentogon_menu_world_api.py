@@ -23,6 +23,7 @@ EXTRA_SOURCE = (
 
 DRIVER = PREFIX + r'''
 #include "interfaces/lua/repentogon_menu_world_api.hpp"
+#include "interfaces/lua/music_api.hpp"
 #include "interfaces/lua/remaining_api.hpp"
 #include "infrastructure/memory/engine_field_access.hpp"
 #include "runtime_constants.hpp"
@@ -89,6 +90,33 @@ static std::uint32_t lastBossId1;
 static std::uint32_t lastBossId2;
 static std::array<int, 12> completionFrames{};
 static std::uintptr_t completionSprite{};
+static unsigned jinglePlays{}, jingleStops{}, musicCrossfades{};
+static std::int32_t lastJingleID{}, lastJingleDuration{};
+static bool lastJingleFade{};
+
+static void NativePlayJingle(void* music, std::int32_t id, std::int32_t duration, bool fade) {
+    assert(music == manager.data() + kManagerMusicOffset);
+    Put(manager, kManagerMusicOffset + 0x43c, duration);
+    ++jinglePlays;
+    lastJingleID = id;
+    lastJingleDuration = duration;
+    lastJingleFade = fade;
+}
+
+static void PlayJingle(void* music, std::int32_t id, std::int32_t duration, bool fade) {
+    isaac::runtime::RunRepentogonMusicPlayJingle(music, id, duration, fade, NativePlayJingle);
+}
+
+static void StopJingle(void* music) {
+    assert(music == manager.data() + kManagerMusicOffset);
+    Put(manager, kManagerMusicOffset + 0x43c, std::int32_t{-100});
+    ++jingleStops;
+}
+
+static void Crossfade(void* music, std::int32_t id, float rate) {
+    assert(music == manager.data() + kManagerMusicOffset && id == 1);
+    assert(rate == (musicCrossfades++ == 0 ? 0.08F : 0.125F));
+}
 
 static void SetCompletionLayerFrame(void* sprite, int layer, int frame) {
     assert(layer >= 0 && layer < 12);
@@ -177,8 +205,8 @@ int main() {
     gameSlot.assign(sizeof(std::uintptr_t), 0);
     managerSlot.assign(sizeof(std::uintptr_t), 0);
     menuSlot.assign(sizeof(std::uintptr_t), 0);
-    game.assign(0x26FB00, 0);
-    manager.assign(0x2D200, 0);
+    game.assign(0x2F0030, 0);
+    manager.assign(kManagerMusicOffset + 0x440, 0);
     menuManager.assign(0x1B0000, 0);
     room.assign(0x40, 0);
     descriptor.assign(0x100, 0);
@@ -190,6 +218,20 @@ int main() {
                         Address(gameSlot));
     Put<std::uintptr_t>(moduleBytes, kGameManagerGlobalSlotOffset,
                         Address(managerSlot));
+    Put(manager, kManagerMusicOffset + 0x3d0, 1.0F);
+    Put(manager, kManagerMusicOffset + kMusicEntryVectorBeginOffset, Address(room));
+    Put(manager, kManagerMusicOffset + kMusicEntryVectorEndOffset,
+        Address(room) + 3 * kMusicEntrySize);
+    const std::array<unsigned char, 16> playJingleGuard{
+        0xfd,0x7b,0xbd,0xa9,0xf6,0x57,0x01,0xa9,0xfd,0x03,0x00,0x91,0xf4,0x4f,0x02,0xa9};
+    const std::array<unsigned char, 16> stopJingleGuard{
+        0x68,0x0c,0x80,0x12,0x1f,0x1c,0x04,0xb9,0x08,0x3c,0x04,0xb9,0xc0,0x03,0x5f,0xd6};
+    Put(moduleBytes, 0x427940, playJingleGuard);
+    Put(moduleBytes, 0x427a14, stopJingleGuard);
+    const std::array<unsigned char, 16> crossfadeGuard{
+        0xe8,0x0f,0x1c,0xfc,0xfd,0xfb,0x00,0xa9,0xfd,0x23,0x00,0x91,0xf7,0x0f,0x00,0xf9};
+    Put(moduleBytes, kMusicCrossfadeOffset, crossfadeGuard);
+    isaac::runtime::SetRepentogonMusicTestBindings(PlayJingle, StopJingle, Crossfade);
     Put<std::uintptr_t>(moduleBytes, kMenuManagerSlot, Address(menuSlot));
 
     Put<std::uintptr_t>(game, kGameRoomPointerOffset, Address(room));
@@ -202,6 +244,9 @@ int main() {
     Put<std::int16_t>(descriptor, 0x5E, 10);
 
     Put<std::int32_t>(menuManager, 0x38, 8);
+    Put<float>(menuManager, 0x1aff94, 1.5F);
+    Put<float>(menuManager, 0x1affac, 2.5F);
+    Put<float>(menuManager, 0x1affc4, 3.5F);
     Put<float>(menuManager, kMenuViewPosition, 100.0F);
     Put<float>(menuManager, kMenuViewPosition + 4, 200.0F);
     Put<float>(menuManager, kMenuViewPositionSet + 8 * 8, 10.0F);
@@ -246,9 +291,63 @@ int main() {
     constexpr const char* script = R"lua(
 assert(type(Isaac.GetCompletionMark) == 'function', 'missing completion marks')
 assert(type(Game().IsPauseMenuOpen) == 'function', 'missing pause-menu state')
+local activeGame = Game()
+local music = MusicManager()
+assert(music:GetCurrentPitch()==1)
+assert(select('#', music:SetCurrentPitch(1.25))==0 and music:GetCurrentPitch()==1.25)
+assert(not pcall(music.SetCurrentPitch, music, {}))
+assert(type(music.GetCurrentJingleID) == 'function', 'missing jingle ID getter')
+assert(ModCallbacks.MC_PRE_MUSIC_PLAY_JINGLE == 1094, 'missing pre-jingle callback')
+assert(music:GetCurrentJingleID() == 0)
+music:StopJingle()
+assert(not pcall(music.PlayJingle, music, -1))
+assert(not pcall(music.Crossfade, music, -1))
+assert(select('#', music:Crossfade(1)) == 0)
+music:Crossfade(1, 0.125)
+assert(not pcall(music.PlayJingle, music, 1, 0))
+assert(select('#', music:PlayJingle(1))==0)
+assert(music:GetCurrentJingleID() == 1)
+music:PlayJingle(1, 35)
+assert(select('#', music:StopJingle())==0)
+assert(music:GetCurrentJingleID() == 0)
+music:StopJingle()
+local jingleMod = RegisterMod('Jingle tests', 1)
+local jingleCalls = 0
+jingleMod:AddCallback(ModCallbacks.MC_PRE_MUSIC_PLAY_JINGLE, function(_, id)
+    assert(id == 1)
+    jingleCalls = jingleCalls + 1
+    if jingleCalls == 1 then
+        assert(music:GetCurrentJingleID() == 0)
+        return 2
+    end
+    if jingleCalls == 4 then
+        assert(music:GetCurrentJingleID() == 0)
+        return false
+    end
+    assert(music:GetCurrentJingleID() == 2)
+    if jingleCalls == 2 then return false end
+    return 0x100000002
+end, 1)
+assert(activeGame.Difficulty==0)
+activeGame.Difficulty=3
+assert(activeGame.Difficulty==3)
+activeGame.Difficulty=4
+activeGame.Difficulty=-1
+assert(activeGame.Difficulty==3)
+assert(not pcall(function() activeGame.Difficulty={} end))
+activeGame.Difficulty=0
+local menuColor = MenuManager.GetCurrentColorModifier()
+assert(menuColor.R==1.5 and MenuManager.GetTargetColorModifier().R==2.5)
+assert(MenuManager.GetColorModifierLerpAmount().R==3.5)
+menuColor.R=42
+assert(MenuManager.GetCurrentColorModifier().R==1.5)
+assert(type(Game().GetPauseMenuState) == 'function', 'missing Game:GetPauseMenuState')
 assert(not Game():IsPauseMenuOpen())
+assert(Game():GetPauseMenuState()==0)
 _pause(1);assert(Game():IsPauseMenuOpen() and PauseMenu.GetState()==1)
+assert(Game():GetPauseMenuState()==1)
 _pause(2);assert(Game():IsPauseMenuOpen() and PauseMenu.GetState()==2)
+assert(Game():GetPauseMenuState()==2)
 local pauseSprites = {PauseMenu.GetSprite(), PauseMenu.GetStatsSprite(),
     PauseMenu.GetMyStuffSprite(), PauseMenu.GetCompletionMarksSprite()}
 for i, sprite in ipairs(pauseSprites) do
@@ -256,6 +355,18 @@ for i, sprite in ipairs(pauseSprites) do
     for j=1,i-1 do assert(sprite ~= pauseSprites[j]) end
 end
 _pause(0);assert(not Game():IsPauseMenuOpen() and PauseMenu.GetState()==0)
+assert(Game():GetPauseMenuState()==0)
+assert(not pcall(function() Game().GetPauseMenuState({}) end))
+assert(select('#', PauseMenu.SetState(2))==0)
+assert(Game():GetPauseMenuState()==2 and PauseMenu.GetState()==2)
+assert(PauseMenu.GetSelectedElement()==0)
+assert(select('#', PauseMenu.SetSelectedElement(1))==0)
+assert(PauseMenu.GetSelectedElement()==1 and PauseMenu.GetState()==2)
+assert(not pcall(PauseMenu.SetSelectedElement, 'bad'))
+assert(not pcall(PauseMenu.SetState))
+PauseMenu.SetSelectedElement(0)
+PauseMenu.SetState(0)
+assert(PauseMenu.GetSelectedElement()==0 and not Game():IsPauseMenuOpen())
 assert(not pcall(function() Game().IsPauseMenuOpen({}) end))
 assert(Isaac.GetCompletionMark(21,12)==2, 'offline mark must exclude online bits')
 assert(Isaac.GetCompletionMark(0,11)==1, 'Greedier shares the offline event value')
@@ -293,11 +404,22 @@ assert(MenuManager.GetViewPosition('ignored').X == 100)
 assert(MenuManager.GetActiveMenu() == 8)
 assert(MenuManager:GetActiveMenu() == 8)
 assert(MenuManager.GetActiveMenu('ignored', 42) == 8)
+assert(type(MenuManager.GetShadowSprite()) == 'userdata')
+assert(MenuManager.SetActiveMenu(90) == 90 and MenuManager.GetActiveMenu() == 90)
+assert(MenuManager.SetActiveMenu(8) == 8 and MenuManager.GetActiveMenu() == 8)
+assert(not pcall(MenuManager.SetActiveMenu, {}))
 
 local pos = Isaac.WorldToMenuPosition(8, Vector(3, 4))
 assert(pos.X == 132 and pos.Y == 199, tostring(pos.X) .. ',' .. tostring(pos.Y))
 local wrapped = Isaac.WorldToMenuPosition(4294967304, Vector(3, 4))
 assert(wrapped.X == pos.X and wrapped.Y == pos.Y)
+assert(select('#', MenuManager.SetViewPosition(Vector(75, 125))) == 0)
+assert(MenuManager.GetViewPosition().X == 75 and MenuManager.GetViewPosition().Y == 125)
+assert(viewPosition.X == 100 and viewPosition.Y == 200)
+assert(not pcall(MenuManager.SetViewPosition, {}))
+assert(MenuManager.GetInputMask() == 0xffffffff)
+MenuManager.SetInputMask(0x80000002)
+assert(MenuManager.GetInputMask() == 0x80000002)
 assert(not pcall(function() Isaac.WorldToMenuPosition(0, Vector(3, 4)) end))
 assert(not pcall(function() Isaac.WorldToMenuPosition(23, Vector(3, 4)) end))
 assert(not pcall(function() Isaac.WorldToMenuPosition(8, {}) end))
@@ -309,6 +431,10 @@ assert(not pcall(function() CollectionMenu.GetSelectedElement(1) end))
 
 assert(type(SaveMenu.GetDeletePopupSprite()) == 'userdata')
 assert(type(MainMenu.GetContinueWidgetSprite()) == 'userdata')
+assert(type(MainMenu.GetGameMenuSprite()) == 'userdata')
+assert(MainMenu.GetSelectedElement() == 0)
+assert(select('#', MainMenu.SetSelectedElement(2)) == 0 and MainMenu.GetSelectedElement() == 2)
+assert(not pcall(MainMenu.SetSelectedElement, 'bad'))
 assert(type(RoomTransition.GetVersusScreenSprite()) == 'userdata')
 assert(not pcall(function() SaveMenu:GetDeletePopupSprite() end))
 
@@ -345,6 +471,20 @@ assert(not pcall(Isaac.GetCompletionMark,0,12))
     }
     assert(Read<std::int16_t>(descriptor, 0x5E) == -1);
     assert(startBossIntroCalls == 2 && lastBossId1 == 7 && lastBossId2 == 9);
+    assert(jinglePlays == 2 && jingleStops == 1 && musicCrossfades == 2);
+    assert(lastJingleID == 1 && lastJingleDuration == 35 && !lastJingleFade);
+    auto* music = manager.data() + kManagerMusicOffset;
+    PlayJingle(music, 1, 20, true);
+    assert(jinglePlays == 3 && lastJingleID == 2 && lastJingleDuration == 20 && lastJingleFade);
+    PlayJingle(music, 1, 50, false);
+    assert(jinglePlays == 3 && lastJingleID == 2);
+    PlayJingle(music, 2, 30, false);
+    assert(jinglePlays == 4 && lastJingleID == 2 && lastJingleDuration == 30 && !lastJingleFade);
+    PlayJingle(music, 1, 40, false);
+    assert(jinglePlays == 5 && lastJingleID == 2 && lastJingleDuration == 40 && !lastJingleFade);
+    Put(manager, kManagerMusicOffset + 0x43c, std::int32_t{0});
+    PlayJingle(music, 1, 99, false);
+    assert(jinglePlays == 5);
     assert(isaac::runtime::RepentogonApplyCustomCompletionMarks(
         41, static_cast<std::uintptr_t>(0x7000)));
     assert(completionSprite == 0x7000);
@@ -377,6 +517,10 @@ assert(not pcall(Isaac.GetCompletionMark,0,12))
     constexpr const char* stale_sprites = R"lua(
 assert(not pcall(function() SaveMenu.GetDeletePopupSprite() end))
 assert(not pcall(function() MainMenu.GetContinueWidgetSprite() end))
+assert(not pcall(MainMenu.GetGameMenuSprite))
+assert(not pcall(MainMenu.GetSelectedElement))
+assert(not pcall(MenuManager.GetInputMask))
+assert(not pcall(MenuManager.GetShadowSprite))
 assert(not pcall(function() RoomTransition.GetVersusScreenSprite() end))
 )lua";
     if (LuaRuntime::InitializeFromBuffer(
