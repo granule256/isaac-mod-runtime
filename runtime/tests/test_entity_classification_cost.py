@@ -31,14 +31,16 @@ constexpr unsigned kEntityTypePlayer=1,kEntityTypePickup=5,kEntityTypeFamiliar=3
  kEntityTypeEffect=1000,kEntityTypeBomb=4;
 constexpr unsigned kEntityPlayerVtableOffset=16,kEntityPickupVtableOffset=24,kEntityFamiliarVtableOffset=32,kEntitySlotVtableOffset=48;
 enum class CallbackEntityClass{None,Npc,Familiar,Tear,Projectile,Laser,Knife,Effect,Bomb,Player,Pickup,Slot};
+CallbackEntityClass ClassifyCallbackEntity(std::uintptr_t,std::int64_t*,bool=true) noexcept;
 std::array<unsigned char,kEntitySnapshotSpan> entity{};
-bool readable=true;unsigned spatialReads{};
+bool readable=true;unsigned spatialReads{},identityReads{};
 std::uintptr_t EngineModuleBase(){return 0x1000;}
 bool IsEngineMemoryReadable(std::uintptr_t p,unsigned n){return readable&&p==reinterpret_cast<std::uintptr_t>(entity.data())&&n==entity.size();}
 bool IsEntityVtableInRange(std::uintptr_t p){return p>=0x1000&&p<0x1100;}
 bool IsEnemyType(unsigned type){return type>=10&&type<1000;}
 template<class T>bool ReadEngineUnchecked(std::uintptr_t p,T* out){
  auto offset=p-reinterpret_cast<std::uintptr_t>(entity.data());
+ if(offset!=kEntityTypeOffset)++identityReads;
  if(offset==kEntityIndexOffset||offset==kEntityPositionOffset||offset==kEntityPositionOffset+4||offset==kEntitySizeOffset)++spatialReads;
  std::memcpy(out,reinterpret_cast<void*>(p),sizeof(T));return true;
 }
@@ -70,6 +72,14 @@ int main(){
  readable=false;if(ClassifyCallbackEntity(address,nullptr)!=CallbackEntityClass::None)return 6;
  if(ClassifyCallbackEntity(0,nullptr)!=CallbackEntityClass::None)return 7;
  if(spatialReads){std::fprintf(stderr,"classification read %u unused spatial fields",spatialReads);return 8;}
+ readable=true;write(0,std::uintptr_t(0x1028));write(kEntityTypeOffset,unsigned(9));
+ std::int64_t filter=-1;
+ identityReads=0;
+ if(ClassifyCallbackEntity(address,&filter,false)!=CallbackEntityClass::None||
+    filter!=-1||identityReads)return 9;
+ if(ClassifyCallbackEntity(address,&filter,true)!=CallbackEntityClass::Projectile||filter!=77)return 10;
+ write(kEntityTypeOffset,unsigned(160));
+ if(ClassifyCallbackEntity(address,&filter,false)!=CallbackEntityClass::Npc||filter!=160)return 11;
 }
 '''
         with tempfile.TemporaryDirectory(prefix='entity-classify-cost-') as tmp:

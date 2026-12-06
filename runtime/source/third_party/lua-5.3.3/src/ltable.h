@@ -24,7 +24,7 @@
 */
 #define wgkey(n)		(&(n)->i_key.nk)
 
-#define invalidateTMcache(t)	((t)->flags = 0)
+#define invalidateTMcache(t)	((t)->flags &= LUA_TABLE_WATCHED)
 
 
 /* returns the key, given the value of a table entry */

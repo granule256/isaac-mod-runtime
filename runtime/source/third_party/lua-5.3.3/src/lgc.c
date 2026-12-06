@@ -642,6 +642,7 @@ static void clearkeys (global_State *g, GCObject *l, GCObject *f) {
     Node *n, *limit = gnodelast(h);
     for (n = gnode(h, 0); n < limit; n++) {
       if (!ttisnil(gval(n)) && (iscleared(g, gkey(n)))) {
+        luaC_watchtablewrite(g,h);
         setnilvalue(gval(n));  /* remove value ... */
         removeentry(n);  /* and remove entry from table */
       }
@@ -661,11 +662,14 @@ static void clearvalues (global_State *g, GCObject *l, GCObject *f) {
     unsigned int i;
     for (i = 0; i < h->sizearray; i++) {
       TValue *o = &h->array[i];
-      if (iscleared(g, o))  /* value was collected? */
-        setnilvalue(o);  /* remove value */
+      if (iscleared(g, o)) {
+        luaC_watchtablewrite(g,h);
+        setnilvalue(o);
+      }
     }
     for (n = gnode(h, 0); n < limit; n++) {
       if (!ttisnil(gval(n)) && iscleared(g, gval(n))) {
+        luaC_watchtablewrite(g,h);
         setnilvalue(gval(n));  /* remove value ... */
         removeentry(n);  /* and remove entry from table */
       }
@@ -1249,6 +1253,12 @@ void luaC_autostep (lua_State *L, int continuation) {
   /* Host API setup (notably lua_pushcfunction) can check GC before pcall.
      Keep paced finalizer errors inside the existing protected entry. */
   if (L->errorJmp == NULL) return;
+  spent = b->info.spent;
+  /* Neither pressure nor a nested finalizer can grant another slice. */
+  if (spent == UINT64_MAX || spent / 4 >= b->info.budget) {
+    ++b->info.deferred;
+    return;
+  }
   /* Pressure is transient growth beyond a bounded live set. Once the live
   ** estimate itself exceeds highwater, absolute heap size no longer grants
   ** extra throughput or every slice would remain on the 4x budget path. */
@@ -1259,11 +1269,10 @@ void luaC_autostep (lua_State *L, int continuation) {
   ** into an entire cycle. */
   limit = pressure ? (b->info.budget > UINT64_MAX / 4
                      ? UINT64_MAX : b->info.budget * 4) : b->info.budget;
-  if (b->info.spent == UINT64_MAX || b->info.spent >= limit) {
+  if (spent >= limit) {
     ++b->info.deferred;
     return;  /* no debt modification when no work was done */
   }
-  spent = b->info.spent;
   started = b->clock(b->context);
   /* Reserve before running finalizers: a longjmp leaves this frame exhausted.
      No busy flag/setjmp, and no new boundary around Lua's original errors. */

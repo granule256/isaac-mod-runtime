@@ -358,8 +358,7 @@ void SetManagedUpdateSnapshotReaderForTest(ManagedUpdateSnapshotReader reader) n
 using EntityVisitFn = void (*)(void* context, std::uintptr_t entity);
 
 // 遍历当前房间的**活动实体全集**（`EntityList+0x78`，与 `Isaac.GetRoomEntities` 同一张表），
-// 只把通过 vptr 校验的非空实体交给 `visit`。房间拿不到或容器指纹不符时**一个都不遍历**
-// （宁可这次不派发，也不把一整段垃圾当实体表）。
+// 将非空表项交给回调家族分类器，由它在派发前校验实体。房间拿不到或容器指纹不符时不遍历。
 void VisitRoomEntities(EntityVisitFn visit, void* context) noexcept;
 
 // 遍历玩家的 `std::vector<Entity_Player*>`（与 `Isaac.GetPlayer` 同一对偏移）。
@@ -373,6 +372,11 @@ void VisitPlayerEntities(EntityVisitFn visit, void* context) noexcept;
 // 玩家实体给 `EntityPlayer` 元表，其余给 `Entity`）。模组把回调参数直接当实体用，
 // 视图不一致会让 `player:HasCollectible()` 这类调用在回调里失败。
 void PushEntityCallbackArgument(lua_State* state, std::uintptr_t entity) noexcept;
+// The native projectile event resolves the variant and concrete view together.
+[[nodiscard]] const char* ReadProjectileCallbackView(std::uintptr_t entity,
+                                                     std::uint32_t* variant) noexcept;
+void PushEntityCallbackArgument(lua_State* state, std::uintptr_t entity,
+                                const char* resolvedView) noexcept;
 // 在调用者的Lua保护桥内压真实道具RNG，复用玩家/容器寿命验证。
 void PushCollectibleRngCallbackArgument(lua_State*,std::uintptr_t player,std::int32_t item);
 
@@ -400,7 +404,8 @@ enum class CallbackEntityClass : std::uint32_t {
 // 分类判据逐条写在实现处。判不出（指针不合法 / vptr 不在 `Entity` 家族区间 / 类型不属于上面
 // 任何一类，例如 `ENTITY_SLOT(6)`）一律返回 `None` —— 宁可这次不派发，也不猜。
 [[nodiscard]] CallbackEntityClass ClassifyCallbackEntity(std::uintptr_t candidate,
-                                                       std::int64_t* callbackFilter = nullptr) noexcept;
+                                                       std::int64_t* callbackFilter = nullptr,
+                                                       bool includeProjectiles = true) noexcept;
 
 } // namespace isaac::runtime
 

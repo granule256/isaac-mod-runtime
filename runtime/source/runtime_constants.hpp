@@ -6900,6 +6900,12 @@ inline constexpr std::array<u8, 16> kEntityTearChangeVariantExpectedBytes = {
 // boolean TimeoutComplete)` 的四个参数 ✓；**同名方法只有一个类有**）。
 // 同族的 `ShootAngle` 不收 —— 它的引擎符号是 7 参（PC 契约只写 6 ⇒ 多一个尾参 `bool`），
 //   按立的「参数个数必须与契约页对齐」规则排除。
+// Entity_Laser::SetScale stores the scale and tail-calls reset_sprite_scale.
+// The last two guarded words are the start of the adjacent ShootAngle function.
+inline constexpr uintptr_t kEntityLaserSetScaleOffset = 0xF7434;
+inline constexpr std::array<u8, 16> kEntityLaserSetScaleExpectedBytes = {
+    0x00, 0x08, 0x05, 0xBD, 0xBA, 0xF4, 0x15, 0x14, 0xFF, 0xC3, 0x01, 0xD1, 0xE8, 0x13, 0x00, 0xFD,
+};
 inline constexpr uintptr_t kEntityLaserSetActiveRotationOffset = 0xF7540;
 inline constexpr std::array<u8, 16> kEntityLaserSetActiveRotationExpectedBytes = {
     0x28, 0x00, 0x80, 0x52, 0x08, 0xA0, 0x13, 0x39,

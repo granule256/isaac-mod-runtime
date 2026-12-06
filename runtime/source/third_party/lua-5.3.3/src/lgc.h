@@ -119,7 +119,13 @@
 	(iscollectable(v) && isblack(p) && iswhite(gcvalue(v))) ?  \
 	luaC_barrier_(L,obj2gco(p),gcvalue(v)) : cast_void(0))
 
+/* Table value writes share this barrier, including writes of scalars. */
+#define luaC_watchtablewrite(g,t) \
+  (((t)->flags & LUA_TABLE_WATCHED) && (g)->isaacTableEpoch != (unsigned long long)-1 \
+    ? (void)++(g)->isaacTableEpoch : (void)0)
+
 #define luaC_barrierback(L,p,v) (  \
+    luaC_watchtablewrite(G(L),p), \
 	(iscollectable(v) && isblack(p) && iswhite(gcvalue(v))) ? \
 	luaC_barrierback_(L,p) : cast_void(0))
 

@@ -34,13 +34,20 @@ static unsigned calls{},worldReads{};
 static unsigned expectedAction=4;static bool modifying=false,truth=false;
 static std::int64_t lastArgument{};
 struct Arguments {void AddEntity(std::uintptr_t){} void AddNil(){} void AddInteger(std::int64_t v){lastArgument=v;}};
-struct LuaCallbackInvoker {Arguments arguments;LuaCallbackInvoker(int,bool,bool){}};
+struct LuaCallbackInvoker {
+ Arguments arguments;
+ LuaCallbackInvoker(int,bool,bool){}
+ static LuaCallbackInvoker ForInputAction(std::uintptr_t,std::int64_t action){
+  LuaCallbackInvoker invoker{0,false,false};invoker.arguments.AddInteger(action);return invoker;
+ }
+};
 namespace LuaRuntime {
 struct InputActionOutcome{bool overridden{},boolean{};float value{};};
 InputActionOutcome DispatchInputAction(unsigned,unsigned,int,std::uintptr_t);
 InputActionOutcome DispatchLogicalInputAction(unsigned,int,std::uintptr_t);
 }
 namespace isaac::runtime {
+namespace repentogon {bool Listening(unsigned){return false;}}
 bool BuiltinCallbackEnabled(unsigned){return enabled;}
 bool ShouldDispatchManagedCallbacks(){++worldReads;return world;}
 constexpr unsigned kCallbackInputAction=13;enum class ThreadAffinity{Any};
@@ -57,7 +64,8 @@ struct CallbackDispatcher {
 }
 namespace LuaRuntime {
 static void* g_LuaState=reinterpret_cast<void*>(1);static int g_CallbackRegistry{};
-bool IsReady(){return ready;}constexpr int kInputHookGetActionValue=2;
+bool IsReady(){return ready;}bool RepentogonGameplayScene(){return true;}
+constexpr int kInputHookGetActionValue=2;
 SCOPE
 BODY
 }

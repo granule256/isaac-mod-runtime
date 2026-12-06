@@ -51,7 +51,9 @@ local function MakeRunner(invoke, nextMatching, nativeDefault)
         local useDefault = matchFunc == originalDefaultMatch
         local iterator, iteratorState, iteratorIndex = ipairs(callbacks)
         if iterator == standardIterator and iteratorState == callbacks and iteratorIndex == 0 then
-          if nativeDefault and useDefault and (callbackId == 1 or callbackId == 13) then
+          if nativeDefault and useDefault and
+              (callbackId == 1 or callbackId == 13 or callbackId == 0 or
+               callbackId == 30 or callbackId == 44) then
             return nativeDefault(callbacks, callbackId, param, ...)
           end
           if nextMatching and useDefault and param and param ~= -1 then
@@ -67,7 +69,12 @@ local function MakeRunner(invoke, nextMatching, nativeDefault)
                 else
                     -- Param was already read. Scan after it and do not re-read
                     -- the matching entry's potentially live getter.
-                    local nextIndex, nextEntry = nextMatching(callbacks, index, param)
+                    local nextIndex, nextEntry
+                    if callbackId == 54 or callbackId == 55 or callbackId == 56 then
+                        nextIndex, nextEntry = nextMatching(callbacks, index, param, callbackId)
+                    else
+                        nextIndex, nextEntry = nextMatching(callbacks, index, param)
+                    end
                     if nextIndex == nil then break end
                     index, v = nextIndex, nextEntry
                     local result = invoke(callbackId, v, ...)

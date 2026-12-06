@@ -323,7 +323,6 @@ bool GridCandidate(const char* name) {
     }
 }
 const Field* GridField(lua_State* L,std::uintptr_t p,const char* name) {
-    if(!GridCandidate(name))return nullptr;
     if(const auto* base=Find(name,Group::Grid))return base;
     return Find(name,GridGroup(L,p));
 }
@@ -446,7 +445,7 @@ int TryPushApi500GridField(lua_State* L,std::uintptr_t p,const char* name) {
 int Api500GridNewIndex(lua_State* L) {
     const auto p=Grid(L,1);const auto* name=luaL_checkstring(L,2);
     if(TryWriteApi700GridField(L,name))return 0;
-    const auto* field=GridField(L,p,name);
+    const auto* field=GridCandidate(name)?GridField(L,p,name):nullptr;
     if(!field){if(TryWriteApi600GridField(L,p,name))return 0;return luaL_error(L,"GridEntity has no writable field named %s",name);}
     Store(L,p,*field);return 0;
 }

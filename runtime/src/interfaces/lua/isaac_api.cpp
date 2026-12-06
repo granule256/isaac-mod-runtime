@@ -1555,34 +1555,8 @@ void RecordEnginePlayerLookup(std::uint32_t stage, std::uintptr_t first,
 #endif  // EXL_DIAGNOSTIC_PROBES
 }
 
-std::uintptr_t ResolveEntityPlayerBegin(std::uintptr_t* beginOut, std::size_t* countOut,
-                                       bool* readable = nullptr) noexcept {
-    if (readable) *readable = false;
-    if (beginOut == nullptr || countOut == nullptr) {
-        RecordEnginePlayerLookup(1, 0, 0);
-        return 0;
-    }
-    const std::uintptr_t base = EngineModuleBase();
-    if (base == 0 || base > UINTPTR_MAX - kGameOwnerGlobalSlotOffset) {
-        RecordEnginePlayerLookup(1, 0, 0);
-        return 0;
-    }
-    // 两级解引用：槽里是**指针变量**，`*(u64*)槽` 才是 `Game*`。
-    std::uintptr_t ownerSlot = 0;
-    std::uintptr_t game = 0;
-    const bool ownerRead = ReadEngine(base + kGameOwnerGlobalSlotOffset, &ownerSlot);
-    if (!ownerRead || ownerSlot == 0) {
-        if (readable) *readable = ownerRead;
-        RecordEnginePlayerLookup(2, 0, 0);
-        return 0;
-    }
-    const bool gameRead = ReadEngine(ownerSlot, &game);
-    if (!gameRead || game == 0 ||
-        game > UINTPTR_MAX - kGamePlayerArrayEndOffset) {
-        if (readable) *readable = gameRead && game == 0;
-        RecordEnginePlayerLookup(3, 0, 0);
-        return 0;
-    }
+std::uintptr_t ReadEntityPlayerBegin(std::uintptr_t game, std::uintptr_t* beginOut,
+                                    std::size_t* countOut, bool* readable) noexcept {
     std::uintptr_t begin = 0;
     std::uintptr_t end = 0;
     // **判据只用值本身，不用"那次读成功了吗"（2026-09-12 第四轮真机定案）**。
@@ -1632,6 +1606,37 @@ std::uintptr_t ResolveEntityPlayerBegin(std::uintptr_t* beginOut, std::size_t* c
     if (readable) *readable = beginRead && endRead;
     RecordEnginePlayerLookup(0, 0, 0, static_cast<std::uint32_t>(count));
     return begin;
+}
+
+std::uintptr_t ResolveEntityPlayerBegin(std::uintptr_t* beginOut, std::size_t* countOut,
+                                       bool* readable = nullptr) noexcept {
+    if (readable) *readable = false;
+    if (beginOut == nullptr || countOut == nullptr) {
+        RecordEnginePlayerLookup(1, 0, 0);
+        return 0;
+    }
+    const std::uintptr_t base = EngineModuleBase();
+    if (base == 0 || base > UINTPTR_MAX - kGameOwnerGlobalSlotOffset) {
+        RecordEnginePlayerLookup(1, 0, 0);
+        return 0;
+    }
+    // 两级解引用：槽里是**指针变量**，`*(u64*)槽` 才是 `Game*`。
+    std::uintptr_t ownerSlot = 0;
+    std::uintptr_t game = 0;
+    const bool ownerRead = ReadEngine(base + kGameOwnerGlobalSlotOffset, &ownerSlot);
+    if (!ownerRead || ownerSlot == 0) {
+        if (readable) *readable = ownerRead;
+        RecordEnginePlayerLookup(2, 0, 0);
+        return 0;
+    }
+    const bool gameRead = ReadEngine(ownerSlot, &game);
+    if (!gameRead || game == 0 ||
+        game > UINTPTR_MAX - kGamePlayerArrayEndOffset) {
+        if (readable) *readable = gameRead && game == 0;
+        RecordEnginePlayerLookup(3, 0, 0);
+        return 0;
+    }
+    return ReadEntityPlayerBegin(game, beginOut, countOut, readable);
 }
 
 // `Isaac.GetPlayer(index)` 的整条链路。返回 0 表示"拿不到"，调用方据此返回 nil：
@@ -1947,15 +1952,27 @@ struct EntityTableView {
 
 // 容器指纹：三个固定容量必须同时成立（顺序与 `docs/问题与解决记录.md` 一致）。
 bool EntityListFingerprintMatches(std::uintptr_t list) noexcept {
-    if (list == 0) {
+    if (list == 0 || list > UINTPTR_MAX - kEntityListArenaCapacityOffset) {
         return false;
     }
+    const auto generalAddress = list + kEntityListGeneralCapacityOffset;
+    const auto liveAddress = list + kEntityListLiveCapacityOffset;
+    const auto arenaAddress = list + kEntityListArenaCapacityOffset;
+    constexpr auto span = kEntityListArenaCapacityOffset - kEntityListGeneralCapacityOffset +
+                          sizeof(std::uint32_t);
     std::uint32_t generalCapacity = 0;
     std::uint32_t liveCapacity = 0;
     std::uint32_t arenaCapacity = 0;
-    if (!ReadEngine(list + kEntityListGeneralCapacityOffset, &generalCapacity) ||
-        !ReadEngine(list + kEntityListLiveCapacityOffset, &liveCapacity) ||
-        !ReadEngine(list + kEntityListArenaCapacityOffset, &arenaCapacity)) {
+    namespace memory = isaac::runtime::engine_memory;
+    if (IsEngineMemoryReadable(generalAddress, span)) {
+        if (!memory::LoadVerified(generalAddress, &generalCapacity) ||
+            !memory::LoadVerified(liveAddress, &liveCapacity) ||
+            !memory::LoadVerified(arenaAddress, &arenaCapacity)) {
+            return false;
+        }
+    } else if (!ReadEngine(generalAddress, &generalCapacity) ||
+               !ReadEngine(liveAddress, &liveCapacity) ||
+               !ReadEngine(arenaAddress, &arenaCapacity)) {
         return false;
     }
     return generalCapacity == kEntityListGeneralCapacity &&
@@ -2071,7 +2088,8 @@ struct EntitySnapshot {
     float size{0.0F};
 };
 
-bool CaptureEntityTypeSnapshot(std::uintptr_t address, EntitySnapshot* snapshot) noexcept {
+bool CaptureEntityTypeSnapshot(std::uintptr_t address, EntitySnapshot* snapshot,
+                               bool includeProjectiles = true) noexcept {
     if (address == 0 || snapshot == nullptr ||
         !IsEngineMemoryReadable(address, kEntitySnapshotSpan)) {
         return false;
@@ -2079,6 +2097,10 @@ bool CaptureEntityTypeSnapshot(std::uintptr_t address, EntitySnapshot* snapshot)
     const auto field = [address](std::uintptr_t offset) noexcept {
         return address + offset;
     };
+    if (!ReadEngineUnchecked(field(kEntityTypeOffset), &snapshot->type) ||
+        (!includeProjectiles && snapshot->type == kEntityTypeProjectile)) {
+        return false;
+    }
     std::uintptr_t vtable = 0;
     std::uint64_t flags = 0;
     if (!ReadEngineUnchecked(field(0), &vtable) || !ReadEngineUnchecked(field(kEntityFlagsOffset), &flags)) {
@@ -2090,7 +2112,6 @@ bool CaptureEntityTypeSnapshot(std::uintptr_t address, EntitySnapshot* snapshot)
     snapshot->address = address;
     snapshot->vtable = vtable;
     snapshot->flags = flags;
-    static_cast<void>(ReadEngineUnchecked(field(kEntityTypeOffset), &snapshot->type));
     static_cast<void>(ReadEngineUnchecked(field(kEntityVariantOffset), &snapshot->variant));
     static_cast<void>(ReadEngineUnchecked(field(kEntitySubTypeOffset), &snapshot->subType));
     return true;
@@ -3077,29 +3098,34 @@ int IndexEntity(lua_State* state, EntityView view) {
     }
     if (IsFamiliarOrbitField(field)) return PushFamiliarOrbitField(state,handle,field);
     // 这些键只属于方法表；仍实时查本类/基类，不能缓存第三方可覆写的方法。
+    // Lua exposes the length and guarantees one trailing NUL. Fixed-size comparisons
+    // avoid calling strcmp for each candidate and keep the embedded-NUL prefix rule.
+    const auto matchesMethodKey = [field, fieldLength](const auto& key) {
+        return fieldLength >= sizeof(key) - 1 && std::memcmp(field, key, sizeof(key)) == 0;
+    };
     const bool methodOnly =
-        (field[0] == 'G' && (std::strcmp(field, "GetData") == 0 ||
-                              std::strcmp(field, "GetPlayerType") == 0 ||
-                              std::strcmp(field, "GetEffects") == 0 ||
-                              std::strcmp(field, "GetActiveItem") == 0 ||
-                              std::strcmp(field, "GetName") == 0 ||
-                              std::strcmp(field, "GetCollectibleRNG") == 0 ||
-                              std::strcmp(field, "GetMainTwin") == 0 ||
-                              std::strcmp(field, "GetCollectibleNum") == 0 ||
-                              std::strcmp(field, "GetSprite") == 0)) ||
+        (field[0] == 'G' && (matchesMethodKey("GetData") ||
+                              matchesMethodKey("GetPlayerType") ||
+                              matchesMethodKey("GetEffects") ||
+                              matchesMethodKey("GetActiveItem") ||
+                              matchesMethodKey("GetName") ||
+                              matchesMethodKey("GetCollectibleRNG") ||
+                              matchesMethodKey("GetMainTwin") ||
+                              matchesMethodKey("GetCollectibleNum") ||
+                              matchesMethodKey("GetSprite"))) ||
         (field[0] == 'T' && field[1] == 'o' &&
-         (std::strcmp(field, "ToPlayer") == 0 || std::strcmp(field, "ToNPC") == 0 ||
-          std::strcmp(field, "ToPickup") == 0 || std::strcmp(field, "ToEffect") == 0 ||
-          std::strcmp(field, "ToFamiliar") == 0 || std::strcmp(field, "ToTear") == 0 ||
-          std::strcmp(field, "ToLaser") == 0 || std::strcmp(field, "ToProjectile") == 0 ||
-          std::strcmp(field, "ToBomb") == 0 || std::strcmp(field, "ToKnife") == 0)) ||
-        (field[0] == 'H' && (std::strcmp(field, "HasCollectible") == 0 ||
-                              std::strcmp(field, "HasTrinket") == 0 ||
-                              std::strcmp(field, "HasCurseMistEffect") == 0)) ||
-        (field[0] == 'I' && (std::strcmp(field, "IsDead") == 0 ||
-                              std::strcmp(field, "IsSubPlayer") == 0 ||
-                              std::strcmp(field, "IsCoopGhost") == 0)) ||
-        (field[0] == 'A' && std::strcmp(field, "AreControlsEnabled") == 0);
+         (matchesMethodKey("ToPlayer") || matchesMethodKey("ToNPC") ||
+          matchesMethodKey("ToPickup") || matchesMethodKey("ToEffect") ||
+          matchesMethodKey("ToFamiliar") || matchesMethodKey("ToTear") ||
+          matchesMethodKey("ToLaser") || matchesMethodKey("ToProjectile") ||
+          matchesMethodKey("ToBomb") || matchesMethodKey("ToKnife"))) ||
+        (field[0] == 'H' && (matchesMethodKey("HasCollectible") ||
+                              matchesMethodKey("HasTrinket") ||
+                              matchesMethodKey("HasCurseMistEffect"))) ||
+        (field[0] == 'I' && (matchesMethodKey("IsDead") ||
+                              matchesMethodKey("IsSubPlayer") ||
+                              matchesMethodKey("IsCoopGhost"))) ||
+        (field[0] == 'A' && matchesMethodKey("AreControlsEnabled"));
     // 纯方法键的查找不使用原生状态，方法执行时仍由各自入口校验。
     // 字段读取保留即时校验：Player 要求精确 vptr，其余使用 Entity 家族范围。
     if (havePlayerMetatable && !methodOnly) lua_pop(state, 1);
@@ -3939,6 +3965,20 @@ int EntityLaserSetActiveRotation(lua_State* state) {
     using EntityLaserSetActiveRotationFn = void (*)(std::uintptr_t, std::uint32_t, float, float, bool);
     engine_call::AsFunction<EntityLaserSetActiveRotationFn>(method)(entity, delay, angleDegrees,
                                                                     rotationSpeed, timeoutComplete);
+    return 0;
+}
+
+int EntityLaserSetScale(lua_State* state) {
+    auto* handle = static_cast<EntityHandle*>(luaL_checkudata(state, 1, kEntityLaserMetatable));
+    const float scale = static_cast<float>(luaL_checknumber(state, 2));
+    const auto laser = ValidatedTypedEntity(handle, kEntityLaserVtableOffset, kEntityTypeLaser);
+    const auto method = EntityMethodByExpectedBytes(kEntityLaserSetScaleOffset,
+                                                    kEntityLaserSetScaleExpectedBytes);
+    if (laser == 0 || method == 0) {
+        return luaL_error(state, "EntityLaser:SetScale native receiver or binding is unavailable");
+    }
+    using SetScale = void (*)(std::uintptr_t, float);
+    engine_call::AsFunction<SetScale>(method)(laser, scale);
     return 0;
 }
 
@@ -7158,22 +7198,98 @@ namespace {
 // 扫描一个实体并判断它是否命中"半径 + 分区掩码"。
 bool EntityMatchesRadiusQuery(std::uintptr_t address, double x, double y, double radius,
                               std::uint32_t mask) {
+    if (address == 0 || !IsEngineMemoryReadable(address, kEntitySnapshotSpan)) return false;
     EntitySnapshot snapshot{};
-    if (!CaptureEntityTypeSnapshot(address, &snapshot)) {
-        return false;
-    }
-    if (EntityHasNoQueryFlag(snapshot)) {
-        return false;
-    }
-    if ((ClassifyEntity(snapshot) & mask) == 0) {
-        return false;
-    }
-    // 火焰碰撞会连续查询相同房间；先排除无关分区，再读空间字段。
-    // TypeSnapshot 已核对整个实体跨度，半径判据不需要 Index。
+    if (!ReadEngineUnchecked(address + kEntityTypeOffset, &snapshot.type)) return false;
+    // Type 3 can belong to either FAMILIAR or ENEMY, depending on Variant.
+    if (snapshot.type == 3 &&
+        !ReadEngineUnchecked(address + kEntityVariantOffset, &snapshot.variant)) return false;
+    if ((ClassifyEntity(snapshot) & mask) == 0) return false;
+
+    // A narrow partition query pays for vtable, flags and geometry only on
+    // candidates of that partition. Read live fields to preserve in-frame mutations.
+    if (!ReadEngineUnchecked(address, &snapshot.vtable) ||
+        !IsEntityVtableInRange(snapshot.vtable) ||
+        !ReadEngineUnchecked(address + kEntityFlagsOffset, &snapshot.flags) ||
+        EntityHasNoQueryFlag(snapshot)) return false;
+
     static_cast<void>(ReadEngineUnchecked(address + kEntityPositionOffset, &snapshot.x));
     static_cast<void>(ReadEngineUnchecked(address + kEntityPositionOffset + sizeof(float), &snapshot.y));
     static_cast<void>(ReadEngineUnchecked(address + kEntitySizeOffset, &snapshot.size));
     return EntityMatchesRadius(snapshot, x, y, radius);
+}
+
+bool CanUseEnemyRadiusIndex() noexcept {
+    return LuaRuntime::IsOnGameThread() && EngineModuleBase() != 0;
+}
+
+// The collision grid is rebuilt after entity updates and excludes entities
+// with collision disabled. Build an ordered filter over the live roster instead.
+struct EnemyRadiusCandidates {
+    static constexpr std::size_t kCapacity = 512;
+    std::array<std::uintptr_t, kCapacity> roster{};
+    std::array<std::uintptr_t, kCapacity> candidates{};
+    std::uintptr_t list{};
+    std::uint64_t revision{};
+    std::uint32_t rosterCount{};
+    std::uint32_t count{};
+
+    void Refresh(std::uintptr_t liveList, const EntityTableView& view) noexcept {
+        const auto currentRevision = EntityLifetimeRevision();
+        const auto* data = reinterpret_cast<const void*>(view.begin);
+        const auto bytes = view.count * sizeof(std::uintptr_t);
+        // Compare the authoritative roster, including order. An equal count
+        // alone would miss removal and insertion within the same query window.
+        if (list == liveList && revision == currentRevision && rosterCount == view.count &&
+            std::memcmp(roster.data(), data, bytes) == 0) return;
+
+        std::memcpy(roster.data(), data, bytes);
+        list = liveList;
+        revision = currentRevision;
+        rosterCount = view.count;
+        count = 0;
+        const auto projectileVtable = EngineModuleBase() + kEntityProjectileVtableOffset;
+        for (std::uint32_t i = 0; i < rosterCount; ++i) {
+            const auto entity = roster[i];
+            if (!entity) continue;
+            std::uintptr_t vtable = 0;
+            std::uint32_t type = 0;
+            // Exclude only actual projectiles. Read all other types at query time so
+            // that in-place changes to their partition stay visible.
+            if (IsEngineMemoryReadable(entity, kEntitySnapshotSpan) &&
+                ReadEngineUnchecked(entity, &vtable) && vtable == projectileVtable &&
+                ReadEngineUnchecked(entity + kEntityTypeOffset, &type) &&
+                type == kEntityTypeProjectile) continue;
+            candidates[count++] = entity;
+        }
+    }
+};
+
+EnemyRadiusCandidates g_EnemyRadiusCandidates;
+
+bool TryPushIndexedEnemyRadius(QuerySink& sink, std::uintptr_t list,
+                               double x, double y, double radius) {
+    if (!CanUseEnemyRadiusIndex()) return false;
+    EntityTableView view{};
+    if (!ReadEntityTable(list, kLiveEntityTable, &view) ||
+        view.count > EnemyRadiusCandidates::kCapacity) return false;
+    if (view.count == 0) return true;
+    g_EnemyRadiusCandidates.Refresh(list, view);
+
+    // Freeze only this call's matches before Lua allocations can reenter.
+    std::array<std::uintptr_t, EnemyRadiusCandidates::kCapacity> matches;
+    std::size_t count = 0;
+    for (std::uint32_t i = 0; i < g_EnemyRadiusCandidates.count; ++i) {
+        const auto entity = g_EnemyRadiusCandidates.candidates[i];
+        if (!EntityMatchesRadiusQuery(entity, x, y, radius, kPartitionEnemy)) continue;
+        if (count == 0) ResetQueryDedup();
+        if (QueryRecordUnique(entity)) matches[count++] = entity;
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        PushEntityHandle(sink.state, matches[i], kEntityMetatable);
+        lua_rawseti(sink.state, sink.resultIndex, ++sink.emitted);
+    }
+    return true;
 }
 
 // `Isaac.FindInRadius(Vector Position, float Radius, EntityPartition Partitions = 0xFFFFFFFF)`
@@ -7208,25 +7324,41 @@ int IsaacFindInRadius(lua_State* state) {
         }
     }
     g_FindInRadiusCalls.fetch_add(1, std::memory_order_relaxed);
+#if EXL_DIAGNOSTIC_PROBES
     g_FindInRadiusLastMask.store(mask, std::memory_order_relaxed);
     g_FindInRadiusLastRadius.store(
-        static_cast<std::uint32_t>(radius) & 0xFFFFFFU, std::memory_order_relaxed);
+        valid && radius < 0x100000000ULL ? static_cast<std::uint32_t>(radius) & 0xFFFFFFU : 0U,
+        std::memory_order_relaxed);
     g_FindInRadiusResults.store(0, std::memory_order_relaxed);
+#endif
     lua_newtable(state);
     const int resultIndex = lua_gettop(state);
-    ResetQueryDedup();
     if (!valid || mask == 0) {
         return 1;
     }
     const std::uintptr_t room = ResolveRoom();
+#if EXL_DIAGNOSTIC_PROBES
     g_FindInRadiusRoomOk.store(room != 0 ? 1U : 0U, std::memory_order_relaxed);
+#endif
     if (room == 0 || !EntityListFingerprintMatches(room + kRoomEntityListOffset)) {
+#if EXL_DIAGNOSTIC_PROBES
         g_FindInRadiusFingerprint.store(0, std::memory_order_relaxed);
+#endif
         return 1;
     }
+#if EXL_DIAGNOSTIC_PROBES
     g_FindInRadiusFingerprint.store(1, std::memory_order_relaxed);
+#endif
     const std::uintptr_t list = room + kRoomEntityListOffset;
     QuerySink sink{state, resultIndex, 0};
+    if (mask == kPartitionEnemy && TryPushIndexedEnemyRadius(sink, list, x, y, radius)) {
+#if EXL_DIAGNOSTIC_PROBES
+        g_FindInRadiusLive.store(sink.emitted, std::memory_order_relaxed);
+        g_FindInRadiusResults.store(sink.emitted, std::memory_order_relaxed);
+#endif
+        return 1;
+    }
+    ResetQueryDedup();
     const auto consider = [&](std::uintptr_t entity) {
         if (EntityMatchesRadiusQuery(entity, x, y, radius, mask)) {
             PushQueryResult(&sink, entity);
@@ -7234,26 +7366,39 @@ int IsaacFindInRadius(lua_State* state) {
     };
     // 探针读数：三个数据源各自命中多少（`QuerySink::emitted` 是已写入 Lua 表的条数）。
     if ((mask & kLiveTablePartitions) != 0) {
+#if EXL_DIAGNOSTIC_PROBES
         const int before = sink.emitted;
-        // visitor 会核对实体可读性及 vptr，迭代器无需再验证同一指针。
+#endif
         ForEachEntityInTable<false>(list, kLiveEntityTable, consider);
+#if EXL_DIAGNOSTIC_PROBES
         g_FindInRadiusLive.store(static_cast<std::uint32_t>(sink.emitted - before),
                                  std::memory_order_relaxed);
+#endif
     }
     if ((mask & kPartitionPlayer) != 0) {
+#if EXL_DIAGNOSTIC_PROBES
         const int before = sink.emitted;
+#endif
         ForEachPlayerEntity<false>(ResolveGameAddress(), consider);
+#if EXL_DIAGNOSTIC_PROBES
         g_FindInRadiusPlayers.store(static_cast<std::uint32_t>(sink.emitted - before),
                                     std::memory_order_relaxed);
+#endif
     }
     if ((mask & kPartitionEffect) != 0) {
+#if EXL_DIAGNOSTIC_PROBES
         const int before = sink.emitted;
+#endif
         ForEachEntityInTable<false>(list, kEffectEntityTable, consider);
+#if EXL_DIAGNOSTIC_PROBES
         g_FindInRadiusEffects.store(static_cast<std::uint32_t>(sink.emitted - before),
                                     std::memory_order_relaxed);
+#endif
     }
+#if EXL_DIAGNOSTIC_PROBES
     g_FindInRadiusResults.store(static_cast<std::uint32_t>(sink.emitted),
                                std::memory_order_relaxed);
+#endif
     return 1;
 }
 
@@ -12775,6 +12920,7 @@ std::size_t AttachEntityTearMethods(lua_State* state) noexcept {
 // "静态调用 + 句柄返回"，挂全局 `EntityLaser` 表（见 `AttachEntityLaserStatics`）。
 constexpr LuaHandlerBinding kEntityLaserHandlers[] = {
     {0x0E0100BA, &EntityLaserSetActiveRotation},
+    {0x0E0117CA, &EntityLaserSetScale},
 };
 
 std::size_t AttachEntityLaserMethods(lua_State* state) noexcept {
@@ -14027,13 +14173,19 @@ bool ShouldDispatchManagedUpdates(ManagedUpdateSnapshot* snapshot) noexcept {
 
 bool ShouldDispatchManagedCallbacks() noexcept {
 #if defined(__SWITCH__) && !defined(EXL_DIAGNOSTIC_STAGE)
-    if (EngineModuleBase() == 0 || ResolveRoom() == 0) {
-        return false;
-    }
-    // 退房过渡期会出现“room 仍非空、player 已经失效”的窗口。只检查 room 会让 EID 进入该
-    // 窗口并拿到 nil player；必须同时要求至少一个可验证玩家。
-    const EnginePlayerArray players = ResolveEnginePlayerArray();
-    return players.readable && players.count != 0;
+    const auto game = ResolveGameAddress();
+    if (!game || game > UINTPTR_MAX - kGamePlayerArrayEndOffset) return false;
+    std::uintptr_t room = 0;
+    if (!ReadEngine(game + kGameRoomPointerOffset, &room) || !room) return false;
+
+    // A nonempty validated prefix requires only the first slot. Resolve the
+    // current Game once and keep the same vector and player checks as GetNumPlayers.
+    std::uintptr_t begin = 0;
+    std::size_t count = 0;
+    bool readable = false;
+    if (!ReadEntityPlayerBegin(game, &begin, &count, &readable) || !readable || count == 0) return false;
+    std::uintptr_t player = 0;
+    return ReadEngine(begin, &player) && IsEntityPlayer(player);
 #else
     return true;
 #endif
@@ -14069,7 +14221,7 @@ void VisitRoomEntities(EntityVisitFn visit, void* context) noexcept {
     const auto roomGeneration = NativeRoomLoadStartGeneration();
     const auto levelGeneration = NativeLevelInitGeneration();
     // 枚举用"房间内活动实体全集"（`EL+0x78`）—— 与 `Isaac.GetRoomEntities` 同一张表。
-    ForEachEntityInTable(list, kLiveEntityTable, [=](std::uintptr_t entity) {
+    ForEachEntityInTable<false>(list, kLiveEntityTable, [=](std::uintptr_t entity) {
         visit(context, entity);
         // The callback may synchronously replace the table and its entities.
         return NativeRoomLoadStartGeneration() == roomGeneration &&
@@ -14108,10 +14260,11 @@ bool IsPickupEntity(std::uintptr_t candidate) noexcept {
 }
 
 CallbackEntityClass ClassifyCallbackEntity(std::uintptr_t candidate,
-                                          std::int64_t* callbackFilter) noexcept {
+                                          std::int64_t* callbackFilter,
+                                          bool includeProjectiles) noexcept {
     // 分类只需要身份字段，保持一次范围/vptr校验，不读取位置、尺寸或容器下标。
     EntitySnapshot snapshot{};
-    if (!CaptureEntityTypeSnapshot(candidate, &snapshot)) {
+    if (!CaptureEntityTypeSnapshot(candidate, &snapshot, includeProjectiles)) {
         return CallbackEntityClass::None;
     }
     // 复用分类快照：NPC按Type、刀按SubType、其它族按Variant过滤，不新增每回调内存查询。
@@ -14167,13 +14320,34 @@ CallbackEntityClass ClassifyCallbackEntity(std::uintptr_t candidate,
     return CallbackEntityClass::None;
 }
 
+const char* ReadProjectileCallbackView(std::uintptr_t entity, std::uint32_t* variant) noexcept {
+    std::uint32_t type = 0;
+    if (!ReadEntityIdentity(entity, &type, variant) || type != kEntityTypeProjectile) {
+        return nullptr;
+    }
+    std::uintptr_t vtable = 0;
+    const auto base = EngineModuleBase();
+    if (base != 0 && base <= UINTPTR_MAX - kEntityProjectileVtableOffset &&
+        IsEngineMemoryReadable(entity, kEntitySnapshotSpan) &&
+        ReadEngineUnchecked(entity, &vtable) &&
+        vtable == base + kEntityProjectileVtableOffset && IsEntityVtableInRange(vtable)) {
+        return kEntityProjectileMetatable;
+    }
+    return kEntityMetatable;
+}
+
 void PushEntityCallbackArgument(lua_State* state, std::uintptr_t entity) noexcept {
+    PushEntityCallbackArgument(state, entity, nullptr);
+}
+
+void PushEntityCallbackArgument(lua_State* state, std::uintptr_t entity,
+                                const char* resolvedView) noexcept {
     if (state == nullptr) {
         return;
     }
     // Callback arguments follow their declared concrete type; entity queries
     // use Entity handles and explicit To* casts, as in PC's query bindings.
-    PushEntityHandle(state, entity, EntityViewMetatableForPointer(entity));
+    PushEntityHandle(state, entity, resolvedView ? resolvedView : EntityViewMetatableForPointer(entity));
 }
 
 void PushCollectibleRngCallbackArgument(lua_State* state,std::uintptr_t player,std::int32_t item) {

@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <array>
 
 #include "common.hpp"
@@ -339,7 +340,8 @@ void DispatchUsePill(std::uintptr_t player, std::int32_t pillEffect, std::int32_
 // "非 nil 即拦"。`PickupVariant` 是 PC 给这条回调的可选实参类型 ⇒ `filter` 传掉落物的变体）。
 enum class CollisionOverride : std::int8_t { Continue = -1, Collide = 0, Ignore = 1 };
 [[nodiscard]] CollisionOverride DispatchPreEntityCollision(std::uint32_t callbackId,
-    std::uintptr_t entity, std::uintptr_t collider, bool low, std::int32_t filter);
+    std::uintptr_t entity, std::uintptr_t collider, bool low,
+    std::optional<std::int32_t> filter = std::nullopt);
 [[nodiscard]] std::int32_t DispatchGetPillColor(std::uint32_t seed, std::int32_t selected);
 [[nodiscard]] std::int32_t DispatchGetPillEffect(std::uint32_t color, std::int32_t selected);
 // 66 原生消费者：0=不覆盖；非0=首个返回整数的低32位。RNG 是当批共享自有值快照。

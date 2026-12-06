@@ -152,6 +152,7 @@ typedef struct global_State {
   struct Table *mt[LUA_NUMTAGS];  /* metatables for basic types */
   TString *strcache[STRCACHE_N][STRCACHE_M];  /* cache for strings in API */
   lua_GCBudget gcbudget;  /* appended: existing field offsets stay unchanged */
+  unsigned long long isaacTableEpoch;
 } global_State;
 
 

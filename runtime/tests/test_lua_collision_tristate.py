@@ -7,8 +7,10 @@ from .test_support import build_lua_harness
 from .test_lua_event_callbacks import HARNESS, SOURCE
 
 MAIN = r'''
+#include "domain/callback/callback_descriptor.hpp"
+#include "runtime_constants.hpp"
 int main(int argc, char** argv) {
-    if(argc != 3)return 90;
+    if(argc != 4)return 90;
     unsigned id = static_cast<unsigned>(std::strtoul(argv[1],nullptr,10));
     const char* value=argv[2];
         char script[1800];
@@ -25,7 +27,16 @@ m:AddCallback(%u,function() _probe.later=_probe.later+1 end)
 m:AddCallback(%u,function() _probe.miss=_probe.miss+1 end,200)
 )lua",id,value,id,id);
         if(LuaRuntime::InitializeFromBuffer(script,std::strlen(script),"@collision.lua")!=LuaRuntime::LuaInitResult::Success)return 1;
-        auto outcome=LuaRuntime::DispatchPreEntityCollision(id,Player(),Collider(),false,100);
+        using namespace isaac::runtime;
+        const std::uint32_t type = id == kCallbackPreNpcCollision ? 100 : 200;
+        const std::uint32_t variant = id == kCallbackPreNpcCollision || id == kCallbackPreKnifeCollision ? 200 : 100;
+        const std::uint32_t subtype = id == kCallbackPreKnifeCollision ? 100 : 200;
+        std::memcpy(g_FakePlayer + kEntityTypeOffset, &type, sizeof(type));
+        std::memcpy(g_FakePlayer + kEntityVariantOffset, &variant, sizeof(variant));
+        std::memcpy(g_FakePlayer + kEntitySubTypeOffset, &subtype, sizeof(subtype));
+        auto outcome = std::strcmp(argv[3], "native") == 0
+            ? LuaRuntime::DispatchPreEntityCollision(id, Player(), Collider(), false)
+            : LuaRuntime::DispatchPreEntityCollision(id, Player(), Collider(), false, 100);
         auto expected=std::strcmp(value,"nil")==0?LuaRuntime::CollisionOverride::Continue:
                      std::strcmp(value,"true")==0?LuaRuntime::CollisionOverride::Ignore:LuaRuntime::CollisionOverride::Collide;
         if(outcome!=expected)return 2;
@@ -55,7 +66,8 @@ class LuaCollisionTristateTests(unittest.TestCase):
  def test_eight_families_and_all_return_values(self):
   for id in (26,30,33,38,42,46,53,60):
    for value in ('nil','false','true'):
-    with self.subTest(id=id,value=value):
-     r=subprocess.run([str(self.binary),str(id),value],capture_output=True,text=True)
-     self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+    for mode in ('explicit', 'native'):
+     with self.subTest(id=id,value=value,mode=mode):
+      r=subprocess.run([str(self.binary),str(id),value,mode],capture_output=True,text=True)
+      self.assertEqual(r.returncode,0,r.stdout+r.stderr)
 if __name__=='__main__':unittest.main()

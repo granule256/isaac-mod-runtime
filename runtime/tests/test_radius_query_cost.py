@@ -29,19 +29,26 @@ constexpr unsigned kEntitySnapshotSpan=0x348, kEntityFlagsOffset=0x1b8,
  kEntityFlagNoQueryBit=46, kEntityTypeEffect=1000, kEntityTypePlayer=1,
  kEntityEnemyTypeBase=10, kEntityEnemyTypeSpan=990, kRoomEntityListOffset=0,
  kGamePlayerArrayBeginOffset=0x20, kGamePlayerArrayEndOffset=0x28,
- kEnginePlayerMaximumCount=16;
+ kEnginePlayerMaximumCount=16, kEntityTypeProjectile=9, kEntityProjectileVtableOffset=0x234;
 using Entity = std::array<unsigned char, kEntitySnapshotSpan>;
 std::array<Entity, 260> entities{};
 std::array<unsigned char, 64> game{};
 std::vector<std::uintptr_t> live, effects, players, seen;
-unsigned pointerChecks=0, indexReads=0, spatialReads=0, excludedSpatialReads=0;
+unsigned pointerChecks=0, indexReads=0, spatialReads=0, excludedSpatialReads=0, bulletFlagReads=0, bulletTypeReads=0;
 bool measure=false, roomValid=true;
+unsigned dedupResets=0;
+std::uint64_t lifetimeRevision=0;
+bool CanUseEnemyRadiusIndex() {return true;}
+std::uint64_t EntityLifetimeRevision() {return lifetimeRevision;}
+std::uintptr_t EngineModuleBase() {return 0x1000;}
 std::array<bool, 260> excluded{};
 std::uintptr_t address(unsigned i) {return reinterpret_cast<std::uintptr_t>(entities[i].data());}
 bool IsEngineMemoryReadable(std::uintptr_t p, std::size_t) {return p && p!=address(259);}
 bool IsEntityVtableInRange(std::uintptr_t p) {return p==0x1234;}
 template<class T> bool ReadEngineUnchecked(std::uintptr_t p, T* value) {
  if(measure) for(unsigned i=0;i<entities.size();++i) {
+  if(i>=6 && i<256 && p==address(i)+kEntityTypeOffset) ++bulletTypeReads;
+  if(i>=6 && i<256 && p==address(i)+kEntityFlagsOffset) ++bulletFlagReads;
   if(p==address(i)+kEntityIndexOffset) ++indexReads;
   if(p==address(i)+kEntityPositionOffset || p==address(i)+kEntityPositionOffset+4 ||
      p==address(i)+kEntitySizeOffset) {++spatialReads;if(excluded[i])++excludedSpatialReads;}
@@ -67,7 +74,16 @@ std::uintptr_t ResolveGameAddress() {return reinterpret_cast<std::uintptr_t>(gam
 std::uintptr_t ResolveRoom() {return roomValid?1:0;}
 bool EntityListFingerprintMatches(std::uintptr_t) {return true;}
 void RecordApiSequence(unsigned) {}
-void ResetQueryDedup() {seen.clear();}
+void ResetQueryDedup() {++dedupResets;seen.clear();}
+bool QueryRecordUnique(std::uintptr_t p) {
+ for(auto old:seen)if(old==p)return false;
+ seen.push_back(p);
+ return true;
+}
+constexpr const char* kEntityMetatable="Entity";
+void PushEntityHandle(lua_State* state,std::uintptr_t p,const char*) {
+ lua_pushinteger(state,(p-address(0))/sizeof(Entity));
+}
 bool ReadIntegerArgument(lua_State* L,int i,lua_Integer* v) {
  int valid=0;*v=lua_tointegerx(L,i,&valid);return valid;
 }
@@ -84,6 +100,16 @@ std::atomic<unsigned> g_FindInRadiusCalls{},g_FindInRadiusLastMask{},g_FindInRad
  g_FindInRadiusLive{},g_FindInRadiusPlayers{},g_FindInRadiusEffects{};
 template<class T>void write(unsigned i,unsigned offset,T value) {
  std::memcpy(entities[i].data()+offset,&value,sizeof(T));
+}
+int change_roster(lua_State*) {
+ live[7] = address(257);
+ write(257,0,std::uintptr_t(0x1234));write(257,kEntityTypeOffset,std::uint32_t(160));
+ return 0;
+}
+int reuse_slot(lua_State*) {
+ write(8,kEntityTypeOffset,std::uint32_t(160));
+ ++lifetimeRevision;
+ return 0;
 }
 int mutate(lua_State*) {
  write(0,kEntityPositionOffset,100.0F);write(1,kEntityFlagsOffset,std::uint64_t(1ULL<<46));
@@ -116,20 +142,39 @@ int main() {
  Vector center{0,0};lua_pushlightuserdata(L,&center);lua_setglobal(L,"center");
  lua_pushcfunction(L,IsaacFindInRadius);lua_setglobal(L,"query");
  lua_pushcfunction(L,mutate);lua_setglobal(L,"mutate");
+ lua_pushcfunction(L,change_roster);lua_setglobal(L,"change_roster");
+ lua_pushcfunction(L,reuse_slot);lua_setglobal(L,"reuse_slot");
  const char* script=R"lua(
   for fire=1,96 do
-   local found=query(center,20,8|32)
-   assert(#found==4 and found[1]==0 and found[2]==1 and found[3]==2 and found[4]==4)
+   local found=query(center,20,8)
+   assert(#found==3 and found[1]==0 and found[2]==1 and found[3]==4)
    found[1]='modified'
   end
  )lua";
  measure=true;
  if(luaL_dostring(L,script)) {std::fprintf(stderr,"%s",lua_tostring(L,-1));return 1;}
  measure=false;
+ const auto resetsBeforeMisses=dedupResets;
+ if(luaL_dostring(L,"for i=1,96 do assert(#query(center,0,8)==2) end"))return 4;
+ write(0,kEntityFlagsOffset,std::uint64_t(1ULL<<46));
+ write(1,kEntityFlagsOffset,std::uint64_t(1ULL<<46));
+ const auto resetsBeforeEmpty=dedupResets;
+ if(luaL_dostring(L,"for i=1,96 do local r=query(center,0,8);assert(#r==0); r[1]=9 end"))return 5;
+ if(dedupResets!=resetsBeforeEmpty||resetsBeforeEmpty<=resetsBeforeMisses){
+  std::fputs("empty indexed queries reset the dedup table",stderr);return 6;
+ }
+ write(0,kEntityFlagsOffset,std::uint64_t(0));
+ write(1,kEntityFlagsOffset,std::uint64_t(0));
  // Position and query flags may change between queries in the same callback.
  if(luaL_dostring(L,R"lua(
-  mutate();local found=query(center,20,8|32)
-  assert(#found==2 and found[1]==2 and found[2]==4)
+  mutate();local enemies=query(center,20,8)
+  assert(#enemies==1 and enemies[1]==4)
+  change_roster();enemies=query(center,20,8)
+  assert(#enemies==2 and enemies[1]==4 and enemies[2]==257)
+  reuse_slot();enemies=query(center,20,8)
+  assert(#enemies==3 and enemies[1]==4 and enemies[2]==257 and enemies[3]==8)
+  local found=query(center,20,8|32)
+  assert(#found==4 and found[1]==2 and found[2]==4 and found[3]==257 and found[4]==8)
   assert(#query(center,20,64)==1)
   assert(#query(center,20,0)==0)
   assert(#query(center,-1,8)==0)
@@ -137,7 +182,8 @@ int main() {
  roomValid=false;
  if(luaL_dostring(L,"assert(#query(center,20,8|32)==0)"))return 3;
  std::printf("{\"pointer_checks\":%u,\"index_reads\":%u,\"spatial_reads\":%u,"
-             "\"excluded_spatial_reads\":%u}\n",pointerChecks,indexReads,spatialReads,excludedSpatialReads);
+             "\"excluded_spatial_reads\":%u,\"bullet_flag_reads\":%u,\"bullet_type_reads\":%u}\n",
+             pointerChecks,indexReads,spatialReads,excludedSpatialReads,bulletFlagReads,bulletTypeReads);
  lua_close(L);return 0;
 }
 '''
@@ -158,6 +204,9 @@ class RadiusQueryCostTests(unittest.TestCase):
         for name in ('void ForEachEntityInTable(', 'void ForEachPlayerEntity('):
             pos = source.index(name)
             body += source[source.rfind('template <', 0, pos):pos] + function(source, name) + '\n'
+        body += source[source.index('struct EnemyRadiusCandidates {'):
+                       source.index('bool TryPushIndexedEnemyRadius(')]
+        body += function(source, 'bool TryPushIndexedEnemyRadius(') + '\n'
         body += function(source, 'int IsaacFindInRadius(lua_State* state) {')
         cls.work = tempfile.TemporaryDirectory(prefix='radius-query-cost-')
         folder = Path(cls.work.name)
@@ -186,6 +235,12 @@ class RadiusQueryCostTests(unittest.TestCase):
 
     def test_excluded_entities_need_no_spatial_reads(self):
         self.assertEqual(self.cost['excluded_spatial_reads'], 0)
+
+    def test_enemy_queries_reuse_partition_candidates(self):
+        self.assertEqual(self.cost['bullet_type_reads'], 250)
+
+    def test_enemy_query_skips_bullet_flags(self):
+        self.assertEqual(self.cost['bullet_flag_reads'], 0)
 
     def test_radius_query_does_not_read_unused_entity_index(self):
         self.assertEqual(self.cost['index_reads'], 0)

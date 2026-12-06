@@ -7,11 +7,13 @@
 #include "program/callback_bootstrap.hpp"
 #include <array>
 #include <cstring>
+#include <limits>
 extern "C" {
 #include <lauxlib.h>
 #include "lobject.h"
 #include "lstate.h"
 #include "ltable.h"
+#include "ltm.h"
 #include "lvm.h"
 }
 namespace isaac::runtime {
@@ -122,7 +124,107 @@ int NextMatchingCallbackGeneric(lua_State* state) {
         lua_pop(state, 2);
     }
 }
+struct EffectMatchCache {
+    static constexpr std::size_t kMaxListeners = 256;
+    const Table* table{};
+    unsigned long long epoch{};
+    lua_Integer filter{};
+    std::array<std::uint16_t, kMaxListeners> matches{};
+    std::size_t count{};
+    lua_Integer firstHole{};
+};
+constexpr std::size_t kEffectCacheWays = 16;
+using EffectMatchCaches = std::array<EffectMatchCache, 3 * kEffectCacheWays>;
+EffectMatchCaches g_EffectMatches;
+using InputActionMatchCache = EffectMatchCache;
+using InputActionMatchCaches = std::array<InputActionMatchCache, 3>;
+InputActionMatchCaches g_InputMatches;
+constexpr std::size_t kCombatCacheWays = 4;
+std::array<EffectMatchCache, 3 * kCombatCacheWays> g_CombatMatches;
+const global_State* g_EffectMatchVm{};
+static_assert(TM_EQ < 7);
+
+void WatchCallbackTable(lua_State* state, Table* table) {
+    if ((table->flags & LUA_TABLE_WATCHED) == 0) {
+        table->flags |= LUA_TABLE_WATCHED;
+        // A newly marked table may reuse a collected table's address.
+        auto& epoch = G(state)->isaacTableEpoch;
+        if (epoch != std::numeric_limits<unsigned long long>::max()) ++epoch;
+    }
+}
+
+bool BuildMatchCache(lua_State* state, Table* list, lua_Integer filter,
+                     TString* parameterKey, EffectMatchCache& cache) {
+    auto* meta = list->metatable;
+    if (meta && (meta->metatable ||
+                 !ttisnil(luaH_getstr(meta, G(state)->tmname[TM_INDEX])) ||
+                 !ttisnil(luaH_getstr(meta, G(state)->tmname[TM_MODE])))) return false;
+
+    cache.table = nullptr;
+    cache.count = 0;
+    for (std::size_t i = 1; i <= EffectMatchCache::kMaxListeners + 1; ++i) {
+        const auto* entry = luaH_getint(list, static_cast<lua_Integer>(i));
+        if (ttisnil(entry)) {
+            WatchCallbackTable(state, list);
+            if (meta) WatchCallbackTable(state, meta);
+            cache.table = list;
+            cache.filter = filter;
+            cache.epoch = G(state)->isaacTableEpoch;
+            cache.firstHole = static_cast<lua_Integer>(i);
+            return cache.epoch != std::numeric_limits<unsigned long long>::max();
+        }
+        if (i > EffectMatchCache::kMaxListeners || !ttistable(entry) ||
+            hvalue(entry)->metatable) return false;
+        auto* entryTable = hvalue(entry);
+        const auto* parameter = luaH_getstr(entryTable, parameterKey);
+        lua_Integer integer{};
+        const bool hasInteger = ttisinteger(parameter)
+            ? (integer = ivalue(parameter), true)
+            : ttisfloat(parameter) && luaV_tointeger(parameter, &integer, 0);
+        if (l_isfalse(parameter) || (hasInteger && (integer == -1 || integer == filter))) {
+            cache.matches[cache.count++] = static_cast<std::uint16_t>(i);
+        }
+        WatchCallbackTable(state, entryTable);
+    }
+    return false;
+}
+
 int NextMatchingCallback(lua_State* state) {
+    if (lua_gettop(state) == 4) {
+        const auto event = lua_tointeger(state, 4);
+        lua_pop(state, 1);
+        if (g_EffectMatchVm == G(state) && event >= 54 && event <= 56 && lua_isinteger(state, 3) &&
+            lua_isinteger(state, 2) && lua_istable(state, 1)) {
+            auto* list = hvalue(state->ci->func + 1);
+            const auto filter = lua_tointeger(state, 3);
+            const auto previous = lua_tointeger(state, 2);
+            const auto epoch = G(state)->isaacTableEpoch;
+            lua_pushvalue(state, lua_upvalueindex(1));
+            if (filter != -1 && previous >= 0 && ttisshrstring(state->top - 1) &&
+                std::strcmp(getstr(tsvalue(state->top - 1)), "Param") == 0 &&
+                epoch != std::numeric_limits<unsigned long long>::max()) {
+                const auto index = (event - 54) * kEffectCacheWays +
+                    (static_cast<lua_Unsigned>(filter) & (kEffectCacheWays - 1));
+                auto& cache = g_EffectMatches[index];
+                const bool current = (list->flags & LUA_TABLE_WATCHED) != 0 &&
+                    cache.table == list && cache.filter == filter && cache.epoch == epoch;
+                if ((current || BuildMatchCache(state, list, filter,
+                                                tsvalue(state->top - 1), cache)) &&
+                    // A listener can delete a passed position without ending the live scan.
+                    previous < cache.firstHole) {
+                    // Read the live entry only after selecting its original list position.
+                    for (std::size_t i = 0; i < cache.count; ++i) {
+                        if (cache.matches[i] <= previous) continue;
+                        lua_pushinteger(state, cache.matches[i]);
+                        lua_rawgeti(state, 1, cache.matches[i]);
+                        return 2;
+                    }
+                    return 0;
+                }
+            }
+            lua_pop(state, 1);
+        }
+    }
     // Only integer params and plain entries bypass the public indexing path.
     // The key is rooted at registration, so this push adds no new GC point.
     if (lua_gettop(state) != 3 || !lua_isinteger(state, 3) || !lua_istable(state, 1) ||
@@ -169,19 +271,23 @@ int NextMatchingCallback(lua_State* state) {
 // Called by the protected native runner after it has verified the live
 // matcher and ipairs result. Keep entry/Param access and short-circuit
 // behavior identical to the Lua loop, even when a listener mutates the list.
-int RunNativeDefaultCallbacks(lua_State* state) {
-    const int count = lua_gettop(state);
-    if (!lua_checkstack(state, count + 3))
-        return luaL_error(state, "not enough memory preparing callback arguments");
-    lua_pushinteger(state, -1);
-    const int minusOne = count + 1;
-    lua_pushvalue(state, lua_upvalueindex(2));
-    const int parameterKey = count + 2;
-    const bool wildcard = !lua_toboolean(state, 3) ||
-        lua_compare(state, 3, minusOne, LUA_OPEQ);
-    const bool integerFilter = lua_isinteger(state, 3);
-    const int entry = count + 3;
-    for (lua_Unsigned index = 1;; ++index) {
+bool InvokeNativeDefaultEntry(lua_State* state, int count, int entry) {
+    lua_pushvalue(state, lua_upvalueindex(1));
+    lua_pushvalue(state, 2);
+    lua_pushvalue(state, entry);
+    for (int argument = 4; argument <= count; ++argument)
+        lua_pushvalue(state, argument);
+    lua_call(state, count - 1, 1);
+    if (!lua_isnil(state, -1)) return true;
+    lua_pop(state, 1);
+    return false;
+}
+
+int RunNativeDefaultCallbacksFrom(lua_State* state, int count, int minusOne,
+                                  int parameterKey, int entry,
+                                  lua_Unsigned firstIndex, bool wildcard,
+                                  bool integerFilter) {
+    for (lua_Unsigned index = firstIndex;; ++index) {
         bool plainEntry = false;
         bool matches = false;
         if ((wildcard || integerFilter) && ttistable(state->ci->func + 1) &&
@@ -213,17 +319,83 @@ int RunNativeDefaultCallbacks(lua_State* state) {
             lua_pop(state, 1);
         }
         if (matches) {
-            lua_pushvalue(state, lua_upvalueindex(1));
-            lua_pushvalue(state, 2);
-            lua_pushvalue(state, entry);
-            for (int argument = 4; argument <= count; ++argument)
-                lua_pushvalue(state, argument);
-            lua_call(state, count - 1, 1);
-            if (!lua_isnil(state, -1)) return 1;
-            lua_pop(state, 1);
+            if (InvokeNativeDefaultEntry(state, count, entry)) return 1;
         }
         lua_pop(state, 1);
     }
+}
+
+EffectMatchCache* NativeMatchSlot(lua_Integer event, lua_Integer filter) {
+    if (event == 13)
+        return filter >= 0 && filter <= 2 ? &g_InputMatches[static_cast<std::size_t>(filter)] : nullptr;
+    const auto way = static_cast<lua_Unsigned>(filter) & (kCombatCacheWays - 1);
+    switch (event) {
+    case 0: return &g_CombatMatches[way]; // MC_NPC_UPDATE
+    case 30: return &g_CombatMatches[kCombatCacheWays + way]; // MC_PRE_NPC_COLLISION
+    case 44: return &g_CombatMatches[2 * kCombatCacheWays + way]; // MC_POST_PROJECTILE_UPDATE
+    default: return nullptr;
+    }
+}
+
+EffectMatchCache* NativeMatchCacheFor(lua_State* state, lua_Integer event,
+                                     lua_Integer filter, int parameterKey) {
+    if (g_EffectMatchVm != G(state) || filter == -1 ||
+        !ttistable(state->ci->func + 1) ||
+        !ttisstring(state->ci->func + parameterKey))
+        return nullptr;
+    auto* slot = NativeMatchSlot(event, filter);
+    if (!slot) return nullptr;
+    auto* list = hvalue(state->ci->func + 1);
+    auto& cache = *slot;
+    const auto epoch = G(state)->isaacTableEpoch;
+    const bool current = (list->flags & LUA_TABLE_WATCHED) != 0 &&
+        cache.table == list && cache.filter == filter && cache.epoch == epoch;
+    if (!current && !BuildMatchCache(state, list, filter,
+                                     tsvalue(state->ci->func + parameterKey), cache))
+        return nullptr;
+    return &cache;
+}
+
+int RunNativeDefaultCallbacks(lua_State* state) {
+    const int count = lua_gettop(state);
+    if (!lua_checkstack(state, count + 3))
+        return luaL_error(state, "not enough memory preparing callback arguments");
+    lua_pushinteger(state, -1);
+    const int minusOne = count + 1;
+    lua_pushvalue(state, lua_upvalueindex(2));
+    const int parameterKey = count + 2;
+    const bool wildcard = !lua_toboolean(state, 3) ||
+        lua_compare(state, 3, minusOne, LUA_OPEQ);
+    const bool integerFilter = lua_isinteger(state, 3);
+    const int entry = count + 3;
+
+    if (lua_isinteger(state, 2) && integerFilter) {
+        const auto filter = lua_tointeger(state, 3);
+        if (auto* cache = NativeMatchCacheFor(state, lua_tointeger(state, 2), filter, parameterKey)) {
+            const auto epoch = cache->epoch;
+            const auto* list = cache->table;
+            for (std::size_t position = 0; position < cache->count; ++position) {
+                const auto index = cache->matches[position];
+                lua_rawgeti(state, 1, static_cast<lua_Integer>(index));
+                if (lua_isnil(state, -1)) return 0;
+                if (InvokeNativeDefaultEntry(state, count, entry)) return 1;
+                lua_pop(state, 1);
+                // A nested dispatch can replace this cache slot even when the
+                // callback table has not changed.
+                if (G(state)->isaacTableEpoch != epoch || cache->table != list ||
+                    cache->filter != filter || (list->flags & LUA_TABLE_WATCHED) == 0) {
+                    return RunNativeDefaultCallbacksFrom(
+                        state, count, minusOne, parameterKey, entry,
+                        static_cast<lua_Unsigned>(index) + 1,
+                        wildcard, integerFilter);
+                }
+            }
+            return 0;
+        }
+    }
+
+    return RunNativeDefaultCallbacksFrom(
+        state, count, minusOne, parameterKey, entry, 1, wildcard, integerFilter);
 }
 }
 bool BuiltinCallbackEnabled(std::uint32_t id) noexcept {
@@ -270,6 +442,10 @@ void RegisterCallbackBootstrap(lua_State* state,lua_CFunction invoke,lua_CFuncti
     if(luaL_loadbuffer(state,kPcCallbackBootstrap,sizeof(kPcCallbackBootstrap)-1,"@pc/callbacks.lua")!=LUA_OK)lua_error(state);
     lua_pushcfunction(state,invoke);lua_pushcfunction(state,RefreshDiagnostics);lua_pushcfunction(state,MatchOwner);
     lua_pushcfunction(state,nativeInvoke?nativeInvoke:invoke);
+    g_EffectMatchVm = G(state);
+    for (auto& cache : g_EffectMatches) cache.table = nullptr;
+    for (auto& cache : g_InputMatches) cache.table = nullptr;
+    for (auto& cache : g_CombatMatches) cache.table = nullptr;
     lua_pushliteral(state,"Param");lua_pushcclosure(state,NextMatchingCallback,1);
     if(g_ExtendedCallbackCount)lua_pushcfunction(state,ExtendedPolicy);else lua_pushnil(state);
     lua_pushcfunction(state,nativeInvoke?nativeInvoke:invoke);

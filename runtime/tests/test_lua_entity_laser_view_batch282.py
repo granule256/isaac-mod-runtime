@@ -59,6 +59,20 @@ class EntityLaserViewBatch282Tests(unittest.TestCase):
         self.assertIn("kEntityLaserSetActiveRotationOffset = 0xF7540", constants)
         self.assertIn("kEntityLaserSetActiveRotationExpectedBytes", constants)
 
+    def test_set_scale_routes_to_the_native_laser_setter(self):
+        catalog = CATALOG.read_text(encoding="utf-8")
+        self.assertTrue('ApiDomain::Isaac, "EntityLaser", "SetScale"' in catalog)
+        body = ISAAC_API.read_text(encoding="utf-8")
+        self.assertRegex(body, r"kEntityLaserHandlers\[\] = \{[^}]*\}[^}]*&EntityLaserSetScale")
+        setter = body.split("int EntityLaserSetScale(lua_State* state) {", 1)[1]
+        setter = setter.split("\n}\n", 1)[0]
+        self.assertIn("ValidatedTypedEntity(handle, kEntityLaserVtableOffset, kEntityTypeLaser)", setter)
+        self.assertIn("luaL_checknumber(state, 2)", setter)
+        self.assertIn("kEntityLaserSetScaleExpectedBytes", setter)
+        self.assertIn("(method)(laser, scale)", setter)
+        constants = CONSTANTS.read_text(encoding="utf-8")
+        self.assertIn("kEntityLaserSetScaleOffset = 0xF7434", constants)
+
     def test_shoot_angle_is_included_with_the_seventh_argument_recorded(self):
         """★ 2026-10-03（批次 325）：`ShootAngle` 由「**故意不收**」翻成「**已收**」—— 原排除理由被推翻。
 

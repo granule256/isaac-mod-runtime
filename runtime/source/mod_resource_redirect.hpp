@@ -108,4 +108,45 @@ char* TryRedirectModResource(const char* requestedPath, void* contentManager,
                              ProbeMountedFilePathFn probe,
                              ReleaseMountedFilePathFn release) noexcept;
 
+// The native splash initializer loads two layers of the same sheet synchronously.
+// A water update may initialize several splash instances in one native call. Only
+// complete misses proven during that call may be shared with its child splash
+// scopes. The cache is thread-local by ownership and expires on list publication.
+class ScopedSplashRedirectMisses {
+public:
+    enum class Kind { Splash, WaterBatch };
+
+    ScopedSplashRedirectMisses() noexcept;
+    ScopedSplashRedirectMisses(Kind kind, ProbeMountedFilePathFn stableProbe) noexcept;
+    ~ScopedSplashRedirectMisses();
+    ScopedSplashRedirectMisses(const ScopedSplashRedirectMisses&) = delete;
+    ScopedSplashRedirectMisses& operator=(const ScopedSplashRedirectMisses&) = delete;
+
+private:
+    friend char* TryRedirectModResource(const char*, void*, ProbeMountedFilePathFn,
+                                        ReleaseMountedFilePathFn) noexcept;
+    struct Miss {
+        void* contentManager;
+        ProbeMountedFilePathFn probe;
+        std::size_t size;
+        char path[kModResourceRedirectQueryCapacity];
+    };
+    Miss misses_[4];
+    std::size_t count_{};
+    std::uint64_t generation_{};
+    ScopedSplashRedirectMisses* previous_{};
+    bool active_{};
+    Kind kind_{Kind::Splash};
+    ProbeMountedFilePathFn stableProbe_{};
+};
+
+// Live mount changes invalidate shared misses and suspend reuse until they finish.
+class ScopedResourceMountMutation {
+public:
+    ScopedResourceMountMutation() noexcept;
+    ~ScopedResourceMountMutation();
+    ScopedResourceMountMutation(const ScopedResourceMountMutation&) = delete;
+    ScopedResourceMountMutation& operator=(const ScopedResourceMountMutation&) = delete;
+};
+
 }  // namespace isaac::runtime::bridge

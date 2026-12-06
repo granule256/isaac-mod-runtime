@@ -2085,6 +2085,8 @@ constexpr LuaApiDescriptor kDefaultApis[] = {
     // 静态方法（点号直呼在类名上）⇒ 挂全局 `EntityLaser` 表；返回 `EntityLaser` 句柄。
     {MakeId(ApiDomain::Isaac, 1, 0x00DE), ApiDomain::Isaac, "EntityLaser", "ShootAngle", kV1, 0,
      ThreadAffinity::ManagedCallback, ApiMaturity::Experimental},
+    {MakeId(ApiDomain::Isaac, 1, 0x17CA), ApiDomain::Isaac, "EntityLaser", "SetScale", kV1,
+     0, ThreadAffinity::ManagedCallback, ApiMaturity::Experimental},
     {MakeId(ApiDomain::Isaac, 1, 0x00BA), ApiDomain::Isaac, "EntityLaser", "SetActiveRotation", kV1,
      0, ThreadAffinity::ManagedCallback, ApiMaturity::Experimental},
     // ---- `EntityPlayer` 两条 0 参布尔查询 + `GridEntityDoor` 三条（0xBB..0xBF）。

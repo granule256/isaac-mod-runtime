@@ -51,6 +51,7 @@ namespace isaac::runtime {
 void ReinitializeEntityLifetime(std::uintptr_t p) noexcept {assert(p==reinterpret_cast<std::uintptr_t>(&entity));events.push_back(2);}
 }
 namespace LuaRuntime {
+void ResetNpcInitialization(std::uintptr_t) noexcept { assert(false); }
 void DispatchNativeTearInit(std::uintptr_t p) noexcept {
  assert(p==reinterpret_cast<std::uintptr_t>(&entity)&&entity.fields&&!entity.added&&!entity.updated);
  events.push_back(3);
@@ -82,15 +83,68 @@ int main(){
 }
 '''
 
+LAYERED_BOUNDARY = r'''
+#include "entity_init_hook.hpp"
+#include "mod_resource_redirect.hpp"
+#include <cassert>
+#include <vector>
+using namespace isaac::runtime;
+struct Entity {bool fields{};} entity;
+static std::vector<int> events;
+static bool reenter{};
+static EntityInitNativeBindings bindings{};
+static void Native(void* p,std::uint32_t type,std::uint32_t variant,std::uint32_t subtype,std::uint32_t seed){
+ assert(p==&entity&&subtype==3&&seed==42);
+ events.push_back(1);entity.fields=true;
+ if(reenter){reenter=false;RunNativeEntityInit(
+     &bindings,NativeEntityInitKind::Effect,
+     &entity,type,variant,subtype,seed);}
+}
+namespace isaac::runtime::bridge {
+ScopedSplashRedirectMisses::ScopedSplashRedirectMisses() noexcept {events.push_back(2);}
+ScopedSplashRedirectMisses::ScopedSplashRedirectMisses(Kind kind, ProbeMountedFilePathFn) noexcept {
+ events.push_back(kind==Kind::Splash?2:3);
+}
+ScopedSplashRedirectMisses::~ScopedSplashRedirectMisses() {events.push_back(4);}
+}
+namespace isaac::runtime {
+void ReinitializeEntityLifetime(std::uintptr_t) noexcept {assert(false);}
+}
+namespace LuaRuntime {
+void ResetNpcInitialization(std::uintptr_t) noexcept {assert(false);}
+void DispatchNativeTearInit(std::uintptr_t) noexcept {assert(false);}
+void DispatchNativeEffectInit(std::uintptr_t p) noexcept {
+ assert(p==reinterpret_cast<std::uintptr_t>(&entity)&&entity.fields);events.push_back(5);
+}
+void DispatchNativePickupInit(std::uintptr_t) noexcept {assert(false);}
+}
+int main(){
+ bindings.init=Native;
+ for(auto identity:{std::pair<std::uint32_t,std::uint32_t>{999,99},
+                    {1000,98},{1001,99}}){
+  entity={};events.clear();
+  RunNativeEntityInit(&bindings,NativeEntityInitKind::Effect,&entity,
+                      identity.first,identity.second,3,42);
+  assert((events==std::vector<int>{1,5}));
+ }
+ entity={};events.clear();
+ RunNativeEntityInit(&bindings,NativeEntityInitKind::Effect,&entity,1000,99,3,42);
+ assert((events==std::vector<int>{2,1,4,5}));
+ entity={};events.clear();reenter=true;
+ RunNativeEntityInit(&bindings,NativeEntityInitKind::Effect,&entity,1000,99,3,42);
+ assert((events==std::vector<int>{2,1,2,1,4,5,4,5}));
+}
+'''
+
 
 class NativeInitSlotTests(unittest.TestCase):
-    def compile_run(self, driver, *sources):
+    def compile_run(self, driver, *sources, flags=()):
         with tempfile.TemporaryDirectory(prefix='native-init-') as directory:
             work = Path(directory)
             (work / 'main.cpp').write_text(driver)
             result = subprocess.run(['clang++', '-std=c++23', '-Wall', '-Wextra', '-Werror',
                 '-I', str(ROOT / 'runtime/source'), '-I', str(ROOT / 'runtime/src'),
-                str(work / 'main.cpp'), *map(str, sources), '-o', str(work / 'test')],
+                *flags, str(work / 'main.cpp'), *map(str, sources), '-o', str(work / 'test')],
                 text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             result = subprocess.run([str(work / 'test')], text=True, capture_output=True)
@@ -101,3 +155,7 @@ class NativeInitSlotTests(unittest.TestCase):
 
     def test_real_derived_completion_repeated_calls_and_reentry(self):
         self.compile_run(BOUNDARY, ROOT / 'runtime/source/entity_init_hook.cpp')
+
+    def test_only_native_splash_uses_the_splash_scope_across_reentry(self):
+        self.compile_run(LAYERED_BOUNDARY, ROOT / 'runtime/source/entity_init_hook.cpp',
+                         flags=('-DEXL_LAYERED_RUNTIME',))

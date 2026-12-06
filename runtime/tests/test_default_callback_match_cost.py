@@ -2,11 +2,14 @@
 from pathlib import Path
 import subprocess,tempfile,unittest
 from .test_support import lua_harness_objects
-from .test_lua_api_method_lookup_cost import function
 ROOT=Path(__file__).resolve().parents[2]
 DRIVER=r'''
 #include "program/callback_bootstrap.hpp"
+#include <array>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <limits>
 extern "C" {
 #include "lua.h"
 #include "lauxlib.h"
@@ -18,6 +21,16 @@ extern "C" {
 #include "lvm.h"
 }
 @NATIVE_RUNNER@
+unsigned nativeDefaultCalls = 0;
+int ObserveNativeDefault(lua_State* L) {
+    ++nativeDefaultCalls;
+    return RunNativeDefaultCallbacks(L);
+}
+int Watched(lua_State* L) {
+    lua_pushboolean(L, ttistable(L->ci->func + 1) &&
+        (hvalue(L->ci->func + 1)->flags & LUA_TABLE_WATCHED));
+    return 1;
+}
 int matchref=0,iteratorref=0;unsigned calls=0,iteratorCalls=0;
 void hook(lua_State*L,lua_Debug*ar){lua_getinfo(L,"f",ar);lua_rawgeti(L,LUA_REGISTRYINDEX,matchref);if(lua_rawequal(L,-1,-2))++calls;lua_pop(L,1);lua_rawgeti(L,LUA_REGISTRYINDEX,iteratorref);if(lua_rawequal(L,-1,-2))++iteratorCalls;lua_pop(L,2);}
 int noop(lua_State*){return 0;}
@@ -31,7 +44,7 @@ int main(){
  const auto&s=isaac::runtime::kPcCallbackBootstrap;if(luaL_loadbuffer(L,s,sizeof(s)-1,"@pc/callbacks.lua"))return 2;
  lua_pushcfunction(L,invoke);lua_pushcfunction(L,noop);lua_pushcfunction(L,ownermatches);
  lua_pushcfunction(L,invoke);lua_pushnil(L);lua_pushnil(L);
- lua_pushcfunction(L,invoke);lua_pushliteral(L,"Param");lua_pushcclosure(L,RunNativeDefaultCallbacks,2);
+ lua_pushcfunction(L,invoke);lua_pushliteral(L,"Param");lua_pushcclosure(L,ObserveNativeDefault,2);
  if(lua_pcall(L,7,5,0))return 3;
  lua_setglobal(L,"native_run");lua_setglobal(L,"owner_run");lua_settop(L,0);
  if(!run(L,"m={id=2};for i=1,132 do Isaac.AddCallback(m,0,function()end,i<=11 and 160 or 200+i)end;expected=getmetatable(Isaac.GetCallbacks(0)).__matchParams"))return 4;
@@ -97,8 +110,46 @@ nativeMeta.__matchParams=defaultMatch
 ipairs=function(t) return function() end,t,0 end
 assert(native_run(13,1)==nil)
 ipairs=originalIpairs
+for _,id in ipairs({0,30,44}) do
+ local list=Isaac.GetCallbacks(id,true)
+ for i=#list,1,-1 do list[i]=nil end
+ local order=''
+ list[1]={Mod=m,Param=9,Function=function() error('wrong filter') end}
+ list[2]={Mod=m,Param=0,Function=function(self,a,b,c)
+  assert(self==m and a==42 and b==nil and c==false)
+  order=order..'A';list[3].Param=0
+ end}
+ list[3]={Mod=m,Param=9,Function=function() order=order..'B';return false end}
+ list[4]={Mod=m,Param=0,Function=function() error('did not stop') end}
+ assert(native_run(id,0,42,nil,false)==false and order=='AB')
+ assert(watched(list), 'dense-combat callback list was not cached')
+ list[1]=nil;list[2]=nil;list[3]=nil;list[4]=nil
+ local actual, inside='',false
+ list[1]={Mod=m,Param=-1,Function=function()
+  if inside then actual=actual..'N';return end
+  actual=actual..'O';inside=true
+  assert(native_run(id,4)==nil)
+  inside=false
+ end}
+ list[2]={Mod=m,Param=4,Function=function()actual=actual..'X'end}
+ list[3]={Mod=m,Param=0,Function=function()actual=actual..'B'end}
+ assert(native_run(id,0)==nil and actual=='ONXB',actual)
+ local meta=getmetatable(list)
+ meta.__matchParams=function()return false end
+ assert(native_run(id,0)==nil)
+ meta.__matchParams=defaultMatch
+end
 )lua";
- if(!run(L,checks))return 7;lua_close(L);return 0;
+ g_EffectMatchVm=G(L);
+ lua_pushcfunction(L,Watched);lua_setglobal(L,"watched");
+ const unsigned nativeBefore=nativeDefaultCalls;
+ if(!run(L,checks))return 7;
+ if(nativeDefaultCalls-nativeBefore!=12) {
+  std::fprintf(stderr,"expected three dense-combat events on native default runner, got %u native calls after setup",
+               nativeDefaultCalls-nativeBefore);
+  return 9;
+ }
+ lua_close(L);return 0;
 }
 '''
 class DefaultCallbackMatchTests(unittest.TestCase):
@@ -107,7 +158,9 @@ class DefaultCallbackMatchTests(unittest.TestCase):
    p=Path(tmp)
    cpp=p/'matcher.cpp'
    source=(ROOT/'runtime/src/interfaces/lua/callback_table_api.cpp').read_text()
-   cpp.write_text(DRIVER.replace('@NATIVE_RUNNER@',function(source,'int RunNativeDefaultCallbacks(')))
+   start=source.index('int NextMatchingCallbackGeneric(')
+   end=source.index('}\nbool BuiltinCallbackEnabled',start)
+   cpp.write_text(DRIVER.replace('@NATIVE_RUNNER@',source[start:end]))
    objects=lua_harness_objects(ROOT/'runtime/source',p)
    r=subprocess.run(['c++','-std=c++17','-I'+str(ROOT/'runtime/source'),'-I'+str(ROOT/'runtime/source/third_party/lua-5.3.3/src'),str(cpp),*[str(x)for x in objects],'-o',str(p/'matcher')],capture_output=True,text=True);self.assertEqual(r.returncode,0,r.stdout+r.stderr)
    r=subprocess.run([str(p/'matcher')],capture_output=True,text=True);self.assertEqual(r.returncode,0,r.stdout+r.stderr)

@@ -29,6 +29,7 @@ template<class T>bool ReadAt(std::uintptr_t p,T*out,bool(*r)(std::uintptr_t,std:
  if(!r(p,sizeof(T)))return false;std::memcpy(out,AsObject(p),sizeof(T));return true;
 }
 template<class T>bool LoadVerifiedAt(std::uintptr_t p,std::size_t i,T*out){std::memcpy(out,AsObject(p+i*sizeof(T)),sizeof(T));return true;}
+template<class T>bool LoadVerified(std::uintptr_t p,T*out){return LoadVerifiedAt(p,0,out);}
 }
 '''
   main=r'''

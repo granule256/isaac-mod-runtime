@@ -1593,10 +1593,10 @@ int PushGridEntityAtSlot(lua_State* state, std::uintptr_t room, std::int64_t ind
     static GridTableRange range{};
     const bool scoped = EngineGuardDispatchActive().load(std::memory_order_acquire) != 0 &&
                         EngineGuardCacheEnabledFlag().load(std::memory_order_acquire) != 0;
-    const auto epoch = EngineGuardDispatchEpoch().load(std::memory_order_acquire);
     std::uintptr_t entity = 0;
     bool loaded = false;
     if (scoped) {
+        const auto epoch = EngineGuardDispatchEpoch().load(std::memory_order_acquire);
         constexpr std::size_t tableBytes = 448 * sizeof(std::uintptr_t);
         const auto table = room + kRoomGridEntityTableOffset;
         if (range.room != room || range.epoch != epoch) {
@@ -1606,8 +1606,8 @@ int PushGridEntityAtSlot(lua_State* state, std::uintptr_t room, std::int64_t ind
             }
             range = {room, epoch};
         }
-        loaded = isaac::runtime::engine_memory::LoadVerifiedAt(table,
-            static_cast<std::size_t>(index), &entity);
+        // The checked index and readable table range already bound this slot.
+        loaded = isaac::runtime::engine_memory::LoadVerified(room + within, &entity);
     } else {
         loaded = isaac::runtime::engine_memory::ReadAt(room + within, &entity,
                                                        &IsEngineMemoryReadable);
@@ -4140,11 +4140,14 @@ bool CallGridEntityGetPosition(std::uintptr_t method, const std::array<u8, 16>& 
 // 两种句柄都认（门是 `GridEntity` 的子类：PC 里 `door.Position`/`door.VarData` 同样可读）。
 int GridEntityIndex(lua_State* state) {
     const char* key = lua_tostring(state, 2);
-    void* entityPointer = (key == nullptr) ? nullptr : GridEntityArgument(state, 1);
     const bool methodOnly = key != nullptr && key[0] == 'G' &&
         (std::strcmp(key, "GetType") == 0 || std::strcmp(key, "GetVariant") == 0 ||
-         std::strcmp(key, "GetSprite") == 0 || std::strcmp(key, "GetGridIndex") == 0);
-    if (entityPointer != nullptr && !methodOnly) {
+         std::strcmp(key, "GetSaveState") == 0 || std::strcmp(key, "GetSprite") == 0 ||
+         std::strcmp(key, "GetGridIndex") == 0);
+    // These methods have no field or subtype override. The selected method
+    // still validates its receiver when called and is read from the live table.
+    void* entityPointer = key == nullptr || methodOnly ? nullptr : GridEntityArgument(state, 1);
+    if (entityPointer != nullptr) {
         const std::uintptr_t entity = isaac::runtime::engine_memory::AddressOf(entityPointer);
         if(const int pushed=TryPushApi500GridField(state,entity,key))return pushed;
     if(const int n=TryPushApi600GridField(state,entity,key))return n;
@@ -4204,8 +4207,8 @@ int GridEntityIndex(lua_State* state) {
         }
         if(subclass){lua_getfield(state,-1,subclass);lua_getfield(state,-1,key);lua_remove(state,-2);lua_remove(state,-2);lua_remove(state,-2);return 1;}
         // ToRock/ToDoor return existing Grid views; expose subclass methods only for actual types.
-        const bool rockKey=key&&(std::strcmp(key,"GetRubbleAnim")==0||std::strcmp(key,"GetBigRockFrame")==0||std::strcmp(key,"SetBigRockFrame")==0||std::strcmp(key,"UpdateAnimFrame")==0);
-        const bool doorKey=key&&(std::strcmp(key,"IsBusted")==0||std::strcmp(key,"IsLocked")==0||std::strcmp(key,"IsKeyFamiliarTarget")==0||std::strcmp(key,"GetSpriteOffset")==0||std::strcmp(key,"CanBlowOpen")==0||std::strcmp(key,"SetLocked")==0||std::strcmp(key,"SetRoomTypes")==0||std::strcmp(key,"SpawnDust")==0||std::strcmp(key,"TryBlowOpen")==0||std::strcmp(key,"TryUnlock")==0);
+        const bool rockKey=entityPointer&&(std::strcmp(key,"GetRubbleAnim")==0||std::strcmp(key,"GetBigRockFrame")==0||std::strcmp(key,"SetBigRockFrame")==0||std::strcmp(key,"UpdateAnimFrame")==0);
+        const bool doorKey=entityPointer&&(std::strcmp(key,"IsBusted")==0||std::strcmp(key,"IsLocked")==0||std::strcmp(key,"IsKeyFamiliarTarget")==0||std::strcmp(key,"GetSpriteOffset")==0||std::strcmp(key,"CanBlowOpen")==0||std::strcmp(key,"SetLocked")==0||std::strcmp(key,"SetRoomTypes")==0||std::strcmp(key,"SpawnDust")==0||std::strcmp(key,"TryBlowOpen")==0||std::strcmp(key,"TryUnlock")==0);
         std::uintptr_t vptr{};
         if(entityPointer&&(rockKey||doorKey)&&isaac::runtime::engine_memory::ReadField(isaac::runtime::engine_memory::AddressOf(entityPointer),0,&vptr,isaac::runtime::engine_memory::EngineMemoryReadable)&&
            vptr==LuaRuntime::EngineModuleBase()+(rockKey?kGridEntity_RockVtableOffset:kGridEntity_DoorVtableOffset)){

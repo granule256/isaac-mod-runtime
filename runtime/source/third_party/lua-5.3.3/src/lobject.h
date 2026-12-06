@@ -494,6 +494,8 @@ typedef struct Node {
 } Node;
 
 
+#define LUA_TABLE_WATCHED 0x80u
+
 typedef struct Table {
   CommonHeader;
   lu_byte flags;  /* 1<<p means tagmethod(p) is not present */

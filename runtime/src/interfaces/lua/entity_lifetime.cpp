@@ -2,6 +2,8 @@
 #include "application/player/innate_collectibles.hpp"
 #include "lua_object_handles.hpp"
 #include "infrastructure/memory/engine_field_access.hpp"
+#include <atomic>
+
 extern "C" {
 #include "lua.h"
 #include "lauxlib.h"
@@ -18,6 +20,7 @@ const void* s_Registry{};
 lua_State* s_MainState{};
 std::size_t s_RerollOverrideCount{};
 std::uint32_t s_RerollEpoch{1};
+std::atomic<std::uint64_t> s_EntityLifetimeRevision{0};
 
 void PushMap(lua_State* state) {
     const auto registry = lua_topointer(state, LUA_REGISTRYINDEX);
@@ -124,16 +127,22 @@ int PushEntityLifetimeData(lua_State* state, std::uintptr_t entity) {
     return 1;
 }
 
+std::uint64_t EntityLifetimeRevision() noexcept {
+    return s_EntityLifetimeRevision.load(std::memory_order_relaxed);
+}
+
 void ClearEntityLifetimeData(std::uintptr_t entity) noexcept {
     if (auto* userdata = ExistingToken(entity)) ClearUservalue(userdata);
 }
 void ReinitializeEntityLifetime(std::uintptr_t entity) noexcept {
+    s_EntityLifetimeRevision.fetch_add(1, std::memory_order_relaxed);
     if (auto* userdata = ExistingToken(entity)) {
         ClearUservalue(userdata);
         ClearRerollOverride(userdata);
     }
 }
 void RetireEntityLifetime(std::uintptr_t entity) noexcept {
+    s_EntityLifetimeRevision.fetch_add(1, std::memory_order_relaxed);
     innate_collectibles::ResetPlayer(entity);
     const TValue* slot{};
     if (auto* userdata = ExistingToken(entity, &slot)) {
@@ -145,6 +154,7 @@ void RetireEntityLifetime(std::uintptr_t entity) noexcept {
     }
 }
 void ResetEntityLifetimeState() noexcept {
+    s_EntityLifetimeRevision.fetch_add(1, std::memory_order_relaxed);
     innate_collectibles::Reset();
     s_Map = nullptr;
     s_Registry = nullptr;

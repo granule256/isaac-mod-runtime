@@ -119,7 +119,9 @@ int main(int argc,char**argv){
  assert(isaac::runtime::EngineGuardDispatchEpoch().load()==epoch+1);
  const double expectedUpdates=(scene=="paused"||scene=="unknown")?2:1;
  assert(Number("updates",expectedUpdates)&&Number("inits",1)&&Number("started",1)&&Number("playerUpdates",expectedUpdates));
- double npc{};assert(LuaRuntime::ReadLuaGlobalNumber("npcUpdates",&npc)&&npc>0&&roomVisits>0&&playerVisits>0);
+ double npc{};assert(LuaRuntime::ReadLuaGlobalNumber("npcUpdates",&npc)&&npc==0);
+ // NPC update belongs to its native hook. The manager fallback must scan only the player vector.
+ assert(roomVisits==0&&playerVisits>0);
  return 0;
 }
 '''

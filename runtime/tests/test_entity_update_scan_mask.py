@@ -16,13 +16,14 @@ ROOT = Path(__file__).resolve().parents[2]
 class EntityUpdateScanMaskTests(unittest.TestCase):
     def test_production_masks_and_effect_dispatch_keep_phases_separate(self):
         source = (ROOT / 'runtime/source/lua_runtime.cpp').read_text()
-        # Accept the old name so the regression first fails on behavior.
-        predicate = ('AnyEntityUpdateFamilyRegistered' if
-                     'bool AnyEntityUpdateFamilyRegistered(' in source else
-                     'AnyEntityFamilyRegistered')
         body = function(source, 'struct RegisteredCallbackMask {') + ';\n'
-        body += function(source, f'[[nodiscard]] bool {predicate}(')
-        body += function(source, '[[nodiscard]] bool AnyEntityRenderFamilyRegistered(')
+        for predicate in ('AnyRoomEntityUpdateFamilyRegistered',
+                          'AnyPlayerEntityUpdateFamilyRegistered',
+                          'AnyEntityUpdateFamilyRegistered',
+                          'AnyRoomEntityRenderFamilyRegistered',
+                          'AnyPlayerEntityRenderFamilyRegistered',
+                          'AnyEntityRenderFamilyRegistered'):
+            body += function(source, f'[[nodiscard]] bool {predicate}(')
         body += function(source, 'struct EntityEventScan {') + ';\n'
         for family in ('Npc', 'Familiar', 'Tear', 'Projectile', 'Laser', 'Knife', 'Bomb', 'Pickup'):
             body += f'void Dispatch{family}EntityEvents(EntityEventScan*,std::uintptr_t,std::int64_t){{}}\n'
@@ -33,6 +34,7 @@ class EntityUpdateScanMaskTests(unittest.TestCase):
 #include <cstdint>
 #include <cstdio>
 unsigned classifications{},updateCalls{},renderCalls{};int g_CallbackRegistry{};
+bool scanIncludesProjectiles{};
 struct LuaCallbackInvoker {
  static LuaCallbackInvoker ForEntity(std::uintptr_t){return {};}
  static LuaCallbackInvoker ForEntityWithVector(std::uintptr_t,float,float){return {};}
@@ -41,7 +43,9 @@ namespace isaac::runtime {
 std::uint64_t NativeRoomLoadStartGeneration(){return 0;}
 std::uint64_t NativeLevelInitGeneration(){return 0;}
 enum class CallbackEntityClass {None,Npc,Player,Pickup,Familiar,Tear,Projectile,Laser,Knife,Bomb,Effect};
-CallbackEntityClass ClassifyCallbackEntity(std::uintptr_t,std::int64_t*p){++classifications;*p=7;return CallbackEntityClass::Effect;}
+CallbackEntityClass ClassifyCallbackEntity(std::uintptr_t,std::int64_t*p,bool includeProjectiles=true){
+ ++classifications;*p=7;scanIncludesProjectiles=includeProjectiles;return CallbackEntityClass::Effect;
+}
 struct CallbackDispatcher {
  CallbackDispatcher(int&,LuaCallbackInvoker&){}
  int DispatchFiltered(unsigned id,ThreadAffinity,std::int64_t){
@@ -58,42 +62,77 @@ void Add(RegisteredCallbackMask&mask,isaac::runtime::CallbackId id){
 }
 int main(){
  using namespace isaac::runtime;
- const CallbackId renders[]={kCallbackPostFamiliarRender,kCallbackPostPlayerRender,
+ const CallbackId roomRenders[]={kCallbackPostFamiliarRender,
   kCallbackPostPickupRender,kCallbackPostTearRender,kCallbackPostProjectileRender,
   kCallbackPostLaserRender,kCallbackPostKnifeRender,kCallbackPostEffectRender,kCallbackPostBombRender};
- for(auto id:renders){RegisteredCallbackMask mask{};Add(mask,id);
-  if(UPDATE_PREDICATE(mask)){
+ for(auto id:roomRenders){RegisteredCallbackMask mask{};Add(mask,id);
+  if(AnyEntityUpdateFamilyRegistered(mask)){
    std::fprintf(stderr,"render-only callback %u requests an update scan\n",unsigned(id));return 1;
   }
-  if(!AnyEntityRenderFamilyRegistered(mask))return 2;
+  if(!AnyRoomEntityRenderFamilyRegistered(mask)||
+     AnyPlayerEntityRenderFamilyRegistered(mask)||
+     !AnyEntityRenderFamilyRegistered(mask))return 2;
  }
- const CallbackId updates[]={kCallbackPostPeffectUpdate,kCallbackFamiliarUpdate,kCallbackFamiliarInit,
-  kCallbackPostNpcInit,kCallbackPostPlayerUpdate,kCallbackPostTearUpdate,kCallbackPostProjectileInit,
+ {
+  RegisteredCallbackMask mask{};Add(mask,kCallbackPostPlayerRender);
+  if(AnyEntityUpdateFamilyRegistered(mask)||
+     AnyRoomEntityRenderFamilyRegistered(mask)||
+     !AnyPlayerEntityRenderFamilyRegistered(mask)||
+     !AnyEntityRenderFamilyRegistered(mask))return 3;
+ }
+ const CallbackId roomUpdates[]={kCallbackFamiliarUpdate,kCallbackFamiliarInit,
+  kCallbackPostNpcInit,kCallbackPostPlayerUpdate,kCallbackPostTearUpdate,
   kCallbackPostLaserInit,kCallbackPostLaserUpdate,kCallbackPostKnifeInit,kCallbackPostKnifeUpdate,
   kCallbackPostEffectUpdate,kCallbackPostBombInit,kCallbackPostBombUpdate,kCallbackPostPickupInit,
   kCallbackPostPickupUpdate,kCallbackPostPlayerInit};
- for(auto id:updates){RegisteredCallbackMask mask{};Add(mask,id);
-  if(!UPDATE_PREDICATE(mask)){
+ for(auto id:roomUpdates){
+  RegisteredCallbackMask mask{};Add(mask,id);
+  const bool player=(id==kCallbackPostPlayerUpdate||id==kCallbackPostPlayerInit);
+  if(player){
+   if(AnyRoomEntityUpdateFamilyRegistered(mask)||
+      !AnyPlayerEntityUpdateFamilyRegistered(mask)||
+      !AnyEntityUpdateFamilyRegistered(mask))return 4;
+   continue;
+  }
+  if(!AnyRoomEntityUpdateFamilyRegistered(mask)||AnyPlayerEntityUpdateFamilyRegistered(mask)){
    std::fprintf(stderr,"update/init callback %u lost its polling scan\n",unsigned(id));return 3;
   }
-  if(AnyEntityRenderFamilyRegistered(mask))return 4;
+  if(!AnyEntityUpdateFamilyRegistered(mask)||AnyEntityRenderFamilyRegistered(mask))return 4;
+ }
+ {
+  RegisteredCallbackMask mask{};Add(mask,kCallbackPostProjectileInit);
+  Add(mask,kCallbackPostProjectileUpdate);
+  if(AnyEntityUpdateFamilyRegistered(mask))return 9;
+ }
+ {
+  RegisteredCallbackMask mask{};Add(mask,kCallbackPostPeffectUpdate);
+  if(AnyRoomEntityUpdateFamilyRegistered(mask)||
+     !AnyPlayerEntityUpdateFamilyRegistered(mask)||
+     !AnyEntityUpdateFamilyRegistered(mask)||
+     AnyEntityRenderFamilyRegistered(mask))return 4;
  }
  EntityEventScan scan{};
- if(UPDATE_PREDICATE(scan.registered)||AnyEntityRenderFamilyRegistered(scan.registered))return 5;
+ if(AnyEntityUpdateFamilyRegistered(scan.registered)||AnyEntityRenderFamilyRegistered(scan.registered))return 5;
  Add(scan.registered,kCallbackPostEffectRender);
- if(UPDATE_PREDICATE(scan.registered))OnEntityEvent(&scan,1);
+ if(AnyRoomEntityUpdateFamilyRegistered(scan.registered))OnEntityEvent(&scan,1);
  if(classifications||updateCalls||renderCalls)return 6;
  scan.renderPhase=true;
- if(AnyEntityRenderFamilyRegistered(scan.registered))OnEntityEvent(&scan,1);
+ if(AnyRoomEntityRenderFamilyRegistered(scan.registered))OnEntityEvent(&scan,1);
  if(classifications!=1||updateCalls||renderCalls!=1)return 7;
  Add(scan.registered,kCallbackPostEffectUpdate);scan.renderPhase=false;
- if(UPDATE_PREDICATE(scan.registered))OnEntityEvent(&scan,1);
+ if(AnyRoomEntityUpdateFamilyRegistered(scan.registered))OnEntityEvent(&scan,1);
  scan.renderPhase=true;
- if(AnyEntityRenderFamilyRegistered(scan.registered))OnEntityEvent(&scan,1);
+ if(AnyRoomEntityRenderFamilyRegistered(scan.registered))OnEntityEvent(&scan,1);
  if(classifications!=3||updateCalls!=1||renderCalls!=2)return 8;
- std::puts("PASS nine render families skip updates; polling init/update and mixed effects retained");
+ if(scanIncludesProjectiles)return 10;
+ Add(scan.registered,kCallbackPostProjectileRender);
+ scan.renderPhase=false;OnEntityEvent(&scan,1);
+ if(scanIncludesProjectiles)return 11;
+ scan.renderPhase=true;OnEntityEvent(&scan,1);
+ if(!scanIncludesProjectiles)return 12;
+ std::puts("PASS room/player masks are separate; mixed effects retained");
 }
-'''.replace('UPDATE_PREDICATE', predicate)
+'''
         with tempfile.TemporaryDirectory(prefix='entity-update-mask-') as tmp:
             work = Path(tmp)
             cpp = work / 'check.cpp'
@@ -107,9 +146,16 @@ int main(){
 
 MAIN = r'''
 #include <cassert>
-static unsigned nativeFrame=10,roomVisits{},playerVisits{};
-extern "C" void UpdateMaskVisitRoom(){++roomVisits;}
-extern "C" void UpdateMaskVisitPlayer(){++playerVisits;}
+#include <cstring>
+static unsigned nativeFrame=10,roomVisits{},playerVisits{},visitCount{};
+static char visitOrder[5]{};
+extern "C" void UpdateMaskVisitRoom(){
+ ++roomVisits;visitOrder[visitCount++]='R';
+}
+extern "C" void UpdateMaskVisitPlayer(){
+ ++playerVisits;visitOrder[visitCount++]='P';
+}
+static void ResetVisits(){roomVisits=playerVisits=visitCount=0;std::memset(visitOrder,0,sizeof(visitOrder));}
 GameRoomObservation ReadGameLocationKey(uintptr_t,GameLocationKey*out){
  *out={84,0,1,0};return GameRoomObservation::Success;
 }
@@ -131,28 +177,51 @@ int main(int argc,char**argv){
  LuaRuntime::SetGameBindings(g_EngineBase+kGameOwnerGlobalSlotOffset,0);
  std::string script="updates=0;renders=0\n";
  if(mode!="none")script+=R"lua(
- local m=RegisterMod('render listener',1)
+ local m=RegisterMod('entity listener',1)
+ )lua";
+ if(mode=="render"||mode=="room"||mode=="both")script+=R"lua(
  m:AddCallback(56,function(_,e,offset)assert(e.Variant==7 and offset.X==1 and offset.Y==2);renders=renders+1 end,7)
  )lua";
- if(mode=="mixed")script+="m:AddCallback(55,function(_,e)assert(e.Variant==7);updates=updates+1 end,7)\n";
+ if(mode=="room"||mode=="both")script+=R"lua(
+ m:AddCallback(55,function(_,e)assert(e.Variant==7);updates=updates+1 end,7)
+ )lua";
+ if(mode=="player"||mode=="both")script+=R"lua(
+ m:AddCallback(31,function(_,e)updates=updates+1 end)
+ m:AddCallback(32,function(_,e,offset)assert(offset.X==1 and offset.Y==2);renders=renders+1 end)
+ )lua";
  assert(LuaRuntime::InitializeFromBuffer(script.data(),script.size(),"@update-mask.lua")==LuaRuntime::LuaInitResult::Success);
  isaac::runtime::SetManagedUpdateSnapshotReaderForTest(Snapshot);
- roomVisits=playerVisits=0;
+ ResetVisits();
  LuaRuntime::DispatchPostUpdate();
- const unsigned expected=mode=="mixed"?1:0;
- if(roomVisits!=expected||playerVisits!=expected){
-  std::fprintf(stderr,"%s update traversals: room=%u player=%u expected=%u\n",mode.c_str(),roomVisits,playerVisits,expected);return 1;
+ const unsigned expectedRoomUpdate=(mode=="room"||mode=="both")?1:0;
+ const unsigned expectedPlayerUpdate=(mode=="player"||mode=="both")?1:0;
+ const char* expectedUpdateOrder=expectedRoomUpdate&&expectedPlayerUpdate?"RP":
+  expectedRoomUpdate?"R":expectedPlayerUpdate?"P":"";
+ if(roomVisits!=expectedRoomUpdate||playerVisits!=expectedPlayerUpdate||
+    std::strcmp(visitOrder,expectedUpdateOrder)){
+  std::fprintf(stderr,"%s update traversals: room=%u player=%u order=%s expected=%s\n",
+   mode.c_str(),roomVisits,playerVisits,visitOrder,expectedUpdateOrder);return 1;
  }
- assert(Number("updates")==expected&&Number("renders")==0);
+ assert(Number("updates")==expectedRoomUpdate+expectedPlayerUpdate&&Number("renders")==0);
+ ResetVisits();
  LuaRuntime::DispatchPostRender(0x1234);
- const unsigned rendered=mode=="none"?0:1;
- assert(Number("updates")==expected&&Number("renders")==rendered);
- assert(roomVisits==expected+rendered&&playerVisits==expected+rendered);
+ const unsigned expectedRoomRender=(mode=="render"||mode=="room"||mode=="both")?1:0;
+ const unsigned expectedPlayerRender=(mode=="player"||mode=="both")?1:0;
+ const char* expectedRenderOrder=expectedRoomRender&&expectedPlayerRender?"RP":
+  expectedRoomRender?"R":expectedPlayerRender?"P":"";
+ assert(Number("updates")==expectedRoomUpdate+expectedPlayerUpdate);
+ assert(Number("renders")==expectedRoomRender+expectedPlayerRender);
+ if(roomVisits!=expectedRoomRender||playerVisits!=expectedPlayerRender||
+    std::strcmp(visitOrder,expectedRenderOrder)){
+  std::fprintf(stderr,"%s render traversals: room=%u player=%u order=%s expected=%s\n",
+   mode.c_str(),roomVisits,playerVisits,visitOrder,expectedRenderOrder);return 3;
+ }
  if(LuaRuntime::TakeCallbackError()){
   char error[2048]{};static_cast<void>(LuaRuntime::CopyLastLuaErrorText(error,sizeof(error)));
   std::fprintf(stderr,"%s\n",error);return 2;
  }
- std::printf("PASS %s: update visits=%u, effect renders=%u\n",mode.c_str(),expected,rendered);
+ std::printf("PASS %s: update order=%s render order=%s\n",mode.c_str(),
+  expectedUpdateOrder,expectedRenderOrder);
 }
 '''
 
@@ -192,7 +261,7 @@ class EntityUpdateScanIntegrationTests(unittest.TestCase):
         cls.tmp.cleanup()
 
     def test_update_entry_skips_render_only_and_empty_registries(self):
-        for mode in ('render', 'none', 'mixed'):
+        for mode in ('render', 'room', 'player', 'both', 'none'):
             with self.subTest(mode=mode):
                 result = subprocess.run([str(self.binary), mode], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

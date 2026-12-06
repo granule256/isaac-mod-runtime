@@ -3986,6 +3986,7 @@ void BeginGcFrame(std::uint64_t serial) noexcept {
         if (IsReady() && g_LuaState) {
             lua_GCBudgetInfo gc{};
             lua_gc_budgetinfo(g_LuaState, &gc);
+            g_RuntimeGcBudgetSnapshot = gc;
             header.flags |= isaac::runtime::kRuntimePerfSnapshotReady;
             header.gcTicks = gc.ticks;
             header.gcSteps = gc.steps;
@@ -4005,8 +4006,6 @@ void BeginGcFrame(std::uint64_t serial) noexcept {
     // Share 2 ms across
     // all callbacks/coroutines; pressure above 112 MiB gets a bounded 8 ms.
     // Explicit mod pause settings take precedence, even before host setup.
-    lua_gc_budgetinfo(g_LuaState, &g_RuntimeGcBudgetSnapshot);
-
     lua_gc_setframebudget(g_LuaState, GcBudgetClock, nullptr, 38400, 112U * 1024U * 1024U);
     lua_gc_setautomaticpause(g_LuaState, 200, 110, 112U * 1024U * 1024U);
     lua_gc_beginframe(g_LuaState, serial);
@@ -4212,20 +4211,27 @@ struct CallbackArgument {
         RoomDescriptor,
         LevelGenerator, LevelGeneratorRoom, BossPool, RoomConfig, Weapon,
     };
-    Kind kind{Kind::None};
-    std::int64_t number{0};
-    std::uintptr_t entity{0};
-    std::uintptr_t auxiliary{0};
-    float x{0.0F};
-    float y{0.0F};
-    std::array<std::uint8_t,16> rngSnapshot{};
-    std::uint64_t rngToken{};
+    Kind kind;
+    std::int64_t number;
+    std::uintptr_t entity;
+    std::uintptr_t auxiliary;
+    float x;
+    float y;
+    std::array<std::uint8_t,16> rngSnapshot;
+    std::uint64_t rngToken;
 };
 
 struct CallbackArguments {
+    // Input actions already have a fixed three-value signature. Their bridge can construct the
+    // storage without touching the seven general-purpose slots, while every other callback keeps
+    // the zero-initialized table below.
+    struct NoInit final {};
     static constexpr std::size_t kMaximum = 7;
-    CallbackArgument items[kMaximum]{};
-    std::size_t count{0};
+    CallbackArgument items[kMaximum];
+    std::size_t count;
+
+    CallbackArguments() noexcept : items{}, count{0} {}
+    explicit CallbackArguments(NoInit) noexcept : count{0} {}
 
     void AddInteger(std::int64_t value) noexcept { Push(CallbackArgument::Kind::Integer, value); }
     void AddDouble(double value) noexcept {
@@ -4255,12 +4261,13 @@ struct CallbackArguments {
         auto& item=items[count++];item.kind=CallbackArgument::Kind::RngBorrowed;
         item.entity=pointer;item.rngToken=token;
     }
-    void AddEntity(std::uintptr_t value) noexcept {
+    void AddEntity(std::uintptr_t value, const char* resolvedView = nullptr) noexcept {
         if (count >= kMaximum) {
             return;
         }
         items[count].kind = CallbackArgument::Kind::Entity;
         items[count].entity = value;
+        items[count].auxiliary = isaac::runtime::engine_memory::AddressOf(resolvedView);
         ++count;
     }
     void AddGrid(std::uintptr_t value) noexcept {
@@ -4421,7 +4428,10 @@ void ValidateObservedExtensionReturn(lua_State* state,std::uint32_t id) {
 
 int InvokeObservedProtected(lua_State* state) {
     const int count=lua_gettop(state);
-    if(!lua_checkstack(state,count+4))return luaL_error(state,"not enough memory preparing callback arguments");
+    // The VM reserves LUA_MINSTACK slots for this C entry. Only larger
+    // argument sets need an additional stack-space check.
+    if (count > LUA_MINSTACK - 4 && !lua_checkstack(state, count + 4))
+        return luaL_error(state, "not enough memory preparing callback arguments");
     lua_getfield(state,2,"Function");
     lua_getfield(state,2,"Mod");
     g_ErrorContextOwner=isaac::runtime::ModObjectOwner(state,-1);
@@ -4507,15 +4517,41 @@ int InvokeObservedNativeCallback(lua_State* state) {
 }
 
 struct LuaCallbackInvoker final : isaac::runtime::ICallbackInvoker {
+    enum class ArgumentPacking : std::uint8_t {
+        General,
+        InputAction,
+    };
+
     std::uintptr_t manager{0};
     bool hasManager{false};
     bool postUpdate{false};
     // 除 `mod` 之外的实参（见 `CallbackArguments`）。
-    CallbackArguments arguments{};
+    CallbackArguments arguments;
+    ArgumentPacking argumentPacking{ArgumentPacking::General};
+    std::uintptr_t inputActionEntity{0};
+    std::int64_t inputActionValue{0};
+
+private:
+    struct InputActionTag final {};
+
+    LuaCallbackInvoker(InputActionTag, std::uintptr_t entity,
+                       std::int64_t action) noexcept
+        : manager(0),
+          hasManager(false),
+          postUpdate(false),
+          arguments{CallbackArguments::NoInit{}},
+          argumentPacking(ArgumentPacking::InputAction),
+          inputActionEntity(entity),
+          inputActionValue(action) {}
+
+public:
 
     LuaCallbackInvoker(std::uintptr_t managerValue, bool withManager, bool updatePhase,
                        std::int64_t extra = 0, bool withExtra = false) noexcept
-        : manager(managerValue), hasManager(withManager), postUpdate(updatePhase) {
+        : manager(managerValue),
+          hasManager(withManager),
+          postUpdate(updatePhase),
+          arguments{} {
         // 老式构造：`extra/withExtra` 就是"一个整数实参"。保留它是因为调用点遍布三十来处
         // （`DispatchFrameEvents` 那一族的 `LuaCallbackInvoker{0, false, false}` 最典型），
         // 而门禁 `test_embedded_lua_runtime.py` 也钉着那个字面写法。
@@ -4524,11 +4560,19 @@ struct LuaCallbackInvoker final : isaac::runtime::ICallbackInvoker {
         }
     }
 
+    // MC_INPUT_ACTION always has `(Entity, InputHook, ButtonAction)`. Keep the values direct so
+    // the hot path does not initialize or decode the general seven-slot argument table.
+    [[nodiscard]] static LuaCallbackInvoker ForInputAction(
+        std::uintptr_t entity, std::int64_t action) noexcept {
+        return LuaCallbackInvoker{InputActionTag{}, entity, action};
+    }
+
     // 带**实体实参**的那种（见 `AddEntity`）。做成工厂函数是为了调用点只写一行，
     // 而"派发点"的写法被门禁 `test_lua_callback_dispatch_sites.py` 盯着，越短越不容易写歪。
-    [[nodiscard]] static LuaCallbackInvoker ForEntity(std::uintptr_t entity) noexcept {
+    [[nodiscard]] static LuaCallbackInvoker ForEntity(
+        std::uintptr_t entity, const char* resolvedView = nullptr) noexcept {
         LuaCallbackInvoker invoker{0, false, false};
-        invoker.arguments.AddEntity(entity);
+        invoker.arguments.AddEntity(entity, resolvedView);
         return invoker;
     }
 
@@ -4621,10 +4665,24 @@ private:
             lua_rawgeti(state, LUA_REGISTRYINDEX, descriptor->luaReference);
             lua_rawgeti(state, LUA_REGISTRYINDEX, descriptor->modReference);
         }
-        // 实参按编组表顺序压栈（`mod` 已经在栈上，是第 1 个）。
-        for (std::size_t index = 0; index < self->arguments.count; ++index) {
-            const CallbackArgument& argument = self->arguments.items[index];
-            switch (argument.kind) {
+        std::size_t packedArgumentCount = 0;
+        if (self->argumentPacking == ArgumentPacking::InputAction) {
+            // MC_INPUT_ACTION's fixed `(Entity, InputHook, ButtonAction)` pack. The filter is the
+            // InputHook value already stored for the batch runner, so it does not need a second
+            // general-purpose argument slot.
+            if (self->inputActionEntity != 0) {
+                isaac::runtime::PushEntityCallbackArgument(state, self->inputActionEntity);
+            } else {
+                lua_pushnil(state);
+            }
+            lua_pushinteger(state, static_cast<lua_Integer>(self->batchFilter));
+            lua_pushinteger(state, static_cast<lua_Integer>(self->inputActionValue));
+            packedArgumentCount = 3;
+        } else {
+            // 实参按编组表顺序压栈（`mod` 已经在栈上，是第 1 个）。
+            for (std::size_t index = 0; index < self->arguments.count; ++index) {
+                const CallbackArgument& argument = self->arguments.items[index];
+                switch (argument.kind) {
                 case CallbackArgument::Kind::Integer:
                     lua_pushinteger(state, static_cast<lua_Integer>(argument.number));
                     break;
@@ -4646,7 +4704,8 @@ private:
                 case CallbackArgument::Kind::Entity:
                     // 视图与 `Isaac.GetRoomEntities()` 给出的一致（玩家给 `EntityPlayer`），
                     // 否则模组在回调里对参数调 `player:HasCollectible()` 会失败。
-                    isaac::runtime::PushEntityCallbackArgument(state, argument.entity);
+                    isaac::runtime::PushEntityCallbackArgument(state, argument.entity,
+                        reinterpret_cast<const char*>(argument.auxiliary));
                     break;
                 case CallbackArgument::Kind::Grid:
                     isaac::runtime::PushGridEntityCallbackArgument(state,argument.entity);
@@ -4725,9 +4784,13 @@ private:
                     lua_setmetatable(state,-2);
                     break;
                 }
+                }
             }
+            packedArgumentCount = self->arguments.count;
         }
-        const int argumentCount = (self->batchMode ? (self->ownerBatch ? 3 : 2) : 1) + static_cast<int>(self->arguments.count);
+        const int argumentCount =
+            (self->batchMode ? (self->ownerBatch ? 3 : 2) : 1) +
+            static_cast<int>(packedArgumentCount);
         lua_callk(state, argumentCount, collecting ? 1 : 0, 0, nullptr);
         if(collecting&&self->extendedReturn) {
             if(g_ActiveCallbackBatch)g_ErrorContextOwner=g_ActiveCallbackBatch->lastOwner;
@@ -5505,12 +5568,63 @@ namespace {
 // `NoteNewEntity` 的注释）。
 constexpr std::uint32_t kSeenPickupCapacity = 256;
 constexpr std::uint32_t kSeenPlayerCapacity = 8;
-constexpr std::uint32_t kSeenNpcCapacity = 256;
 constexpr std::uint32_t kSeenFamiliarCapacity = 64;
 constexpr std::uint32_t kSeenProjectileCapacity = 256;
 constexpr std::uint32_t kSeenLaserCapacity = 128;
 constexpr std::uint32_t kSeenKnifeCapacity = 32;
 constexpr std::uint32_t kSeenBombCapacity = 64;
+
+// Remember initialized NPC addresses at up to 50% load. Native base Init
+// removes a recycled address before it can be claimed for the new lifetime.
+struct SeenNpcAddresses {
+    static constexpr std::size_t kCapacity = 256;
+    static constexpr std::size_t kSlots = 2 * kCapacity;
+
+    bool Insert(std::uintptr_t entity) noexcept {
+        if (!entity || count == kCapacity) return false;
+        auto& entry = entries[SlotFor(entity)];
+        if (entry != 0) return false;
+        entry = entity;
+        ++count;
+        return true;
+    }
+
+    void Erase(std::uintptr_t entity) noexcept {
+        if (!entity || count == 0) return;
+        auto slot = SlotFor(entity);
+        if (entries[slot] == 0) return;
+        entries[slot] = 0;
+        --count;
+        // Repair the probe chain so lookups can still stop at an empty slot.
+        for (slot = Next(slot); entries[slot] != 0; slot = Next(slot)) {
+            const auto displaced = entries[slot];
+            entries[slot] = 0;
+            --count;
+            Insert(displaced);
+        }
+    }
+
+    void Clear() noexcept {
+        if (count == 0) return;
+        entries.fill(0);
+        count = 0;
+    }
+
+private:
+    static constexpr std::size_t Next(std::size_t slot) noexcept {
+        return (slot + 1) & (kSlots - 1);
+    }
+
+    std::size_t SlotFor(std::uintptr_t entity) const noexcept {
+        const std::uint64_t mixed = (entity >> 3) * 0x9E3779B97F4A7C15ULL;
+        std::size_t slot = static_cast<std::size_t>(mixed >> 55);
+        while (entries[slot] != 0 && entries[slot] != entity) slot = Next(slot);
+        return slot;
+    }
+
+    std::array<std::uintptr_t, kSlots> entries{};
+    std::size_t count{0};
+};
 
 struct FrameEventState {
     // 上一次看到的房间/层身份。`known == 0` 表示"暂时还不知道"（读数失败过、或还没进局）。
@@ -5537,8 +5651,7 @@ struct FrameEventState {
     std::uint32_t seenPickupCount{0};
     std::uintptr_t seenPlayers[kSeenPlayerCapacity]{};
     std::uint32_t seenPlayerCount{0};
-    std::uintptr_t seenNpcs[kSeenNpcCapacity]{};
-    std::uint32_t seenNpcCount{0};
+    SeenNpcAddresses seenNpcs{};
     std::uint64_t npcRoomLoadGeneration{0};
     bool npcRoomGenerationKnown{false};
     std::uintptr_t seenFamiliars[kSeenFamiliarCapacity]{};
@@ -5600,7 +5713,7 @@ void ClearSeenEntities(std::uint32_t* count) noexcept {
 void SyncNpcSeenRoomGeneration(std::uint64_t generation, bool changedWithoutNativeLoad = false) noexcept {
     if (changedWithoutNativeLoad || !g_FrameEventState.npcRoomGenerationKnown ||
         generation != g_FrameEventState.npcRoomLoadGeneration) {
-        ClearSeenEntities(&g_FrameEventState.seenNpcCount);
+        g_FrameEventState.seenNpcs.Clear();
         g_FrameEventState.npcRoomLoadGeneration = generation;
         g_FrameEventState.npcRoomGenerationKnown = true;
     }
@@ -5635,31 +5748,47 @@ RegisteredCallbackMask BuildRegisteredCallbackMask() noexcept {
     return mask;
 }
 
-// 更新阶段要不要遍历实体表/玩家向量；渲染监听只由渲染阶段扫描。
-// 保留轮询补发所需的 INIT 和 UPDATE。写成一条条 `||` 而不是 id 表循环，理由与派发点相同：
-// id 表这种写法离"表驱动派发"只有一步，而派发点必须逐个显式写（门禁靠它把设备侧报出来的
-// 名单与代码里的真实派发对上）。
-[[nodiscard]] bool AnyEntityUpdateFamilyRegistered(const RegisteredCallbackMask& mask) noexcept {
-    return mask.Has(isaac::runtime::kCallbackPostPeffectUpdate) ||
-           mask.Has(isaac::runtime::kCallbackFamiliarUpdate) || mask.Has(isaac::runtime::kCallbackFamiliarInit) ||
-           mask.Has(isaac::runtime::kCallbackPostNpcInit) || mask.Has(isaac::runtime::kCallbackPostPlayerUpdate) ||
+// 房间实体表与玩家向量是两张独立来源。两侧分别门控，避免只有玩家监听时仍分类整张房间表，
+// 或只有房间监听时仍遍历玩家向量；两侧都有监听时调用顺序仍是房间先、玩家后。
+[[nodiscard]] bool AnyRoomEntityUpdateFamilyRegistered(const RegisteredCallbackMask& mask) noexcept {
+    return mask.Has(isaac::runtime::kCallbackFamiliarUpdate) ||
+           mask.Has(isaac::runtime::kCallbackFamiliarInit) ||
+           mask.Has(isaac::runtime::kCallbackPostNpcInit) ||
            mask.Has(isaac::runtime::kCallbackPostTearUpdate) ||
-           mask.Has(isaac::runtime::kCallbackPostProjectileInit) ||
            mask.Has(isaac::runtime::kCallbackPostLaserInit) || mask.Has(isaac::runtime::kCallbackPostLaserUpdate) ||
            mask.Has(isaac::runtime::kCallbackPostKnifeInit) || mask.Has(isaac::runtime::kCallbackPostKnifeUpdate) ||
            mask.Has(isaac::runtime::kCallbackPostEffectUpdate) ||
            mask.Has(isaac::runtime::kCallbackPostBombInit) || mask.Has(isaac::runtime::kCallbackPostBombUpdate) ||
            mask.Has(isaac::runtime::kCallbackPostPickupInit) ||
-           mask.Has(isaac::runtime::kCallbackPostPickupUpdate) || mask.Has(isaac::runtime::kCallbackPostPlayerInit);
+           mask.Has(isaac::runtime::kCallbackPostPickupUpdate);
 }
 
-// 渲染族里有没有人登记（没有就不必花一次渲染偏移读数 + 一趟实体表遍历）。
-[[nodiscard]] bool AnyEntityRenderFamilyRegistered(const RegisteredCallbackMask& mask) noexcept {
-    return mask.Has(isaac::runtime::kCallbackPostFamiliarRender) || mask.Has(isaac::runtime::kCallbackPostPlayerRender) ||
+[[nodiscard]] bool AnyPlayerEntityUpdateFamilyRegistered(const RegisteredCallbackMask& mask) noexcept {
+    return mask.Has(isaac::runtime::kCallbackPostPeffectUpdate) ||
+           mask.Has(isaac::runtime::kCallbackPostPlayerUpdate) ||
+           mask.Has(isaac::runtime::kCallbackPostPlayerInit);
+}
+
+[[nodiscard]] bool AnyEntityUpdateFamilyRegistered(const RegisteredCallbackMask& mask) noexcept {
+    return AnyRoomEntityUpdateFamilyRegistered(mask) ||
+           AnyPlayerEntityUpdateFamilyRegistered(mask);
+}
+
+[[nodiscard]] bool AnyRoomEntityRenderFamilyRegistered(const RegisteredCallbackMask& mask) noexcept {
+    return mask.Has(isaac::runtime::kCallbackPostFamiliarRender) ||
            mask.Has(isaac::runtime::kCallbackPostPickupRender) || mask.Has(isaac::runtime::kCallbackPostTearRender) ||
            mask.Has(isaac::runtime::kCallbackPostProjectileRender) || mask.Has(isaac::runtime::kCallbackPostLaserRender) ||
            mask.Has(isaac::runtime::kCallbackPostKnifeRender) || mask.Has(isaac::runtime::kCallbackPostEffectRender) ||
            mask.Has(isaac::runtime::kCallbackPostBombRender);
+}
+
+[[nodiscard]] bool AnyPlayerEntityRenderFamilyRegistered(const RegisteredCallbackMask& mask) noexcept {
+    return mask.Has(isaac::runtime::kCallbackPostPlayerRender);
+}
+
+[[nodiscard]] bool AnyEntityRenderFamilyRegistered(const RegisteredCallbackMask& mask) noexcept {
+    return AnyRoomEntityRenderFamilyRegistered(mask) ||
+           AnyPlayerEntityRenderFamilyRegistered(mask);
 }
 
 // 一次实体族派发需要的上下文：谁在听、现在是哪个时机、渲染偏移是多少。
@@ -5690,8 +5819,7 @@ void DispatchNpcEntityEvents(EntityEventScan* scan, std::uintptr_t entity,
     // Spawn completion can initialize an NPC while load_room is still running.
     // Claim the start boundary so completion and the later scan preserve it.
     SyncNpcSeenRoomGeneration(isaac::runtime::NativeRoomLoadStartGeneration());
-    if (NoteNewEntity(g_FrameEventState.seenNpcs, kSeenNpcCapacity, &g_FrameEventState.seenNpcCount,
-                      entity)) {
+    if (g_FrameEventState.seenNpcs.Insert(entity)) {
         LuaCallbackInvoker invoker = LuaCallbackInvoker::ForEntity(entity);
         isaac::runtime::CallbackDispatcher dispatcher{g_CallbackRegistry, invoker};
         if (!scan->CurrentWorld()) return;
@@ -5955,7 +6083,9 @@ void OnEntityEvent(void* context, std::uintptr_t entity) noexcept {
         return;
     }
     std::int64_t filter = 0;
-    switch (isaac::runtime::ClassifyCallbackEntity(entity, &filter)) {
+    const bool includeProjectiles = scan->renderPhase &&
+        scan->registered.Has(isaac::runtime::kCallbackPostProjectileRender);
+    switch (isaac::runtime::ClassifyCallbackEntity(entity, &filter, includeProjectiles)) {
         case isaac::runtime::CallbackEntityClass::Npc:
             DispatchNpcEntityEvents(scan, entity, filter);
             break;
@@ -6023,7 +6153,9 @@ void OnInitialPlayerEvent(void* context, std::uintptr_t entity) noexcept {
 //     给 `nil` 会让模组当场报错或画错位置 —— 那比"这一帧没有事件"难查得多。
 //     读数失败是瞬时的（房间/游戏指针还没就绪），下一帧会重试。
 void DispatchEntityRenderEvents(const RegisteredCallbackMask& registered) noexcept {
-    if (!AnyEntityRenderFamilyRegistered(registered)) {
+    const bool wantsRoom = AnyRoomEntityRenderFamilyRegistered(registered);
+    const bool wantsPlayer = AnyPlayerEntityRenderFamilyRegistered(registered);
+    if (!wantsRoom && !wantsPlayer) {
         return;
     }
     GameRenderOffset offset{};
@@ -6035,8 +6167,12 @@ void DispatchEntityRenderEvents(const RegisteredCallbackMask& registered) noexce
     scan.renderPhase = true;
     scan.renderOffsetX = offset.x;
     scan.renderOffsetY = offset.y;
-    isaac::runtime::VisitRoomEntities(&OnEntityEvent, &scan);
-    isaac::runtime::VisitPlayerEntities(&OnEntityEventPlayer, &scan);
+    if (wantsRoom) {
+        isaac::runtime::VisitRoomEntities(&OnEntityEvent, &scan);
+    }
+    if (wantsPlayer) {
+        isaac::runtime::VisitPlayerEntities(&OnEntityEventPlayer, &scan);
+    }
 }
 
 }  // namespace
@@ -6170,14 +6306,22 @@ bool DispatchFrameEvents(bool initialOnly = false) {
     // still run before their entity's first managed update.
     const auto updateRegistered = (enteredNewRoom || enteredNewLevel)
         ? BuildRegisteredCallbackMask() : registered;
-    if (!initialOnly && AnyEntityUpdateFamilyRegistered(updateRegistered)) {
+    const bool wantsRoomEntityUpdate =
+        AnyRoomEntityUpdateFamilyRegistered(updateRegistered);
+    const bool wantsPlayerEntityUpdate =
+        AnyPlayerEntityUpdateFamilyRegistered(updateRegistered);
+    if (!initialOnly && (wantsRoomEntityUpdate || wantsPlayerEntityUpdate)) {
         EntityEventScan scan{};
         scan.registered = updateRegistered;
         scan.renderPhase = false;
-        isaac::runtime::VisitRoomEntities(&OnEntityEvent, &scan);
-        if (!sameWorld()) return false;
-        isaac::runtime::VisitPlayerEntities(&OnEntityEventPlayer, &scan);
-        if (!sameWorld()) return false;
+        if (wantsRoomEntityUpdate) {
+            isaac::runtime::VisitRoomEntities(&OnEntityEvent, &scan);
+            if (!sameWorld()) return false;
+        }
+        if (wantsPlayerEntityUpdate) {
+            isaac::runtime::VisitPlayerEntities(&OnEntityEventPlayer, &scan);
+            if (!sameWorld()) return false;
+        }
     }
     return true;
 }
@@ -6563,32 +6707,41 @@ void DispatchUsePill(std::uintptr_t player, std::int32_t pillEffect, std::int32_
     isaac::runtime::EngineGuardLeaveDispatch();
 }
 
-CollisionOverride DispatchPreEntityCollision(std::uint32_t callbackId, std::uintptr_t pickup,
-    std::uintptr_t collider, bool low, std::int32_t pickupVariant) {
+CollisionOverride DispatchPreEntityCollision(std::uint32_t callbackId, std::uintptr_t entity,
+    std::uintptr_t collider, bool low, std::optional<std::int32_t> suppliedFilter) {
     if (!IsReady() || g_LuaState == nullptr ||
-        !isaac::runtime::ShouldDispatchManagedCallbacks()) {
+        !isaac::runtime::BuiltinCallbackEnabled(callbackId)) {
         return CollisionOverride::Continue;
     }
-    if (!isaac::runtime::BuiltinCallbackEnabled(callbackId)) {
+    const ManagedEngineDispatchScope dispatchScope;
+    if (!isaac::runtime::ShouldDispatchManagedCallbacks()) {
         return CollisionOverride::Continue;
     }
-    isaac::runtime::EngineGuardEnterDispatch();
+    // Read the native filter only after validating the dispatch context once.
+    // A failed identity read still allows unfiltered listeners.
+    std::int32_t filter = suppliedFilter.value_or(-1);
+    if (!suppliedFilter) {
+        using namespace isaac::runtime;
+        if (callbackId == kCallbackPreKnifeCollision) {
+            std::uint32_t subtype = 0;
+            if (ReadEntitySubType(entity, &subtype)) filter = static_cast<std::int32_t>(subtype);
+        } else {
+            std::uint32_t type = 0;
+            std::uint32_t variant = 0;
+            if (ReadEntityIdentity(entity, &type, &variant)) {
+                filter = static_cast<std::int32_t>(callbackId == kCallbackPreNpcCollision ? type : variant);
+            }
+        }
+    }
     LuaCallbackInvoker invoker{0, false, false};
-    // PC 签名：`(EntityPickup, Collider [Entity], Low [bool])`。
-    // 两个实参都是实体视图（EID 的处理器读 `collider.Type` 判"是玩家/跟班还是别的"）。
-    invoker.arguments.AddEntity(pickup);
+    invoker.arguments.AddEntity(entity);
     invoker.arguments.AddEntity(collider);
     invoker.arguments.AddBoolean(low);
     isaac::runtime::CallbackDispatcher dispatcher{g_CallbackRegistry, invoker};
-    // 过滤值 = **掉落物的变体**：PC 给这条回调的可选实参类型是 `PickupVariant`（而第一个实参是
-    // 实体、不是数字，所以过滤值必须由调用点从实体上读出来并单独传进来 —— 见
-    // `CallbackDispatchOutcome` 的说明）。反汇编也印证了这个字段：
-    // `handle_collision` 开头就是 `ldr w8, [x0, #0x3C]; cmp w8, #0x64`（变体 100 = 可拾取物）。
     const isaac::runtime::CallbackDispatchOutcome outcome =
         dispatcher.DispatchModifying(callbackId,
                                      isaac::runtime::ThreadAffinity::Any,
-                                     static_cast<std::int64_t>(pickupVariant));
-    isaac::runtime::EngineGuardLeaveDispatch();
+                                     static_cast<std::int64_t>(filter));
     // PC 的三态里 `true`（忽略碰撞）与 `false`（算碰撞但不执行内部代码）**都不执行**内部代码，
     // 只有 `nil` 才照常执行 ⇒ 判据是"**非 nil**"而不是"真值"。
     return !outcome.anyNonNil ? CollisionOverride::Continue :
@@ -6602,17 +6755,17 @@ bool DispatchPrePickupCollision(std::uintptr_t pickup, std::uintptr_t collider, 
         collider, low, pickupVariant) != CollisionOverride::Continue;
 }
 
-static void DispatchProjectileNativeEvent(std::uint32_t id,std::uintptr_t projectile) {
-    if (!IsReady() || g_LuaState == nullptr || !isaac::runtime::BuiltinCallbackEnabled(id) ||
-        !isaac::runtime::ShouldDispatchManagedCallbacks()) return;
-    std::uint32_t type{},variant{};
-    if (!isaac::runtime::ReadEntityIdentity(projectile,&type,&variant) || type!=9) return;
-    isaac::runtime::EngineGuardEnterDispatch();
-    auto invoker=LuaCallbackInvoker::ForEntity(projectile);
+static void DispatchProjectileNativeEvent(std::uint32_t id, std::uintptr_t projectile) {
+    if (!IsReady() || g_LuaState == nullptr || !isaac::runtime::BuiltinCallbackEnabled(id)) return;
+    const ManagedEngineDispatchScope dispatchScope;
+    if (!isaac::runtime::ShouldDispatchManagedCallbacks()) return;
+    std::uint32_t variant = 0;
+    const char* view = isaac::runtime::ReadProjectileCallbackView(projectile, &variant);
+    if (!view) return;
+    auto invoker = LuaCallbackInvoker::ForEntity(projectile, view);
     isaac::runtime::CallbackDispatcher dispatcher{g_CallbackRegistry,invoker};
     static_cast<void>(dispatcher.DispatchFiltered(id,
         isaac::runtime::ThreadAffinity::Any,variant));
-    isaac::runtime::EngineGuardLeaveDispatch();
 }
 
 void DispatchPostProjectileInit(std::uintptr_t projectile) {
@@ -6623,23 +6776,17 @@ void DispatchPostProjectileUpdate(std::uintptr_t projectile) {
 }
 
 void ResetNpcInitialization(std::uintptr_t entity) noexcept {
-    auto& count = g_FrameEventState.seenNpcCount;
-    for (std::uint32_t i = 0; i < count; ++i) {
-        if (g_FrameEventState.seenNpcs[i] == entity) {
-            g_FrameEventState.seenNpcs[i] = g_FrameEventState.seenNpcs[--count];
-            return;
-        }
-    }
+    g_FrameEventState.seenNpcs.Erase(entity);
 }
 
 void DispatchPostNpcSpawn(std::uintptr_t npc) {
     if (!IsReady() || g_LuaState == nullptr || npc == 0 ||
         !isaac::runtime::BuiltinCallbackEnabled(isaac::runtime::kCallbackPostNpcInit)) return;
+    const ManagedEngineDispatchScope dispatchScope;
     std::int64_t type{};
     if (isaac::runtime::ClassifyCallbackEntity(npc, &type) !=
         isaac::runtime::CallbackEntityClass::Npc) return;
     if (!isaac::runtime::ShouldDispatchManagedCallbacks()) return;
-    const ManagedEngineDispatchScope dispatchScope;
     EntityEventScan scan{};
     scan.registered.low = 1ULL << isaac::runtime::kCallbackPostNpcInit;
     // DispatchNpcEntityEvents claims before callbacks: reentrant observations
@@ -6649,14 +6796,15 @@ void DispatchPostNpcSpawn(std::uintptr_t npc) {
 }
 
 void DispatchPostNpcUpdate(std::uintptr_t npc) {
-    if (!IsReady() || g_LuaState == nullptr || !isaac::runtime::ShouldDispatchManagedCallbacks()) return;
+    if (!IsReady() || g_LuaState == nullptr) return;
     const bool init = isaac::runtime::BuiltinCallbackEnabled(isaac::runtime::kCallbackPostNpcInit);
     const bool update = isaac::runtime::BuiltinCallbackEnabled(isaac::runtime::kCallbackNpcUpdate);
     if (!init && !update) return;
+    const ManagedEngineDispatchScope dispatchScope;
+    if (!isaac::runtime::ShouldDispatchManagedCallbacks()) return;
     std::int64_t type{};
     if (isaac::runtime::ClassifyCallbackEntity(npc, &type) !=
         isaac::runtime::CallbackEntityClass::Npc) return;
-    const ManagedEngineDispatchScope dispatchScope;
     if (init) {
         EntityEventScan scan{};
         scan.registered.low = 1ULL << isaac::runtime::kCallbackPostNpcInit;
@@ -7287,7 +7435,8 @@ InputActionOutcome DispatchInputAction(std::uint32_t action, std::uint32_t contr
 InputActionOutcome DispatchLogicalInputAction(std::uint32_t luaAction,
                                                std::int32_t inputHook, std::uintptr_t entity) {
     InputActionOutcome outcome{};
-    if (!IsReady() || g_LuaState == nullptr) return outcome;
+    static bool inInputActionDispatch = false;
+    if (inInputActionDispatch || !IsReady() || g_LuaState == nullptr) return outcome;
     const bool gameplayListener =
         isaac::runtime::BuiltinCallbackEnabled(isaac::runtime::kCallbackInputAction);
     constexpr std::uint32_t kMenuInputCallback = 1464;
@@ -7300,23 +7449,12 @@ InputActionOutcome DispatchLogicalInputAction(std::uint32_t luaAction,
     }
     const auto callbackId = gameplay
         ? isaac::runtime::kCallbackInputAction : kMenuInputCallback;
-    static bool inInputActionDispatch = false;
-    if (inInputActionDispatch) {
-        return outcome;
-    }
     // Native player queries can reenter here inside another Lua dispatch.
     // Only the owner may close that window; retain its permission/cache epoch.
     const ManagedEngineDispatchScope dispatchScope;
     if (gameplay && !isaac::runtime::ShouldDispatchManagedCallbacks()) return outcome;
-    LuaCallbackInvoker invoker{0, false, false};
     // PC 签名：`(Entity, InputHook, ButtonAction)`。
     // 真实nil/玩家/受控实体，保留原调用者上下文，不把界面输入伪装成玩家0。
-    if (entity != 0) {
-        invoker.arguments.AddEntity(entity);
-    } else {
-        invoker.arguments.AddNil();
-    }
-    invoker.arguments.AddInteger(static_cast<std::int64_t>(inputHook));
     // `buttonAction` 必须给模组（PC）口径的号，不是引擎内部号。
     //
     // PC 契约里这个实参就是 `ButtonAction` 的值；而引擎轮询时给我们的 `action` 是**内部号**，
@@ -7327,7 +7465,7 @@ InputActionOutcome DispatchLogicalInputAction(std::uint32_t luaAction,
     // 用 `forcingActionPressed[controlleIndex][buttonAction]` 存"要强制的动作"——存的是 PC 号。
     // 逐行映射、来源与两处口径说明见 `interfaces/lua/input_action_map.hpp` 的反表。
     // 越界号（引擎不会给；见那张表的注释）**原样透传**，不编造一个 PC 号。
-    invoker.arguments.AddInteger(static_cast<std::int64_t>(luaAction));
+    LuaCallbackInvoker invoker = LuaCallbackInvoker::ForInputAction(entity, luaAction);
     isaac::runtime::CallbackDispatcher dispatcher{g_CallbackRegistry, invoker};
     inInputActionDispatch = true;
     // 2026-10-07（修复）：下面这一条的过滤器实参必须是 `inputHook`，

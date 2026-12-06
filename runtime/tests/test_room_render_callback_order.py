@@ -129,7 +129,9 @@ int main(int argc,char**argv){
  assert(Number("levels",mode=="level"?2:1));
  paused=false;++nativeFrame;LuaRuntime::DispatchPostUpdate();
  assert(Number("rooms",mode=="callback_load"?6:5)&&Number("updates",2)&&Number("badWrites",0));
- assert(roomVisits==1&&playerVisits==1);
+ // Only MC_POST_PLAYER_UPDATE is eligible for this update scan; do not walk
+ // the unrelated room-entity table merely because the player listener exists.
+ assert(roomVisits==0&&playerVisits==1);
  std::printf("PASS %s: three distinct room icons, no extra scans or updates\n",mode.c_str());
 }
 '''

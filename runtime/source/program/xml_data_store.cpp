@@ -637,6 +637,20 @@ int AddChallengeOrBackdrop(CategoryState* category, XmlRecord record, bool isCon
         SetAttribute(&record, "id", IntegerString(id));
     }
     record.id = id;
+    if (type == XmlNodeType::Backdrop && !isContent &&
+        FindAttribute(record, "rocks") == nullptr) {
+        const auto* source = FindAttribute(record, "sourceid");
+        const auto* gfx = FindAttribute(record, "gfx");
+        if (source && source->value == "BaseGame" && gfx) {
+            if (id == 1 && gfx->value == "01_Basement.png") {
+                SetAttribute(&record, "rocks", "rocks_basement.png");
+            } else if (id == 2 && gfx->value == "02_Cellar.png") {
+                SetAttribute(&record, "rocks", "rocks_cellar.png");
+            } else if (id == 45 && gfx->value == "02x_Dross.png") {
+                SetAttribute(&record, "rocks", "rocks_dross.png");
+            }
+        }
+    }
     AddOrReplaceById(category, std::move(record));
     return id;
 }
@@ -835,6 +849,35 @@ bool IngestXmlDataFile(XmlDataFileKind kind, const char* source_id, bool is_cont
         if (g_store == nullptr) {
             ++g_stats.rejected_files;
             return false;
+        }
+    }
+
+    if (type == XmlNodeType::Backdrop && !is_content &&
+        (source_id == nullptr || source_id[0] == '\0' || std::strcmp(source_id, "BaseGame") == 0)) {
+        // The Switch base file ends at Ultra Greed Shop. Its Repentance
+        // Dross assets have no corresponding row in this XML catalog.
+        int lastId = 0;
+        const XmlAttribute* lastGfx = nullptr;
+        for (const auto& record : document.records) {
+            const auto* id = FindAttribute(record, "id");
+            const int value = id ? ParseInteger(id->value) : 0;
+            if (value > lastId) {
+                lastId = value;
+                lastGfx = FindAttribute(record, "gfx");
+            }
+        }
+        if (lastId == 28 && lastGfx && lastGfx->value == "0B_UltraGreedShop.png") {
+            XmlRecord dross;
+            dross.attributes = {
+                {"id", "45"}, {"gfx", "02x_Dross.png"},
+                {"walls", "4"}, {"wallvariants", "2"}, {"floors", "3"}, {"floorvariants", "1"},
+                {"lfloorgfx", "02x_dross_Lfloor.png"}, {"nfloorgfx", "02x_dross_Nfloor.png"},
+                {"watergfx", "water.png"}, {"props", "props_02x_dross.anm2"},
+                {"rocks", "rocks_dross.png"}, {"pit", "grid_pit_dross.png"},
+                {"bridge", "grid_bridge_dross.png"}, {"door", "door_14_depthsdoor.png"},
+                {"holeinwall", "door_08_holeinwall.png"},
+            };
+            document.records.push_back(std::move(dross));
         }
     }
 

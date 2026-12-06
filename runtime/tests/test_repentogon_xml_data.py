@@ -238,7 +238,13 @@ int main() {
     const char* challenges =
         "<challenges><challenge id='1' name='Base Challenge'/></challenges>";
     const char* backdrops =
-        "<backdrops gfxroot='gfx/backdrop/'><backdrop id='1' gfx='01_Basement.png'/></backdrops>";
+        "<backdrops gfxroot='gfx/backdrop/'>"
+        "<backdrop id='1' gfx='01_Basement.png'/>"
+        "<backdrop id='2' gfx='02_Cellar.png'/>"
+        "<backdrop id='3' gfx='Other.png'/>"
+        "<backdrop id='4' gfx='Custom.png' rocks='custom.png'/>"
+        "<backdrop id='28' gfx='0B_UltraGreedShop.png'/>"
+        "</backdrops>";
     ResetXmlDataStore();
     assert(IngestXmlDataFile(XmlDataFileKind::Entities, "BaseGame", false, entities,
                              std::strlen(entities), {}));
@@ -277,7 +283,17 @@ int main() {
         assert(XMLData.GetNumEntries(XMLNode.CHALLENGE) == 1)
         assert(XMLData.GetEntryByOrder(XMLNode.CHALLENGE, 1).name == 'Base Challenge')
         assert(XMLData.GetEntryByOrder(XMLNode.CHALLENGE, 2) == nil)
-        assert(XMLData.GetEntryById(XMLNode.BACKDROP, 1).name == 'Basement')
+        local basement = XMLData.GetEntryById(XMLNode.BACKDROP, 1)
+        assert(basement.name == 'Basement' and basement.rocks == 'rocks_basement.png')
+        local dross = XMLData.GetEntryById(XMLNode.BACKDROP, 45)
+        assert(dross and dross.name == 'Dross' and dross.rocks == 'rocks_dross.png')
+        assert(dross.sourceid == 'BaseGame' and dross.gfxroot == 'gfx/backdrop/')
+        assert(XMLData.GetEntryByOrder(XMLNode.BACKDROP, 6).id == '45')
+        local cellar = XMLData.GetEntryById(XMLNode.BACKDROP, 2)
+        assert(cellar.name == 'Cellar' and cellar.rocks == 'rocks_cellar.png')
+        assert(XMLData.GetEntryByOrder(XMLNode.BACKDROP, 2).rocks == cellar.rocks)
+        assert(XMLData.GetEntryById(XMLNode.BACKDROP, 3).rocks == nil)
+        assert(XMLData.GetEntryById(XMLNode.BACKDROP, 4).rocks == 'custom.png')
         assert(XMLData.GetNumEntries(XMLNode.ITEM) == 0)
     )lua";
     const int result = luaL_dostring(state, script);
