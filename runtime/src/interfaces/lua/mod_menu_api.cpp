@@ -44,6 +44,7 @@ bool g_readingValid{false};
 std::uint64_t g_readingToggleRevision{};
 ModMenuDiscoveredReading g_reading{};
 std::size_t g_enabledCount{}, g_activeCount{};
+bool g_processUsedMods{};
 
 void CopyName(ModToggleName* target, std::string_view name) noexcept {
     const std::size_t length =
@@ -238,6 +239,7 @@ void ModMenuMarkActive(const ResolvedManifestModBatch& batch) noexcept {
                                                               : std::string_view(root));
         const std::size_t entry = FindEntry(name);
         if (entry < g_entryCount) {
+            g_processUsedMods = true;
             g_entries[entry].active = true;
         }
     }
@@ -290,6 +292,20 @@ std::size_t ModMenuEnabledCount() noexcept {
     // 两者的差别正是真机漏判的那一种情形，说明与判据都写在头文件那一段。
     (void)ModMenuDiscoveredForReading();
     return g_enabledCount;
+}
+
+const char* RestrictedSessionBlockMessage(bool consoleEnabled) noexcept {
+    if (!ModMenuDiscoveryDone()) return "Mods are still being checked. Try again.";
+    if (ModMenuEnabledCount() != 0) {
+        return consoleEnabled ? "Disable all mods and the console, then restart the game."
+                              : "Disable all mods and restart the game.";
+    }
+    if (g_processUsedMods) {
+        return consoleEnabled ? "Disable the console and restart the game."
+                              : "Restart the game to finish disabling mods.";
+    }
+    if (consoleEnabled) return "Disable the console in Runtime Settings.";
+    return nullptr;
 }
 
 // 完整状态诊断出口；8个u32分别覆盖索引0..255，旧状态面仅保留word[0]。

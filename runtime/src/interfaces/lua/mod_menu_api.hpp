@@ -100,6 +100,9 @@ void ModMenuAttachToggles(ModToggleService* service) noexcept;
 // 开局那一刻问的 ⇒ 实际走不到；真走到了也是"宁可锁"，与 PC 同方向。
 [[nodiscard]] std::size_t ModMenuEnabledCount() noexcept;
 
+// Games that require a clean process use this check at the point of entry.
+[[nodiscard]] const char* RestrictedSessionBlockMessage(bool consoleEnabled) noexcept;
+
 // 读数专用（2026-09-24 ）：把"发现清单"前 32 条的两种状态各打成一张位图，外加条数。
 //
 // 为什么需要它：`[30]` / `[40]` 只是两个汇总数，而待修记录里出现过一对互相矛盾的读数

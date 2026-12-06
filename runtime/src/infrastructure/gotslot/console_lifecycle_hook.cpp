@@ -2,6 +2,8 @@
 #include "infrastructure/console/console_panel_guards.hpp"
 #include "infrastructure/console/console_panel_storage.hpp"
 #include "lua_runtime_state.hpp"
+#include "online_engine_input.hpp"
+#include "online_game_random.hpp"
 #include "runtime_constants.hpp"
 #include "infrastructure/memory/engine_field_access.hpp"
 #include "infrastructure/call/engine_call_access.hpp"
@@ -151,17 +153,28 @@ bool TryDrawModNameUtf8(const char* text, float x, float y,
 }
 }
 extern "C" void IsaacModRuntime_ConsoleGameInput(void* game) {
-    console::RunConsoleGameInput(game,Original(console::native_panel::kGameInputOffset));
+    const online_game_random::Scope randomScope(online_engine_input::UsesVirtualControllers());
+    if(online_engine_input::AllowGameInput(game))
+        console::RunConsoleGameInput(game,Original(console::native_panel::kGameInputOffset));
 }
 extern "C" void IsaacModRuntime_ConsoleGameUpdate(void* game) {
-    if(console::ConsolePaused())++console::Panel().pausedUpdates;
+    if(console::ConsolePaused()) {
+        ++console::Panel().pausedUpdates;
+        online_engine_input::CancelGameUpdate();
+        return;
+    }
+    const online_game_random::Scope randomScope(online_engine_input::UsesVirtualControllers());
+    if(!online_engine_input::BeginGameUpdate(game))return;
     console::RunConsoleGameUpdate(game,Original(console::native_panel::kGameUpdateOffset));
+    online_engine_input::EndGameUpdate();
 }
 extern "C" void IsaacModRuntime_ConsoleGameRender(void* game) {
     console::RunConsoleGameRender(game,Original(console::native_panel::kGameRenderOffset));
 }
 extern "C" void IsaacModRuntime_ConsoleGameInterpolate(void* game) {
     // Manager在正常Game::Update之外调用；Room::Interpolate还会执行玩家Update。
+    if(!online_engine_input::AllowGameInterpolate())return;
+    const online_game_random::Scope randomScope(online_engine_input::UsesVirtualControllers());
     console::RunConsoleGameUpdate(game,Original(console::native_panel::kGameInterpolateOffset));
 }
 extern "C" void IsaacModRuntime_ConsoleFontDraw(void* font, const char* text, float x, float y,

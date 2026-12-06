@@ -4,6 +4,7 @@
 #include "application/callback/callback_dispatcher.hpp"
 #include "infrastructure/memory/engine_field_access.hpp"
 #include "infrastructure/call/engine_call_access.hpp"
+#include "online_engine_input.hpp"
 #include "lib/util/sys/rw_pages.hpp"
 
 #include <atomic>
@@ -12,6 +13,13 @@
 namespace isaac::runtime {
 namespace {
 std::atomic<std::uintptr_t> s_InputPollOriginal{};
+std::atomic<std::uintptr_t> s_ControllerDisconnectOriginal{};
+
+NativeInputPollFn CurrentInputPollOriginal() noexcept {
+    const auto original = s_InputPollOriginal.load(std::memory_order_acquire);
+    if (!original) __builtin_trap();
+    return engine_call::AsFunction<NativeInputPollFn>(original);
+}
 
 bool Window(const HookTarget& target, std::uintptr_t offset, std::size_t size) {
     const auto limit = target.imageSize ? target.imageSize : target.codeSize;
@@ -26,12 +34,54 @@ bool Guard(const HookTarget& target, std::uintptr_t offset,
     return Window(target, offset, N) &&
            !std::memcmp(engine_memory::AsObject(target.base + offset), bytes.data(), N);
 }
+
+bool ExchangePointer(std::uintptr_t address, std::uintptr_t expected,
+                     std::uintptr_t replacement) {
+    const auto exchange = [&](std::uintptr_t writable) {
+        return __atomic_compare_exchange_n(static_cast<std::uintptr_t*>(engine_memory::AsObject(writable)),
+            &expected, replacement, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+    };
+    if (engine_memory::EngineMemoryWritable(address, sizeof(std::uintptr_t)))
+        return exchange(address);
+    exl::util::RwPages pages(address, sizeof(std::uintptr_t));
+    const bool changed = exchange(pages.GetRw());
+    pages.Flush();
+    return changed;
+}
+
+bool HandleControllerDisconnect(void* pause, std::uint32_t controllerId, std::uint32_t player) {
+    if (online_engine_input::UsesVirtualControllers()) return true;
+    const auto original = s_ControllerDisconnectOriginal.load(std::memory_order_acquire);
+    return engine_call::AsFunction<bool (*)(void*, std::uint32_t, std::uint32_t)>(original)(
+        pause, controllerId, player);
+}
+
+bool InstallControllerDisconnect(const HookTarget& target) {
+    constexpr std::uintptr_t entry = 0x432024;
+    constexpr std::uintptr_t plt = 0x67E1A0;
+    constexpr std::uintptr_t got = 0xAA5038;
+    constexpr std::array<std::uint8_t, 16> entryBytes{
+        0xff,0x83,0x02,0xd1,0xfd,0x7b,0x04,0xa9,0xfd,0x03,0x01,0x91,0xfc,0x6f,0x05,0xa9};
+    constexpr std::array<std::uint8_t, 16> pltBytes{
+        0x30,0x21,0x00,0xf0,0x11,0x1e,0x40,0xf9,0x10,0xe2,0x00,0x91,0x20,0x02,0x1f,0xd6};
+    if (!Guard(target, entry, entryBytes) || !Guard(target, plt, pltBytes) ||
+        !Window(target, got, sizeof(std::uintptr_t))) return false;
+    const auto address = target.base + got;
+    const auto old = __atomic_load_n(static_cast<const std::uintptr_t*>(
+        engine_memory::AsObject(address)), __ATOMIC_ACQUIRE);
+    const auto replacement = engine_call::AddressOfFunction(&HandleControllerDisconnect);
+    if (old == replacement) return true;
+    const auto original = target.base + entry;
+    if (old != original && old != target.base + kPltResolverOffset) return false;
+    s_ControllerDisconnectOriginal.store(original, std::memory_order_release);
+    return ExchangePointer(address, old, replacement);
+}
 } // namespace
 
 extern "C" void IsaacModRuntime_NativeInputPollIntercept(void* manager) {
-    const auto original = s_InputPollOriginal.load(std::memory_order_acquire);
-    if (!original) __builtin_trap();
-    engine_call::AsFunction<NativeInputPollFn>(original)(manager);
+    online_engine_input::BeforeNativePoll(manager);
+    CurrentInputPollOriginal()(manager);
+    online_engine_input::AfterNativePoll(manager);
     NativeFrameClock::CompleteInputPoll();
 }
 
@@ -50,19 +100,13 @@ Status InstallNativeInputPollHook(const HookTarget& target) noexcept {
         return Status{StatusCode::Rejected};
     const auto previous = s_InputPollOriginal.load(std::memory_order_acquire);
     if (previous && previous != original) return Status{StatusCode::Rejected};
-
     // Publish the callable target before exposing the intercept through the GOT.
     s_InputPollOriginal.store(original, std::memory_order_release);
     const auto replacement = engine_call::AddressOfFunction(&IsaacModRuntime_NativeInputPollIntercept);
-    bool changed = false;
-    if (engine_memory::EngineMemoryWritable(address, sizeof(std::uintptr_t))) {
-        changed = __atomic_compare_exchange_n(static_cast<std::uintptr_t*>(engine_memory::AsObject(address)),
-            &expected, replacement, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
-    } else {
-        exl::util::RwPages pages(address, sizeof(std::uintptr_t));
-        changed = __atomic_compare_exchange_n(static_cast<std::uintptr_t*>(engine_memory::AsObject(pages.GetRw())),
-            &expected, replacement, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
-        pages.Flush();
+    const bool changed = ExchangePointer(address, expected, replacement);
+    if constexpr (online_engine_input::kCompiledIn) {
+        if (changed && InstallControllerDisconnect(target))
+            (void)online_engine_input::BindEngineImage(target.base);
     }
     return changed ? Status::Ok() : Status{StatusCode::Rejected};
 }

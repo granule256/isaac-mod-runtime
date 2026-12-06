@@ -8,6 +8,7 @@ using ActionQuery = bool (*)(void*, std::uint32_t, std::uint32_t, void*);
 void Update(std::uint32_t menuState, float width, float height, ActionQuery query,
             const char* language = nullptr, void* systemFont = nullptr) noexcept;
 void Render() noexcept;
+bool DrawMenuPanel(float width, float height) noexcept;
 void ConfigureComposite(std::uintptr_t base, std::size_t textSize) noexcept;
 void ObserveMenu(std::uintptr_t menu, std::uint32_t state) noexcept;
 void UpdateFailurePresentation(std::uint32_t state, float width, float height,

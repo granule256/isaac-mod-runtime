@@ -1,0 +1,171 @@
+"""Check that a relay disconnect leaves the engine session attached."""
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+DRIVER = r'''
+#include "online_client.hpp"
+
+#include <cassert>
+#include <string>
+
+namespace online = isaac::runtime::online;
+namespace tcp = isaac::runtime::online_tcp;
+
+struct Backend : tcp::SocketBackend {
+    struct Stream {
+        std::string incoming;
+        std::string sent;
+        bool blocked{};
+        bool disconnected{};
+    };
+    std::array<Stream, 10> streams{};
+    std::size_t count{};
+
+    int Socket(int, int, int) noexcept override { return static_cast<int>(count++); }
+    int Fcntl(int, int, int) noexcept override { return 0; }
+    int SetSockOpt(int, int, int, const void*, std::uint32_t) noexcept override { return 0; }
+    int Connect(int, const tcp::SockAddr*, std::uint32_t) noexcept override { return 0; }
+    int GetPeerName(int, tcp::SockAddr*, std::uint32_t*) noexcept override { return 0; }
+    int Poll(tcp::PollDescriptor*, std::size_t, int) noexcept override { return 0; }
+    std::intptr_t Send(int fd, const void* bytes, std::size_t size, int) noexcept override {
+        streams[fd].sent.append(static_cast<const char*>(bytes), size);
+        return static_cast<std::intptr_t>(size);
+    }
+    std::intptr_t Recv(int fd, void* bytes, std::size_t size, int) noexcept override {
+        auto& stream = streams[fd];
+        if (stream.disconnected) return 0;
+        if (stream.incoming.empty()) return -1;
+        const auto length = std::min(size, stream.incoming.size());
+        std::memcpy(bytes, stream.incoming.data(), length);
+        stream.incoming.erase(0, length);
+        return static_cast<std::intptr_t>(length);
+    }
+    int Close(int fd) noexcept override { streams[fd].disconnected = true; return 0; }
+    int LastError() noexcept override { return tcp::kErrnoAgain; }
+};
+
+int main() {
+    using State = online::Session::State;
+    Backend backend;
+    online::Client client(backend);
+    constexpr tcp::Endpoint endpoints[]{{1, 47810}, {2, 47810}};
+    assert(client.ConnectNodes(endpoints, 2, online::Client::kClusterBuild, 0));
+    backend.streams[0].incoming = "OK\n";
+    client.Poll(10);
+    assert(client.Room().Status().state == State::Lobby);
+    client.Room().SendLobby("QUICK");
+    backend.streams[0].incoming = "OK\nROOM AAAAAA 0\nRUN 7 123 2 relay_ticket\n";
+    client.Poll(20);
+    const auto run = client.Room().TakeRun();
+    assert(run && run->Ticket() == "relay_ticket");
+    assert(isaac::runtime::online_engine_input::BindEngineImage(0));
+    assert(client.AttachRun(*run, 20));
+    assert(client.Room().SubmitPad(0x42));
+    backend.streams[1].incoming = "OK\n";
+    client.Poll(30);
+    client.Poll(40);
+    assert(backend.streams[1].sent == "HELLO 1 switch-179b-input-v3\nRESUME relay_ticket\n");
+    backend.streams[1].incoming = "RESUMED\n";
+    client.Poll(50);
+    client.Poll(60);
+    assert(backend.streams[1].sent.ends_with("FRAME 7 3 0000000000000042\n"));
+    backend.streams[0].incoming = "LEFT 1\n";
+    backend.streams[1].incoming = "INPUT 7 3 1 0000000000000043\n";
+    client.Poll(70);
+    assert(client.Attached());
+    assert(client.Room().Status().state == State::Playing);
+    for (int i = 0; i < 3; ++i) assert(client.Room().Advance());
+    assert(client.Room().CanAdvance());
+    assert(client.Room().Pads()[0] == 0x42 && client.Room().Pads()[1] == 0x43);
+    assert(client.Room().SubmitPad(0x44));
+    assert(backend.streams[1].sent.ends_with("FRAME 7 6 0000000000000044\n"));
+    client.Poll(80);
+    assert(backend.streams[1].sent.ends_with("FRAME 7 6 0000000000000044\n"));
+
+    Backend fallback;
+    online::Client second(fallback);
+    assert(second.ConnectNodes(endpoints, 2, online::Client::kClusterBuild, 0));
+    second.Poll(1500);
+    assert(fallback.streams[0].disconnected && fallback.count == 2);
+    fallback.streams[1].incoming = "OK\n";
+    second.Poll(1520);
+    assert(second.Room().Status().state == State::Lobby);
+}
+'''
+
+
+class ClusterClientTest(unittest.TestCase):
+    def test_input_is_sent_without_waiting_for_the_next_game_poll(self):
+        driver = DRIVER[:DRIVER.index('int main()')].replace(
+            'streams[fd].sent.append',
+            'if (streams[fd].blocked) return -1;\n        streams[fd].sent.append',
+        ) + r'''
+int main() {
+    constexpr tcp::Endpoint endpoints[]{{1, 47810}};
+    {
+        constexpr std::size_t count = 1;
+        Backend backend;
+        online::Client client(backend);
+        assert(client.ConnectNodes(endpoints, count, online::Client::kClusterBuild, 0));
+        backend.streams[0].incoming = "OK\n";
+        client.Poll(10);
+        backend.streams[0].incoming = "ROOM AAAAAA 0\nRUN 7 123 2 relay_ticket\n";
+        client.Poll(20);
+        const auto run = client.Room().TakeRun();
+        assert(run);
+        for (std::size_t i = 0; i < count; ++i) backend.streams[i].sent.clear();
+        assert(client.Room().SubmitPad(0x42));
+        for (std::size_t i = 0; i < count; ++i)
+            assert(backend.streams[i].sent == "FRAME 7 3 0000000000000042\n");
+        assert(client.Room().Status().current_frame == 0);
+
+        // A blocked nonblocking socket retains the packet for the usual poll.
+        for (unsigned i = 0; i < 3; ++i) assert(client.Room().Advance());
+        for (std::size_t i = 0; i < count; ++i) {
+            backend.streams[i].sent.clear();
+            backend.streams[i].blocked = true;
+        }
+        assert(client.Room().SubmitPad(0x43));
+        for (std::size_t i = 0; i < count; ++i) {
+            assert(backend.streams[i].sent.empty());
+            backend.streams[i].blocked = false;
+        }
+        client.Poll(50);
+        for (std::size_t i = 0; i < count; ++i)
+            assert(backend.streams[i].sent == "FRAME 7 6 0000000000000043\n");
+        client.Poll(60);
+        for (std::size_t i = 0; i < count; ++i)
+            assert(backend.streams[i].sent == "FRAME 7 6 0000000000000043\n");
+    }
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / 'latency.cpp'
+            binary = Path(tmp) / 'latency'
+            source.write_text(driver)
+            subprocess.run([
+                'c++', '-std=c++20', '-Wall', '-Wextra', '-Werror',
+                '-DISAAC_RUNTIME_ONLINE_INPUT=1',
+                '-I', str(ROOT / 'runtime/source'),
+                '-I', str(ROOT / 'runtime/src'),
+                str(source), '-o', str(binary),
+            ], check=True)
+            subprocess.run([str(binary)], check=True)
+
+    def test_primary_disconnect_preserves_run_and_replays_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            driver = Path(tmp) / "client.cpp"
+            binary = Path(tmp) / "client"
+            driver.write_text(DRIVER)
+            subprocess.run([
+                "c++", "-std=c++20", "-Wall", "-Wextra", "-Werror",
+                "-DISAAC_RUNTIME_ONLINE_INPUT=1",
+                "-I", str(ROOT / "runtime/source"),
+                "-I", str(ROOT / "runtime/src"),
+                str(driver), "-o", str(binary),
+            ], check=True)
+            subprocess.run([str(binary)], check=True)
