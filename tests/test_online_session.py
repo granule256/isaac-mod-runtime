@@ -29,7 +29,155 @@ static void EnterRoom(Session& session, const char* slot) {
     session.Receive(std::string("ROOM 26KABC ") + slot);
 }
 
+static void EnterProtocol3Room(Session& session, const char* fingerprint) {
+    assert(session.SetRosterTransitionHandler(
+        +[](const Session::RosterTransition&, void*) noexcept { return true; }, nullptr));
+    assert(session.Handshake(fingerprint, Session::kFriendRoomsProtocol));
+    session.Receive("CAPS LOBBY4");
+    session.Receive("CAPS RUNLEAVE5");
+    session.Receive("OK");
+    session.Receive("ROOM ABC123 1");
+    session.Receive("ROOMCFG 0 2 0 123456 0 0");
+    session.Receive("PEER 0 1");
+}
+
 int main() {
+    {
+        std::vector<std::string> sent;
+        Session guest(&Send, &sent);
+        EnterProtocol3Room(guest, "switch-179b-input-v5");
+        assert(sent.front() == "HELLO 3 switch-179b-input-v5");
+        guest.Receive("RUN 1 123456 2 token");
+        assert(guest.Status().state == Session::State::Playing);
+        const auto run = guest.TakeRun();
+        assert(run && run->daily_day == 0 && run->players == 2);
+    }
+    {
+        std::vector<std::string> sent;
+        Session dailyGuest(&Send, &sent);
+        EnterProtocol3Room(dailyGuest, "switch-179b-input-v5-daily");
+        dailyGuest.Receive("DAILYINFO 2026-11-28 0");
+        dailyGuest.Receive("RUN 1 123456 2 token DAILY 2026-11-28");
+        const auto run = dailyGuest.TakeRun();
+        assert(run && run->daily_day == 20261128);
+
+        EnterProtocol3Room(dailyGuest, "switch-179b-input-v5-daily");
+        dailyGuest.Receive("DAILYINFO 2026-11-28 0");
+        dailyGuest.Receive("RUN 1 123456 2 token");
+        assert(!dailyGuest.TakeRun());
+        assert(dailyGuest.LastError() == "DAILY_IDENTITY_MISMATCH");
+    }
+    std::vector<std::string> configuredSent;
+    Session configured(&Send, &configuredSent);
+    assert(configured.Handshake("switch-179b-input-v4"));
+    configured.Receive("CAPS LOBBY4");
+    assert(!configured.LobbyRequestReady());
+    configured.Receive("OK");
+    assert(configured.LobbyRequestReady());
+    assert(configured.ConfiguredAvailable());
+    configured.Receive("ROOMINFO ABC123 1 4 2 1 1 123456 0 Host");
+    configured.Receive("ROOMINFOEND");
+    assert(configured.PublicRoomCount() == 1);
+    assert(configured.Listing(0).config.capacity == 4);
+    assert(configured.Listing(0).locked);
+    configured.Receive("ROOM ABC123 3");
+    configured.Receive("ROOMCFG 1 4 2 123456 1 0");
+    configured.Receive("MEMBER 0 5 Host");
+    configured.Receive("MEMBER 3 7 Guest");
+    for (const auto* line : {"PEER 0 1", "PEER 1 1", "PEER 2 1", "PEER 3 1"})
+        configured.Receive(line);
+    assert(configured.OccupantCount() == 4);
+    assert(configured.Config().mode == 1);
+    assert(configured.Member(3).character == 7);
+    assert(!configured.SendDropVote(3, true));
+    assert(configured.SendDropVote(1, true));
+    assert(configuredSent.back() == "DROP 1 ON");
+    configured.Receive("DROPINFO 1 1 3 8");
+    assert(configured.DropCount(1) == 1);
+    assert(configured.DropRequired(1) == 3);
+    assert(configured.DropVote(1, 3));
+    assert(!configured.DropVote(1, 2));
+    configured.Receive("LEFT 0");
+    assert(configured.OccupantCount() == 3);
+    assert(configured.DropCount(1) == 1);
+    assert(configured.DropRequired(1) == 2);
+    configured.Receive("DROPINFO 1 0 2 0");
+    assert(configured.DropCount(1) == 0);
+    assert(configured.DropRequired(1) == 2);
+    assert(!configured.DropVote(1, 3));
+    configured.Receive("CHAT 1 0 e4bda0e5a5bd");
+    assert(configured.ChatCount() == 1);
+    assert(std::string(configured.Chat(0).text.data()) == "你好");
+    configured.Receive("CHAT 1 0 e4bda0e5a5bd");
+    assert(configured.ChatCount() == 1);
+    configured.Receive("CHAT 2 0 0a");
+    assert(configured.ChatCount() == 1);
+    configured.Receive("RUN 1 123456 4 token");
+    auto configuredRun = configured.TakeRun();
+    assert(configuredRun && configuredRun->players == 4);
+    assert(configuredRun->config.mode == 1 && configuredRun->characters[3] == 7);
+    {
+        std::vector<std::string> rollingSent;
+        Session rolling(&Send, &rollingSent);
+        assert(rolling.Handshake("switch-179b-input-v4"));
+        rolling.Receive("CAPS LOBBY4");
+        rolling.Receive("OK");
+        rolling.Receive("ROOM ROLL01 0");
+        rolling.Receive("ROOMCFG 0 2 0 123 0 0");
+        rolling.Receive("PEER 1 1");
+        rolling.Receive("RUN 1 123 2 ticket-v4");
+        assert(rolling.TakeRun());
+        for (std::uint64_t frame = 0; frame < 9; ++frame) {
+            assert(rolling.SubmitPad(frame + 1U));
+            if (frame >= 3) {
+                const std::string input =
+                    "INPUT 1 " + std::to_string(frame) +
+                    " 1 0000000000000100";
+                rolling.Receive(input);
+            }
+            assert(rolling.CanAdvance());
+            assert(rolling.Advance());
+        }
+        assert(rolling.CurrentFrame() == 9);
+        assert(rolling.SubmitPad(0x200U));
+        assert(rollingSent.back() ==
+               "FRAME 1 12 0000000000000200");
+    }
+    {
+        std::vector<std::string> rejectedSent;
+        Session rejected(&Send, &rejectedSent);
+        assert(rejected.Handshake("switch-179b-input-v4"));
+        rejected.Receive("CAPS LOBBY4");
+        rejected.Receive("OK");
+        rejected.Receive("ROOM REJECT 1");
+        rejected.Receive("ROOMCFG 0 2 0 123 0 0");
+        rejected.Receive("PEER 0 1");
+        rejected.Receive("RUN 9 123 2 ticket-v4");
+        rejected.Receive("INPUT 9 3 1 0000000000000004");
+        assert(!rejected.SubmitPad(0x5));
+        assert(rejected.LastError() == "LOCAL_INPUT_REJECTED");
+        const auto& diagnostic =
+            isaac::runtime::online::
+                g_OnlineLocalInputDiagnostics;
+        assert(diagnostic[0] == 0x4C495001u);
+        assert(diagnostic[1] == 7u);
+        assert(diagnostic[2] == 0u);
+        assert(diagnostic[3] == 3u);
+        assert(diagnostic[4] == 9u);
+        assert((diagnostic[5] & (1U << 0U)) == 0u);
+        assert((diagnostic[5] & (1U << 1U)) != 0u);
+        assert((diagnostic[5] & (1U << 2U)) == 0u);
+        assert(((diagnostic[5] >> 8U) & 0xFFu) == 1u);
+        assert(((diagnostic[5] >> 16U) & 0xFFu) == 2u);
+        assert(diagnostic[6] == 0x5u);
+        assert(diagnostic[7] == 0u);
+    }
+    std::vector<std::string> legacyDropSent;
+    Session legacyDrop(&Send, &legacyDropSent);
+    assert(legacyDrop.Handshake("1.7.9b.test"));
+    legacyDrop.Receive("OK");
+    assert(!legacyDrop.SendDropVote(0, true));
+    assert(legacyDropSent.size() == 1);
     std::vector<std::string> sent;
     Session session(&Send, &sent);
 

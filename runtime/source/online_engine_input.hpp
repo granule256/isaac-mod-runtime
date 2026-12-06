@@ -23,6 +23,7 @@
 #include "runtime_constants.hpp"
 
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -31,10 +32,17 @@
 namespace isaac::runtime::online_engine_input {
 
 inline constexpr bool kCompiledIn = ISAAC_RUNTIME_ONLINE_INPUT == 1;
-inline constexpr std::size_t kPlayerSlotCount = 2;
+inline constexpr std::size_t kPlayerSlotCount = 4;
 inline constexpr std::uint32_t kEngineActionCount = 24;
 inline constexpr std::uint32_t kButtonMask = (std::uint32_t{1} << 18u) - 1u;
 inline constexpr std::uint32_t kActionMask = (std::uint32_t{1} << kEngineActionCount) - 1u;
+// DeviceNX raw button 13 is R3/chat and button 14 is Plus. Those raw buttons
+// and actions 12/13/16/17..23 are local UI controls. Movement actions 0..3
+// stay shared.
+inline constexpr std::uint32_t kChatButtonMask = 1u << 13u;
+inline constexpr std::uint32_t kPauseButtonMask = 1u << 14u;
+inline constexpr std::uint32_t kMenuActionMask =
+    (1u << 12u) | (1u << 13u) | (1u << 16u) | (0x7Fu << 17u);
 inline constexpr std::int16_t kMinimumAxis = -32767;
 inline constexpr std::int16_t kMaximumAxis = 32767;
 inline constexpr std::uint32_t kNoFrame = 0xFFFFFFFFu;
@@ -44,6 +52,8 @@ inline constexpr std::uint32_t kNoFrame = 0xFFFFFFFFu;
 inline constexpr std::array<std::uint32_t, kPlayerSlotCount> kVirtualControllerIds = {
     0x10000001u,
     0x10000002u,
+    0x10000003u,
+    0x10000004u,
 };
 
 struct ControllerFrame {
@@ -57,18 +67,85 @@ struct ControllerFrame {
     std::int16_t right_y{};
 };
 
+struct PlayerPosition {
+    float x{};
+    float y{};
+};
+
+using LocalControllerTransform =
+    ControllerFrame (*)(ControllerFrame raw, void* context) noexcept;
+
 struct InputFrame {
     std::uint32_t frame{kNoFrame};
     std::array<ControllerFrame, kPlayerSlotCount> controllers{};
 };
 
+using EnsureControllerSlotsFn =
+    bool (*)(void* game, std::uint32_t player_mask, void* context) noexcept;
+using ClearControllerSlotsFn = void (*)(void* context) noexcept;
+using PlaceSpawnedPlayerFn =
+    bool (*)(void* game, void* player, std::uint32_t slot,
+             void* context) noexcept;
+
+// The platform owner installs this port after guarding its native entrypoints.
+// Offline builds and paths never invoke the callbacks.
+struct ControllerSlotPort {
+    EnsureControllerSlotsFn ensure{};
+    ClearControllerSlotsFn clear{};
+    PlaceSpawnedPlayerFn place_spawned{};
+    void* context{};
+};
+
+[[nodiscard]] inline ControllerFrame SanitizeSharedController(
+    ControllerFrame frame) noexcept {
+    frame.buttons &= ~(kChatButtonMask | kPauseButtonMask);
+    frame.actions &= ~kMenuActionMask;
+    return frame;
+}
+
 struct RunStartContract {
+    RunStartContract() = default;
+
+    RunStartContract(std::uint32_t seed, std::uint32_t mask,
+                     const std::array<std::int32_t, kPlayerSlotCount>& types,
+                     std::size_t local_player = 0) noexcept
+        : start_seed(seed),
+          player_mask(mask),
+          player_types(types),
+          local_player(static_cast<std::uint8_t>(local_player)),
+          player_count(PlayerCountForMask(mask)) {}
+
+    // Preserve the existing two-player attach call while the transport grows to
+    // four slots independently.
+    RunStartContract(std::uint32_t seed, std::uint32_t mask,
+                     const std::array<std::int32_t, 2>& types,
+                     std::size_t local_player = 0) noexcept
+        : start_seed(seed), player_mask(mask), player_types{
+              types[0], types[1], 0, 0},
+          local_player(static_cast<std::uint8_t>(local_player)),
+          player_count(PlayerCountForMask(mask)) {}
+
+    [[nodiscard]] static constexpr std::uint8_t PlayerCountForMask(
+        std::uint32_t mask) noexcept {
+        return mask == 0x1u ? 1
+             : mask == 0x3u ? 2
+             : mask == 0x7u ? 3
+             : mask == 0xFu ? 4
+                            : 0;
+    }
+
     // 1..UINT32_MAX, the value stored at Game + kGameSeedsStartSeedOffset.
     std::uint32_t start_seed{};
-    // Bits 0 and 1 select player slots. Supported values are 0x1 and 0x3.
+    // Consecutive slots from bit 0. Supported masks are 0x1, 0x3, 0x7, 0xF.
     std::uint32_t player_mask{};
-    // Exact ePlayerType values. Slot 1 is spawned through SpawnCoPlayer(type).
+    // Exact ePlayerType values. Missing slots are spawned through SpawnCoPlayer(type).
     std::array<std::int32_t, kPlayerSlotCount> player_types{};
+    // The local client's post-transition canonical slot. Zero is also the
+    // backward-compatible default for callers that do not need slot metadata.
+    std::uint8_t local_player{};
+    // Derived from player_mask. Zero keeps manually assembled legacy contracts
+    // accepted and is normalized by SetRunStartContract().
+    std::uint8_t player_count{};
 };
 
 enum class FrameStatus : std::uint8_t {
@@ -86,6 +163,10 @@ enum class RunStatus : std::uint8_t {
     SeedMismatch,
     PlayerTypeMismatch,
     CoopSpawnFailed,
+    PlayerPlacementFailed,
+    ControllerSlotUnavailable,
+    ControllerSlotMismatch,
+    ControllerLifecycleUnavailable,
     Matched,
 };
 
@@ -102,6 +183,9 @@ struct StatusSnapshot {
 extern "C" {
 [[gnu::used]] inline std::array<std::uint32_t, 8> g_OnlineRunFailureState{};
 [[gnu::used]] inline std::array<char, 32> g_OnlineRunFailureReason{};
+// Retained across teardown: seed, frame, slot, expected/actual type, player,
+// PlayerIndex, controller, parent and twin. Written only on a binding failure.
+[[gnu::used]] inline std::array<std::uint64_t, 10> g_OnlinePlayerTypeMismatch{};
 }
 
 // Called once after the native KAGE::Input::Manager::Poll returns. The provider
@@ -133,9 +217,16 @@ using FrameSource = bool (*)(std::uint32_t expected_frame, InputFrame* frame,
 
 [[nodiscard]] inline bool ValidRunStartContract(const RunStartContract& contract) noexcept {
     if (contract.start_seed == 0u ||
-        (contract.player_mask != 0x1u && contract.player_mask != 0x3u)) {
+        (contract.player_mask != 0x1u && contract.player_mask != 0x3u &&
+         contract.player_mask != 0x7u && contract.player_mask != 0xFu)) {
         return false;
     }
+    const auto player_count =
+        RunStartContract::PlayerCountForMask(contract.player_mask);
+    if ((contract.player_count != 0 &&
+         contract.player_count != player_count) ||
+        contract.local_player >= player_count)
+        return false;
     for (std::size_t index = 0; index < kPlayerSlotCount; ++index) {
         if ((contract.player_mask & (std::uint32_t{1} << index)) != 0u &&
             contract.player_types[index] < 0) {
@@ -209,13 +300,18 @@ inline void* g_source_context{};
 inline RunStartContract g_run_contract{};
 inline bool g_run_contract_configured{};
 inline bool g_leaving_online_run{};
+inline std::atomic<bool> g_online_input_lifecycle_ready{};
 inline FrameStatus g_frame_status{FrameStatus::Inactive};
 inline RunStatus g_run_status{RunStatus::NotConfigured};
 inline bool g_frame_ready{};
 inline bool g_update_admitted{};
 inline bool g_interpolation_allowed{};
+inline bool g_interpolation_admitted{};
+inline bool g_input_cadence_60hz{};
+inline bool g_interpolation_pending{};
 enum class GameTick { Unknown, Update, Interpolate };
 inline GameTick g_game_tick{GameTick::Unknown};
+inline GameTick g_expected_simulation_phase{GameTick::Update};
 inline std::uint32_t g_expected_frame{};
 inline std::uint32_t g_received_frame{kNoFrame};
 inline std::uint32_t g_source_misses{};
@@ -228,7 +324,12 @@ inline std::array<std::array<std::uint8_t, kDeviceGamepadSize>, kPlayerSlotCount
 inline std::array<bool, kPlayerSlotCount> g_virtual_constructed{};
 inline std::array<bool, kPlayerSlotCount> g_virtual_initialized{};
 inline bool g_virtual_entries_present{};
-inline bool g_coop_spawn_attempted{};
+inline std::array<bool, kPlayerSlotCount> g_coop_spawn_attempted{};
+inline std::array<bool, kPlayerSlotCount> g_coop_spawn_placed{};
+inline std::array<bool, kPlayerSlotCount> g_coop_spawn_initialized{};
+inline std::array<bool, kPlayerSlotCount> g_coop_initial_type_validated{};
+inline ControllerSlotPort g_controller_slot_port{};
+inline bool g_controller_slots_ready{};
 
 inline std::array<std::uint64_t, kPlayerSlotCount> g_last_buttons{};
 inline std::array<std::uint64_t, kPlayerSlotCount> g_last_directions{};
@@ -240,6 +341,9 @@ struct MutedDevice {
 };
 inline std::array<MutedDevice, 16> g_muted_devices{};
 inline std::size_t g_muted_count{};
+inline LocalControllerTransform g_local_controller_transform{};
+inline void* g_local_controller_transform_context{};
+inline std::uintptr_t g_local_controller_device{};
 
 [[nodiscard]] inline std::uintptr_t VirtualDevice(std::size_t slot) noexcept {
     return engine_memory::AddressOf(g_virtual_device_storage[slot].data());
@@ -268,7 +372,10 @@ inline void ResetFrameState() noexcept {
     g_frame_ready = false;
     g_update_admitted = false;
     g_interpolation_allowed = false;
+    g_interpolation_admitted = false;
     g_game_tick = GameTick::Unknown;
+    g_expected_simulation_phase = GameTick::Update;
+    g_interpolation_pending = false;
     g_expected_frame = 0;
     g_received_frame = kNoFrame;
     g_source_misses = 0;
@@ -278,6 +385,7 @@ inline void ResetFrameState() noexcept {
     g_last_buttons.fill(0);
     g_last_directions.fill(0);
     g_last_controllers.fill({});
+    g_local_controller_device = 0;
 }
 
 inline void RestoreMutedDevices() noexcept {
@@ -564,6 +672,13 @@ inline bool WriteController(std::size_t slot, const ControllerFrame& controller)
 
 [[nodiscard]] inline const std::array<ControllerFrame, kPlayerSlotCount>&
 ControllersForGameTick() noexcept {
+    if (g_input_cadence_60hz) {
+        if (!g_leaving_online_run && g_frame_ready &&
+            g_game_tick == g_expected_simulation_phase) {
+            return g_ready_frame.controllers;
+        }
+        return g_last_controllers;
+    }
     // The native interpolation step updates players too. Keep the last
     // committed pad on that step, even if the next pair is already buffered.
     if (g_game_tick == GameTick::Interpolate && g_interpolation_allowed)
@@ -595,6 +710,9 @@ ControllersForGameTick() noexcept {
             }
             return g_frame_ready;
         }
+        for (ControllerFrame& controller : candidate.controllers) {
+            controller = SanitizeSharedController(controller);
+        }
         g_ready_frame = candidate;
         g_received_frame = candidate.frame;
         g_frame_ready = true;
@@ -609,6 +727,85 @@ ControllersForGameTick() noexcept {
     return g_frame_ready;
 }
 
+struct PlayerSlotMap {
+    std::array<std::uintptr_t, kPlayerSlotCount> players{};
+    std::array<bool, kPlayerSlotCount> present{};
+};
+
+inline constexpr std::uint32_t kSubPlayerIndexMask = 0x80000000u;
+
+// Jacob/Esau both occupy ordinary native indices. Like IsCoopPlay, count the
+// lower-index member of a reciprocal twin pair once, then compact logical
+// controller slots without rewriting the engine's physical PlayerIndex.
+template <typename Reader>
+[[nodiscard]] inline bool ReadPlayerSlotMap(std::uintptr_t gameAddress,
+                                            PlayerSlotMap& slots,
+                                            const Reader& read) noexcept {
+    slots = {};
+    std::uintptr_t begin{};
+    std::uintptr_t end{};
+    if (!read(gameAddress + kGamePlayerArrayBeginOffset, begin) ||
+        !read(gameAddress + kGamePlayerArrayEndOffset, end) || end < begin ||
+        (end - begin) % sizeof(std::uintptr_t) != 0u ||
+        (end - begin) / sizeof(std::uintptr_t) > kEnginePlayerMaximumCount ||
+        (begin == 0 && end != 0)) {
+        return false;
+    }
+
+    const std::size_t count =
+        static_cast<std::size_t>(end - begin) / sizeof(std::uintptr_t);
+    std::array<bool, kEnginePlayerMaximumCount> seen{};
+    std::size_t slot{};
+    for (std::size_t index = 0; index < count; ++index) {
+        std::uintptr_t player = 0;
+        std::uint32_t playerIndex = 0;
+        if (!read(begin + index * sizeof(std::uintptr_t), player) ||
+            player == 0 ||
+            !read(player + kEntityPlayerIndexOffset, playerIndex)) {
+            return false;
+        }
+        if ((playerIndex & kSubPlayerIndexMask) != 0u) {
+            continue;
+        }
+        if (playerIndex >= seen.size() || seen[playerIndex]) {
+            return false;
+        }
+        seen[playerIndex] = true;
+        std::uintptr_t twin{};
+        if (!read(player + kEntityPlayerTwinOffset, twin)) return false;
+        if (twin != 0u) {
+            std::uint32_t twinIndex{};
+            std::uintptr_t reciprocal{};
+            if (!read(twin + kEntityPlayerIndexOffset, twinIndex) ||
+                !read(twin + kEntityPlayerTwinOffset, reciprocal) ||
+                reciprocal != player || twinIndex == playerIndex) {
+                return false;
+            }
+            if (twinIndex < playerIndex) continue;
+        }
+        if (slot == kPlayerSlotCount) return false;
+        slots.players[slot] = player;
+        slots.present[slot++] = true;
+    }
+    return true;
+}
+
+[[nodiscard]] inline bool ReadPlayerSlotMap(std::uintptr_t gameAddress,
+                                            PlayerSlotMap& slots) noexcept {
+    return ReadPlayerSlotMap(gameAddress, slots,
+        [](std::uintptr_t address, auto& value) noexcept {
+            return Read(address, value);
+        });
+}
+
+inline void ClearControllerSlotMapping() noexcept {
+    if (g_controller_slots_ready &&
+        g_controller_slot_port.clear != nullptr) {
+        g_controller_slot_port.clear(g_controller_slot_port.context);
+    }
+    g_controller_slots_ready = false;
+}
+
 [[nodiscard]] inline bool BindPlayersForContract(void* game) noexcept {
     if (!g_run_contract_configured) {
         return true;
@@ -621,113 +818,149 @@ ControllersForGameTick() noexcept {
         return false;
     }
 
+    const std::uintptr_t gameAddress = engine_memory::AddressOf(game);
     std::uint32_t seed = 0;
-    if (!Read(engine_memory::AddressOf(game) + kGameSeedsObjectOffset +
-                  kSeedsStartSeedOffset,
+    if (!Read(gameAddress + kGameSeedsObjectOffset + kSeedsStartSeedOffset,
               seed) ||
         seed != g_run_contract.start_seed) {
         g_run_status = RunStatus::SeedMismatch;
         return false;
     }
 
-    std::uintptr_t begin{};
-    std::uintptr_t end{};
-    const std::uintptr_t gameAddress = engine_memory::AddressOf(game);
-    if (!Read(gameAddress + kGamePlayerArrayBeginOffset, begin) ||
-        !Read(gameAddress + kGamePlayerArrayEndOffset, end) ||
-        begin == 0 || end < begin) {
-        g_run_status = RunStatus::WaitingForPlayers;
-        return false;
-    }
-    std::size_t count = static_cast<std::size_t>(end - begin) / sizeof(std::uintptr_t);
-    if (count == 0) {
+    PlayerSlotMap slots{};
+    if (!ReadPlayerSlotMap(gameAddress, slots) || !slots.present[0]) {
         g_run_status = RunStatus::WaitingForPlayers;
         return false;
     }
 
-    std::uintptr_t player0 = 0;
-    std::uint32_t playerType0 = 0;
-    if (!Read(begin, player0) || player0 == 0 ||
-        !Read(player0 + kEntityPlayerTypeOffset, playerType0)) {
-        g_run_status = RunStatus::WaitingForPlayers;
-        return false;
-    }
-    if (playerType0 != static_cast<std::uint32_t>(g_run_contract.player_types[0])) {
-        g_run_status = RunStatus::PlayerTypeMismatch;
-        return false;
-    }
-
-    void* spawnedPlayer = nullptr;
-    if ((g_run_contract.player_mask & 0x2u) != 0u && count < 2u) {
-        if (g_coop_spawn_attempted) {
-            g_run_status = RunStatus::CoopSpawnFailed;
-            return false;
-        }
-        g_coop_spawn_attempted = true;
-        using SpawnFn = void* (*)(void*, std::int32_t);
-        const auto spawn = engine_call::AsFunction<SpawnFn>(
-            g_image_base + kSpawnCoPlayerTypeOffset);
-        spawnedPlayer = spawn(
-            engine_memory::AsObject(gameAddress + kGamePlayerManagerOffset),
-            g_run_contract.player_types[1]);
-        if (spawnedPlayer == nullptr) {
-            g_run_status = RunStatus::CoopSpawnFailed;
-            return false;
-        }
-        if (!Read(gameAddress + kGamePlayerArrayBeginOffset, begin) ||
-            !Read(gameAddress + kGamePlayerArrayEndOffset, end) || !begin || end < begin ||
-            end - begin < 2 * sizeof(std::uintptr_t)) {
-            g_run_status = RunStatus::CoopSpawnFailed;
-            return false;
-        }
-        count = static_cast<std::size_t>(end - begin) / sizeof(std::uintptr_t);
-    }
-
+    using SpawnFn = void* (*)(void*, std::int32_t);
     using SetControllerFn = void (*)(void*, std::uint32_t, bool);
+    const auto spawn = engine_call::AsFunction<SpawnFn>(
+        g_image_base + kSpawnCoPlayerTypeOffset);
     const auto setController = engine_call::AsFunction<SetControllerFn>(
         g_image_base + kSetControllerIndexOffset);
-    std::uint32_t assigned = 0;
-    if (!Read(player0 + kEntityPlayerControllerIndexOffset, assigned)) {
-        g_run_status = RunStatus::WaitingForPlayers;
-        return false;
-    }
-    if (assigned != kVirtualControllerIds[0]) {
-        setController(engine_memory::AsObject(player0), kVirtualControllerIds[0], true);
+    const auto assignHud = engine_call::AsFunction<void (*)(void*)>(
+        g_image_base + kApi200HUDAssignPlayerHUDsOffset);
+    const auto initPostLevelStats = engine_call::AsFunction<void (*)(void*)>(
+        g_image_base + kInitCoPlayerPostLevelStatsOffset);
+
+    for (std::size_t slot = 0; slot < kPlayerSlotCount; ++slot) {
+        if ((g_run_contract.player_mask & (std::uint32_t{1} << slot)) == 0u) {
+            continue;
+        }
+        if (!slots.present[slot]) {
+            if (g_coop_spawn_attempted[slot]) {
+                g_run_status = RunStatus::CoopSpawnFailed;
+                return false;
+            }
+            g_coop_spawn_attempted[slot] = true;
+            if (spawn(engine_memory::AsObject(
+                          gameAddress + kGamePlayerManagerOffset),
+                      g_run_contract.player_types[slot]) == nullptr ||
+                !ReadPlayerSlotMap(gameAddress, slots) ||
+                !slots.present[slot]) {
+                g_run_status = RunStatus::CoopSpawnFailed;
+                return false;
+            }
+        }
+
+        if (!g_coop_initial_type_validated[slot]) {
+            std::uint32_t playerType = 0;
+            if (!Read(slots.players[slot] + kEntityPlayerTypeOffset,
+                      playerType)) {
+                g_run_status = RunStatus::WaitingForPlayers;
+                return false;
+            }
+            if (playerType != static_cast<std::uint32_t>(
+                                  g_run_contract.player_types[slot])) {
+                std::uint32_t index{}, controller{};
+                std::uintptr_t parent{}, twin{};
+                const auto player = slots.players[slot];
+                (void)Read(player + kEntityPlayerIndexOffset, index);
+                (void)Read(player + kEntityPlayerControllerIndexOffset, controller);
+                (void)Read(player + kEntityParentOffset, parent);
+                (void)Read(player + kEntityPlayerTwinOffset, twin);
+                g_OnlinePlayerTypeMismatch = {
+                    g_run_contract.start_seed, g_expected_frame, slot,
+                    static_cast<std::uint32_t>(g_run_contract.player_types[slot]),
+                    playerType, player, index, controller, parent, twin,
+                };
+                g_run_status = RunStatus::PlayerTypeMismatch;
+                return false;
+            }
+        }
+
+        g_coop_initial_type_validated[slot] = true;
     }
 
-    if ((g_run_contract.player_mask & 0x2u) != 0u) {
-        if (count < 2u) {
+    for (std::size_t slot = 0; slot < kPlayerSlotCount; ++slot) {
+        if ((g_run_contract.player_mask & (std::uint32_t{1} << slot)) == 0u) {
+            continue;
+        }
+        std::uint32_t assigned = 0;
+        if (!Read(slots.players[slot] + kEntityPlayerControllerIndexOffset,
+                  assigned)) {
             g_run_status = RunStatus::WaitingForPlayers;
             return false;
         }
-        std::uintptr_t player1 = 0;
-        std::uint32_t playerType1 = 0;
-        if (!Read(begin + sizeof(std::uintptr_t), player1) || player1 == 0 ||
-            !Read(player1 + kEntityPlayerTypeOffset, playerType1)) {
-            g_run_status = RunStatus::WaitingForPlayers;
+        if (assigned != kVirtualControllerIds[slot]) {
+            setController(engine_memory::AsObject(slots.players[slot]),
+                          kVirtualControllerIds[slot], true);
+        }
+    }
+
+    // SpawnCoPlayer constructs and registers the entity but has no position
+    // parameter. Native co-op joins place the new player once through
+    // PlayerManager::GetSpawnPosition using the local primary player's
+    // position as the search origin.
+    for (std::size_t slot = 0; slot < kPlayerSlotCount; ++slot) {
+        if ((g_run_contract.player_mask & (std::uint32_t{1} << slot)) == 0u ||
+            !g_coop_spawn_attempted[slot] ||
+            g_coop_spawn_placed[slot]) {
+            continue;
+        }
+        if (g_controller_slot_port.place_spawned == nullptr) {
+            g_run_status = RunStatus::ControllerSlotUnavailable;
             return false;
         }
-        if (playerType1 != static_cast<std::uint32_t>(g_run_contract.player_types[1])) {
-            g_run_status = RunStatus::PlayerTypeMismatch;
+        if (!g_controller_slot_port.place_spawned(
+                game, engine_memory::AsObject(slots.players[slot]),
+                static_cast<std::uint32_t>(slot),
+                g_controller_slot_port.context)) {
+            g_run_status = RunStatus::PlayerPlacementFailed;
             return false;
         }
-        if (!Read(player1 + kEntityPlayerControllerIndexOffset, assigned)) {
-            g_run_status = RunStatus::WaitingForPlayers;
+        g_coop_spawn_placed[slot] = true;
+    }
+
+    // Rebuild the stale controller-to-playerSlot table only after the full
+    // contracted player set exists. Register virtual IDs in managed-slot
+    // order and assign the HUD once; repeated updates and transformations
+    // must preserve this mapping.
+    if (!g_controller_slots_ready) {
+        if (g_controller_slot_port.ensure == nullptr ||
+            g_controller_slot_port.clear == nullptr) {
+            g_run_status = RunStatus::ControllerSlotUnavailable;
             return false;
         }
-        if (assigned != kVirtualControllerIds[1]) {
-            setController(engine_memory::AsObject(player1), kVirtualControllerIds[1], true);
+        if (!g_controller_slot_port.ensure(
+                game, g_run_contract.player_mask,
+                g_controller_slot_port.context)) {
+            g_run_status = RunStatus::ControllerSlotMismatch;
+            return false;
         }
-        if (spawnedPlayer != nullptr) {
-            // Match the native co-op join order after binding the controller.
-            // Assign the player's HUD, then apply post-level starting stats.
-            const auto initPostLevelStats = engine_call::AsFunction<void (*)(void*)>(
-                g_image_base + kInitCoPlayerPostLevelStatsOffset);
-            const auto assignHud = engine_call::AsFunction<void (*)(void*)>(
-                g_image_base + kApi200HUDAssignPlayerHUDsOffset);
-            assignHud(engine_memory::AsObject(gameAddress + kGameHudObjectOffset));
-            initPostLevelStats(spawnedPlayer);
+        assignHud(engine_memory::AsObject(gameAddress + kGameHudObjectOffset));
+        g_controller_slots_ready = true;
+    }
+
+    for (std::size_t slot = 0; slot < kPlayerSlotCount; ++slot) {
+        if ((g_run_contract.player_mask & (std::uint32_t{1} << slot)) == 0u ||
+            !g_coop_spawn_attempted[slot] ||
+            g_coop_spawn_initialized[slot]) {
+            continue;
         }
+        initPostLevelStats(engine_memory::AsObject(slots.players[slot]));
+        g_coop_spawn_initialized[slot] = true;
     }
 
     g_run_status = RunStatus::Matched;
@@ -736,6 +969,7 @@ ControllersForGameTick() noexcept {
 
 inline void DeactivateNative() noexcept {
     if constexpr (kCompiledIn) {
+        detail::ClearControllerSlotMapping();
         RestoreMutedDevices();
         if (g_manager != nullptr) {
             RemoveVirtualEntries(engine_memory::AddressOf(g_manager));
@@ -781,13 +1015,30 @@ inline void DeactivateNative() noexcept {
     }
 }
 
+inline void SetControllerSlotPort(const ControllerSlotPort& port) noexcept {
+    if constexpr (kCompiledIn) {
+        detail::ClearControllerSlotMapping();
+        if (port.ensure == nullptr || port.clear == nullptr ||
+            port.place_spawned == nullptr) {
+            detail::g_controller_slot_port = {};
+            return;
+        }
+        detail::g_controller_slot_port = port;
+    } else {
+        static_cast<void>(port);
+    }
+}
+
 inline void SetFrameSource(FrameSource source, void* context) noexcept {
     if constexpr (kCompiledIn) {
         detail::DeactivateNative();
         detail::g_source = source;
         detail::g_source_context = context;
         detail::ResetFrameState();
-        detail::g_coop_spawn_attempted = false;
+        detail::g_coop_spawn_attempted.fill(false);
+        detail::g_coop_spawn_placed.fill(false);
+        detail::g_coop_spawn_initialized.fill(false);
+        detail::g_coop_initial_type_validated.fill(false);
         detail::g_frame_status = source != nullptr ? FrameStatus::Waiting
                                                    : FrameStatus::Inactive;
     } else {
@@ -796,8 +1047,36 @@ inline void SetFrameSource(FrameSource source, void* context) noexcept {
     }
 }
 
+inline void SetInputCadence60Hz(bool enabled) noexcept {
+    if constexpr (kCompiledIn) {
+        if (detail::g_input_cadence_60hz == enabled) return;
+        detail::g_input_cadence_60hz = enabled;
+        detail::ResetFrameState();
+        detail::g_frame_status =
+            detail::g_source != nullptr ? FrameStatus::Waiting
+                                        : FrameStatus::Inactive;
+    } else {
+        static_cast<void>(enabled);
+    }
+}
+
+[[nodiscard]] inline bool InputCadence60Hz() noexcept {
+    return kCompiledIn && detail::g_input_cadence_60hz;
+}
+
 inline void ClearFrameSource() noexcept {
     SetFrameSource(nullptr, nullptr);
+}
+
+inline void SetLocalControllerTransform(
+    LocalControllerTransform transform, void* context) noexcept {
+    if constexpr (kCompiledIn) {
+        detail::g_local_controller_transform = transform;
+        detail::g_local_controller_transform_context = context;
+    } else {
+        static_cast<void>(transform);
+        static_cast<void>(context);
+    }
 }
 
 [[nodiscard]] inline bool EngineReady() noexcept {
@@ -818,26 +1097,154 @@ inline void SetOnlineRunLeaving(bool leaving) noexcept {
         static_cast<void>(contract);
         return false;
     } else {
-        if (!ValidRunStartContract(contract)) {
+        detail::ClearControllerSlotMapping();
+        auto normalized = contract;
+        normalized.player_count =
+            RunStartContract::PlayerCountForMask(
+                normalized.player_mask);
+        if (!ValidRunStartContract(normalized)) {
             detail::g_run_contract = {};
             detail::g_run_contract_configured = false;
             detail::g_run_status = RunStatus::InvalidContract;
             return false;
         }
-        detail::g_run_contract = contract;
+        if (!detail::g_online_input_lifecycle_ready.load(
+                std::memory_order_acquire)) {
+            detail::g_run_contract = {};
+            detail::g_run_contract_configured = false;
+            detail::g_run_status =
+                RunStatus::ControllerLifecycleUnavailable;
+            return false;
+        }
+        detail::g_run_contract = normalized;
         detail::g_run_contract_configured = true;
         detail::g_run_status = RunStatus::WaitingForPlayers;
-        detail::g_coop_spawn_attempted = false;
+        detail::g_coop_spawn_attempted.fill(false);
+        detail::g_coop_spawn_placed.fill(false);
+        detail::g_coop_spawn_initialized.fill(false);
+        detail::g_coop_initial_type_validated.fill(false);
         return true;
     }
 }
 
+using RunRosterSlotMap =
+    std::array<std::uint8_t, kPlayerSlotCount>;
+
+// A committed roster boundary changes player slots and validated types while
+// the engine frame timeline remains absolute across relay generations. The
+// mapping preserves per-player init/validation state for surviving entities;
+// the native callback only hard-removes the departed entity and rebuilds HUD
+// and controller slots after this contract is installed.
+[[nodiscard]] inline bool UpdateRunRosterContract(
+    const RunStartContract& contract,
+    const RunRosterSlotMap& old_to_new) noexcept {
+    if constexpr (!kCompiledIn) {
+        static_cast<void>(contract);
+        static_cast<void>(old_to_new);
+        return false;
+    } else {
+        auto normalized = contract;
+        normalized.player_count =
+            RunStartContract::PlayerCountForMask(
+                normalized.player_mask);
+        if (!detail::g_run_contract_configured ||
+            contract.start_seed !=
+                detail::g_run_contract.start_seed ||
+            !ValidRunStartContract(normalized) ||
+            !detail::g_online_input_lifecycle_ready.load(
+                std::memory_order_acquire)) {
+            detail::g_run_status = RunStatus::InvalidContract;
+            return false;
+        }
+
+        std::array<bool, kPlayerSlotCount> new_seen{};
+        for (std::size_t old_slot = 0;
+             old_slot < old_to_new.size();
+             ++old_slot) {
+            const auto new_slot = old_to_new[old_slot];
+            const bool old_present =
+                (detail::g_run_contract.player_mask &
+                 (std::uint32_t{1} << old_slot)) != 0u;
+            if (new_slot == 0xFFu)
+                continue;
+            if (!old_present ||
+                new_slot >= normalized.player_count ||
+                new_seen[new_slot]) {
+                detail::g_run_status = RunStatus::InvalidContract;
+                return false;
+            }
+            new_seen[new_slot] = true;
+        }
+        for (std::size_t slot = 0;
+             slot < normalized.player_count;
+             ++slot) {
+            if (!new_seen[slot]) {
+                detail::g_run_status = RunStatus::InvalidContract;
+                return false;
+            }
+        }
+
+        const auto remap = [&old_to_new](const auto& source) {
+            std::array<bool, kPlayerSlotCount> result{};
+            for (std::size_t old_slot = 0;
+                 old_slot < old_to_new.size();
+                 ++old_slot) {
+                const auto new_slot = old_to_new[old_slot];
+                if (new_slot < result.size())
+                    result[new_slot] = source[old_slot];
+            }
+            return result;
+        };
+        const auto attempted =
+            remap(detail::g_coop_spawn_attempted);
+        const auto placed =
+            remap(detail::g_coop_spawn_placed);
+        const auto initialized =
+            remap(detail::g_coop_spawn_initialized);
+        const auto validated =
+            remap(detail::g_coop_initial_type_validated);
+
+        detail::ClearControllerSlotMapping();
+        detail::g_run_contract = normalized;
+        detail::g_coop_spawn_attempted = attempted;
+        detail::g_coop_spawn_placed = placed;
+        detail::g_coop_spawn_initialized = initialized;
+        detail::g_coop_initial_type_validated = validated;
+        detail::g_run_status = RunStatus::WaitingForPlayers;
+        return true;
+    }
+}
+
+[[nodiscard]] inline RunStartContract
+CurrentRunStartContract() noexcept {
+    return detail::g_run_contract;
+}
+
+inline void SetOnlineInputLifecycleReady(bool ready) noexcept {
+    if constexpr (kCompiledIn) {
+        detail::g_online_input_lifecycle_ready.store(
+            ready, std::memory_order_release);
+    } else {
+        static_cast<void>(ready);
+    }
+}
+
+[[nodiscard]] inline bool OnlineInputLifecycleReady() noexcept {
+    return kCompiledIn &&
+           detail::g_online_input_lifecycle_ready.load(
+               std::memory_order_acquire);
+}
+
 inline void ClearRunStartContract() noexcept {
     if constexpr (kCompiledIn) {
+        detail::ClearControllerSlotMapping();
         detail::g_run_contract = {};
         detail::g_run_contract_configured = false;
         detail::g_run_status = RunStatus::NotConfigured;
-        detail::g_coop_spawn_attempted = false;
+        detail::g_coop_spawn_attempted.fill(false);
+        detail::g_coop_spawn_placed.fill(false);
+        detail::g_coop_spawn_initialized.fill(false);
+        detail::g_coop_initial_type_validated.fill(false);
     }
 }
 
@@ -865,8 +1272,12 @@ inline void AfterNativePoll(void* manager) noexcept {
             return;
         }
         detail::g_manager = manager;
-        const bool ready = detail::PollFrame();
         detail::g_game_tick = detail::ReadGameTick();
+        const bool ready =
+            detail::g_input_cadence_60hz &&
+                    detail::g_leaving_online_run
+                ? detail::g_frame_ready
+                : detail::PollFrame();
 #if defined(__SWITCH__)
         if (manager == nullptr || !detail::g_image_bound ||
             !detail::EnsureVirtualDevices(engine_memory::AddressOf(manager))) {
@@ -894,31 +1305,42 @@ inline void AfterNativePoll(void* manager) noexcept {
 [[nodiscard]] inline ControllerFrame ReadLocalController() noexcept {
     if constexpr (!kCompiledIn) return {};
     using namespace detail;
-    std::uintptr_t begin{}, end{}, capacity{};
-    if (!ReadManagerEntries(engine_memory::AddressOf(g_manager), begin, end, capacity)) return {};
-    const auto count = (end - begin) / sizeof(std::uintptr_t);
-    for (std::size_t index = 0; index < count && index < kNsInputDeviceCapacity; ++index) {
-        std::uintptr_t device{}, values{};
-        std::uint32_t id{}, actionCount{};
-        std::uint8_t active{}, enabled{};
-        if (!Read(begin + index * sizeof(device), device) || !device || IsVirtualDevice(device) ||
-            !Read(device + 8, id) || IsNsTouchscreenEntry(index, id) ||
-            !Read(device + kDeviceActiveOffset, active) || !active ||
-            !Read(device + kDeviceEnabledOffset, enabled) || !enabled ||
-            !Read(device + kDeviceActionCountOffset, actionCount) ||
-            !Read(device + kDeviceActionCurrentPointerOffset, values) || !values) continue;
-        ControllerFrame result{};
-        std::uint64_t buttons{};
-        if (Read(device + kDeviceButtonsCurrentOffset, buttons))
-            result.buttons = static_cast<std::uint32_t>(buttons) & kButtonMask;
-        for (std::uint32_t action = 0; action < actionCount && action < kEngineActionCount; ++action) {
-            float value{};
-            if (Read(values + action * sizeof(value), value) && value > 0.2f)
-                result.actions |= std::uint32_t{1} << action;
+    const auto transformed = [](ControllerFrame result) noexcept {
+        return g_local_controller_transform != nullptr
+                   ? g_local_controller_transform(
+                         result, g_local_controller_transform_context)
+                   : result;
+    };
+    const auto read_device = [](std::uintptr_t device,
+                                ControllerFrame& result) noexcept {
+        std::uintptr_t values{};
+        std::uint32_t actionCount{};
+        if (!Read(device + kDeviceActionCountOffset, actionCount) ||
+            !Read(device + kDeviceActionCurrentPointerOffset, values) ||
+            values == 0u) {
+            return false;
         }
-        const auto axis = [device](std::uintptr_t offset) noexcept -> std::int16_t {
+        std::uint64_t buttons{};
+        if (Read(device + kDeviceButtonsCurrentOffset, buttons)) {
+            result.buttons =
+                static_cast<std::uint32_t>(buttons) & kButtonMask;
+        }
+        for (std::uint32_t action = 0;
+             action < actionCount && action < kEngineActionCount;
+             ++action) {
             float value{};
-            if (!Read(device + offset, value) || !std::isfinite(value)) return 0;
+            if (Read(values + action * sizeof(value), value) &&
+                value > 0.2f) {
+                result.actions |= std::uint32_t{1} << action;
+            }
+        }
+        const auto axis = [device](std::uintptr_t offset) noexcept
+            -> std::int16_t {
+            float value{};
+            if (!Read(device + offset, value) ||
+                !std::isfinite(value)) {
+                return 0;
+            }
             if (value > 1.0f) value = 1.0f;
             if (value < -1.0f) value = -1.0f;
             return static_cast<std::int16_t>(value * kMaximumAxis);
@@ -927,9 +1349,67 @@ inline void AfterNativePoll(void* manager) noexcept {
         result.left_y = axis(kDeviceLeftStickOffset + sizeof(float));
         result.right_x = axis(kDeviceRightStickOffset);
         result.right_y = axis(kDeviceRightStickOffset + sizeof(float));
-        return result;
+        return true;
+    };
+    std::uintptr_t begin{}, end{}, capacity{};
+    if (!ReadManagerEntries(engine_memory::AddressOf(g_manager), begin, end, capacity))
+        return transformed({});
+    const auto count = (end - begin) / sizeof(std::uintptr_t);
+    std::uintptr_t first_active{};
+    std::uintptr_t first_enabled{};
+    std::uintptr_t sticky_device{};
+    std::uintptr_t selected_device{};
+    ControllerFrame sticky{};
+    ControllerFrame selected{};
+    unsigned selected_score{};
+    for (std::size_t index = 0; index < count && index < kNsInputDeviceCapacity; ++index) {
+        std::uintptr_t device{};
+        std::uint32_t id{};
+        std::uint8_t active{}, enabled{};
+        if (!Read(begin + index * sizeof(device), device) || !device || IsVirtualDevice(device) ||
+            !Read(device + 8, id) || IsNsTouchscreenEntry(index, id) ||
+            !Read(device + kDeviceActiveOffset, active) || !active ||
+            !Read(device + kDeviceEnabledOffset, enabled) || !enabled) {
+            continue;
+        }
+        ControllerFrame result{};
+        if (!read_device(device, result)) continue;
+        if (!first_enabled) first_enabled = device;
+        if (active && !first_active) first_active = device;
+        if (device == g_local_controller_device) {
+            sticky_device = device;
+            sticky = result;
+        }
+        const unsigned score =
+            result.buttons != 0u || result.actions != 0u
+                ? 4u
+                : result.left_x != 0 || result.left_y != 0 ||
+                          result.right_x != 0 || result.right_y != 0
+                      ? 1u
+                      : 0u;
+        if (score > selected_score) {
+            selected_device = device;
+            selected = result;
+            selected_score = score;
+        }
     }
-    return {};
+    if (selected_score != 0u) {
+        g_local_controller_device = selected_device;
+        return transformed(selected);
+    }
+    if (sticky_device != 0u) {
+        g_local_controller_device = sticky_device;
+        return transformed(sticky);
+    }
+    selected_device = first_active != 0u ? first_active : first_enabled;
+    g_local_controller_device = selected_device;
+    if (selected_device != 0u) {
+        ControllerFrame result{};
+        if (read_device(selected_device, result)) {
+            return transformed(result);
+        }
+    }
+    return transformed({});
 }
 
 [[nodiscard]] inline bool AllowGameInput(void* game) noexcept {
@@ -941,9 +1421,25 @@ inline void AfterNativePoll(void* manager) noexcept {
         if (detail::g_source == nullptr) {
             return true;
         }
-        if (detail::g_game_tick == detail::GameTick::Interpolate) {
-            return detail::g_interpolation_allowed;
+        if (detail::g_input_cadence_60hz) {
+            if (detail::g_game_tick == detail::GameTick::Interpolate) {
+                return detail::g_expected_simulation_phase ==
+                           detail::GameTick::Interpolate &&
+                       detail::g_interpolation_allowed &&
+                       detail::g_frame_ready &&
+                       detail::BindPlayersForContract(game);
+            }
+            if (detail::g_game_tick != detail::GameTick::Update ||
+                detail::g_expected_simulation_phase !=
+                    detail::GameTick::Update ||
+                detail::g_interpolation_pending ||
+                !detail::g_frame_ready) {
+                return false;
+            }
+            return detail::BindPlayersForContract(game);
         }
+        if (detail::g_game_tick == detail::GameTick::Interpolate)
+            return detail::g_interpolation_allowed;
         if (detail::g_game_tick != detail::GameTick::Update || !detail::g_frame_ready) {
             return false;
         }
@@ -956,11 +1452,23 @@ inline void AfterNativePoll(void* manager) noexcept {
         static_cast<void>(game);
         return true;
     } else {
-        detail::g_interpolation_allowed = false;
         detail::g_update_admitted = false;
         if (detail::g_source == nullptr) {
             return true;
         }
+        if (detail::g_input_cadence_60hz) {
+            if (detail::g_game_tick != detail::GameTick::Update ||
+                detail::g_expected_simulation_phase !=
+                    detail::GameTick::Update ||
+                detail::g_interpolation_pending ||
+                !detail::g_frame_ready ||
+                !detail::BindPlayersForContract(game)) {
+                return false;
+            }
+            detail::g_update_admitted = true;
+            return true;
+        }
+        detail::g_interpolation_allowed = false;
         if (detail::g_game_tick != detail::GameTick::Update ||
             !detail::g_frame_ready || !detail::BindPlayersForContract(game)) {
             return false;
@@ -979,6 +1487,14 @@ inline void EndGameUpdate() noexcept {
         if (!detail::g_update_admitted) {
             return;
         }
+        if (detail::g_input_cadence_60hz &&
+            (detail::g_game_tick != detail::GameTick::Update ||
+             detail::g_expected_simulation_phase !=
+                 detail::GameTick::Update ||
+             !detail::g_frame_ready)) {
+            detail::g_update_admitted = false;
+            return;
+        }
         for (std::size_t slot = 0; slot < kPlayerSlotCount; ++slot) {
             const auto& controller = detail::g_ready_frame.controllers[slot];
             detail::g_last_buttons[slot] = controller.buttons;
@@ -988,6 +1504,11 @@ inline void EndGameUpdate() noexcept {
         detail::g_update_admitted = false;
         detail::g_frame_ready = false;
         ++detail::g_expected_frame;
+        if (detail::g_input_cadence_60hz) {
+            detail::g_expected_simulation_phase =
+                detail::GameTick::Interpolate;
+            detail::g_interpolation_pending = true;
+        }
         detail::g_interpolation_allowed = true;
     }
 }
@@ -995,7 +1516,10 @@ inline void EndGameUpdate() noexcept {
 inline void CancelGameUpdate() noexcept {
     if constexpr (kCompiledIn) {
         detail::g_update_admitted = false;
-        detail::g_interpolation_allowed = false;
+        if (!detail::g_input_cadence_60hz) {
+            detail::g_interpolation_allowed = false;
+            detail::g_interpolation_admitted = false;
+        }
     }
 }
 
@@ -1003,12 +1527,59 @@ inline void CancelGameUpdate() noexcept {
     if constexpr (!kCompiledIn) {
         return true;
     } else {
+        if (detail::g_leaving_online_run) return false;
         if (detail::g_source == nullptr) return true;
+        if (detail::g_input_cadence_60hz) {
+            if (detail::g_game_tick != detail::GameTick::Interpolate ||
+                detail::g_expected_simulation_phase !=
+                    detail::GameTick::Interpolate ||
+                !detail::g_frame_ready) {
+                return false;
+            }
+            detail::g_interpolation_admitted = true;
+            return true;
+        }
         if (detail::g_game_tick != detail::GameTick::Interpolate ||
             !detail::g_interpolation_allowed) return false;
         detail::g_interpolation_allowed = false;
         return true;
     }
+}
+
+inline void EndGameInterpolate() noexcept {
+    if constexpr (kCompiledIn) {
+        if (detail::g_source == nullptr) return;
+        if (!detail::g_input_cadence_60hz ||
+            !detail::g_interpolation_admitted) {
+            return;
+        }
+        if (detail::g_game_tick != detail::GameTick::Interpolate ||
+            detail::g_expected_simulation_phase !=
+                detail::GameTick::Interpolate ||
+            !detail::g_interpolation_pending ||
+            !detail::g_frame_ready) {
+            detail::g_interpolation_admitted = false;
+            return;
+        }
+        for (std::size_t slot = 0; slot < kPlayerSlotCount; ++slot) {
+            const auto& controller =
+                detail::g_ready_frame.controllers[slot];
+            detail::g_last_buttons[slot] = controller.buttons;
+            detail::g_last_directions[slot] =
+                detail::DirectionBits(controller);
+            detail::g_last_controllers[slot] = controller;
+        }
+        detail::g_interpolation_admitted = false;
+        detail::g_interpolation_pending = false;
+        detail::g_frame_ready = false;
+        ++detail::g_expected_frame;
+        detail::g_expected_simulation_phase = detail::GameTick::Update;
+        detail::g_interpolation_allowed = false;
+    }
+}
+
+[[nodiscard]] inline detail::GameTick ExpectedSimulationPhase() noexcept {
+    return detail::g_expected_simulation_phase;
 }
 
 [[nodiscard]] inline std::uint32_t ExpectedFrame() noexcept {

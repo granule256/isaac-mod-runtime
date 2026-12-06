@@ -63,6 +63,7 @@ int main() {
     const auto run = client.Room().TakeRun();
     assert(run && run->Ticket() == "relay_ticket");
     assert(isaac::runtime::online_engine_input::BindEngineImage(0));
+    isaac::runtime::online_engine_input::SetOnlineInputLifecycleReady(true);
     assert(client.AttachRun(*run, 20));
     assert(client.Room().SubmitPad(0x42));
     backend.streams[1].incoming = "OK\n";
@@ -99,6 +100,151 @@ int main() {
 
 
 class ClusterClientTest(unittest.TestCase):
+    def test_frame_retry_refreshes_live_routes_and_consumes_leave_ack(self):
+        driver = DRIVER[:DRIVER.index('int main()')] + r'''
+std::int64_t now{};
+std::int64_t Clock() noexcept { return now; }
+bool Transition(const online::Session::RosterTransition&, void*) noexcept {
+    return true;
+}
+int main() {
+    namespace input = isaac::runtime::online_engine_input;
+    constexpr tcp::Endpoint endpoints[]{{1, 47810}, {2, 47810}};
+    for (const unsigned count : {1u, 2u}) {
+        Backend backend;
+        online::Client client(backend, &Clock);
+        assert(client.SetRosterTransitionPort(&Transition, nullptr));
+        now = 0;
+        assert(client.ConnectNodes(endpoints, count, online::Client::kTransitionBuild, now));
+        backend.streams[0].incoming = "CAPS LOBBY4\nCAPS RUNLEAVE5\nOK\n";
+        client.Poll(now = 10);
+        backend.streams[0].incoming =
+            "ROOM ABC123 0\nROOMCFG 0 2 0 123 0 0\n"
+            "PEER 1 1\nRUN 7 123 2 relay_ticket\n";
+        client.Poll(now = 20);
+        const auto run = client.Room().TakeRun();
+        assert(run);
+        assert(input::BindEngineImage(0));
+        input::SetOnlineInputLifecycleReady(true);
+        assert(client.AttachRun(*run, now));
+        if (count == 2) {
+            backend.streams[1].incoming = "CAPS LOBBY4\nCAPS RUNLEAVE5\nOK\n";
+            client.Poll(now = 30);
+            backend.streams[1].incoming = "RESUMED\n";
+            client.Poll(now = 40);
+        }
+        client.Poll(now = 50);
+        const auto read_frame = [&](unsigned frame) {
+            input::InputFrame result{};
+            return input::detail::g_source(frame, &result, input::detail::g_source_context);
+        };
+        for (unsigned frame = 0; frame < 3; ++frame) assert(read_frame(frame));
+        assert(!read_frame(3));
+
+        // A live route receives input after a long game-thread interruption.
+        // This receipt must get its current time before the next timeout poll.
+        now = 13050;
+        const auto live = count - 1;
+        backend.streams[live].incoming = "INPUT 7 3 1 0000000000000001\n";
+        assert(read_frame(3));
+        client.Poll(++now);
+        assert(client.Attached());
+        assert(client.Room().Status().state == online::Session::State::Playing);
+
+        if (count == 2) backend.streams[0].disconnected = true;
+        backend.streams[live].incoming = "INPUT 7 4 1 0000000000000001\n";
+        assert(read_frame(4));
+        assert(client.RequestLeaveRun(++now));
+        backend.streams[live].incoming = "OK\n";
+        assert(!read_frame(5));
+        assert(client.LeaveRunState(++now) == online::Client::RunLeaveState::Acknowledged);
+        assert(client.Room().Status().state == online::Session::State::Playing);
+        client.Close();
+    }
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / 'frame_routes.cpp'
+            binary = Path(tmp) / 'frame_routes'
+            source.write_text(driver)
+            subprocess.run([
+                'c++', '-std=c++20', '-Wall', '-Wextra', '-Werror',
+                '-DISAAC_RUNTIME_ONLINE_INPUT=1',
+                '-I', str(ROOT / 'runtime/source'),
+                '-I', str(ROOT / 'runtime/src'),
+                str(source), '-o', str(binary),
+            ], check=True)
+            subprocess.run([str(binary)], check=True)
+
+    def test_frame_rechecks_packets_arriving_after_the_regular_poll(self):
+        driver = DRIVER[:DRIVER.index('int main()')] + r'''
+isaac::runtime::online_engine_input::ControllerFrame local;
+isaac::runtime::online_engine_input::ControllerFrame SampleLocal(
+    isaac::runtime::online_engine_input::ControllerFrame, void*) noexcept {
+    return local;
+}
+int main() {
+    namespace input = isaac::runtime::online_engine_input;
+    Backend backend;
+    online::Client client(backend);
+    assert(client.Connect({1, 47810}, online::Client::kClusterBuild, 0));
+    backend.streams[0].incoming = "OK\n";
+    client.Poll(10);
+    backend.streams[0].incoming = "ROOM AAAAAA 0\nRUN 7 123 2 relay_ticket\n";
+    client.Poll(20);
+    const auto run = client.Room().TakeRun();
+    assert(run);
+    assert(input::BindEngineImage(0));
+    input::SetOnlineInputLifecycleReady(true);
+    assert(client.AttachRun(*run, 20));
+    input::SetLocalControllerTransform(&SampleLocal, nullptr);
+    const auto read_frame = [&](unsigned frame) {
+        input::InputFrame result{};
+        return input::detail::g_source(
+            frame, &result, input::detail::g_source_context);
+    };
+
+    // The bootstrap inputs cover frames 0..2. Frame 3 needs the peer.
+    for (unsigned frame = 0; frame < 3; ++frame) {
+        assert(read_frame(frame));
+    }
+    client.Poll(30);
+    assert(!read_frame(3));
+    const auto sent = backend.streams[0].sent;
+    local.left_x = 10000;
+    assert(!read_frame(3));
+    assert(client.LocalController().left_x == 10000);
+    assert(backend.streams[0].sent == sent);
+
+    // No menu poll runs between this arrival and the engine readiness check.
+    backend.streams[0].incoming = "INPUT 7 3 1 0000000000000001\n";
+    assert(read_frame(3));
+    assert(backend.streams[0].sent == sent);
+    assert(client.Room().Status().current_frame == 3);
+    assert(client.Room().Pads()[0] == 0);
+    assert(client.Room().Status().state == online::Session::State::Playing);
+
+    // A disconnect received at this boundary must keep the world waiting.
+    backend.streams[0].disconnected = true;
+    assert(!read_frame(4));
+    assert(client.Room().Status().state == online::Session::State::Failed);
+    client.Close();
+    input::SetLocalControllerTransform(nullptr, nullptr);
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / 'frame_receive.cpp'
+            binary = Path(tmp) / 'frame_receive'
+            source.write_text(driver)
+            subprocess.run([
+                'c++', '-std=c++20', '-Wall', '-Wextra', '-Werror',
+                '-DISAAC_RUNTIME_ONLINE_INPUT=1',
+                '-I', str(ROOT / 'runtime/source'),
+                '-I', str(ROOT / 'runtime/src'),
+                str(source), '-o', str(binary),
+            ], check=True)
+            subprocess.run([str(binary)], check=True)
+
     def test_input_is_sent_without_waiting_for_the_next_game_poll(self):
         driver = DRIVER[:DRIVER.index('int main()')].replace(
             'streams[fd].sent.append',
@@ -155,6 +301,151 @@ int main() {
                 str(source), '-o', str(binary),
             ], check=True)
             subprocess.run([str(binary)], check=True)
+
+    def test_reconnect_after_roster_change_does_not_replay_old_generation(self):
+        driver = DRIVER[:DRIVER.index('int main()')] + r'''
+bool Transition(const online::Session::RosterTransition&, void*) noexcept {
+    return true;
+}
+int main() {
+    Backend backend;
+    online::Client client(backend);
+    constexpr tcp::Endpoint endpoints[]{{1, 47810}, {2, 47810}};
+    assert(client.SetRosterTransitionPort(&Transition, nullptr));
+    assert(client.ConnectNodes(endpoints, 2, online::Client::kTransitionBuild, 0));
+    backend.streams[0].incoming = "CAPS LOBBY4\nCAPS RUNLEAVE5\nOK\n";
+    client.Poll(10);
+    backend.streams[0].incoming =
+        "ROOM AAAAAA 0\nROOMCFG 0 4 0 123 0 0\n"
+        "PEER 1 1\nPEER 2 1\nPEER 3 1\nRUN 7 123 4 old_ticket\n";
+    client.Poll(20);
+    const auto run = client.Room().TakeRun();
+    assert(run);
+    assert(isaac::runtime::online_engine_input::BindEngineImage(0));
+    isaac::runtime::online_engine_input::SetOnlineInputLifecycleReady(true);
+    assert(client.AttachRun(*run, 20));
+    backend.streams[1].incoming = "CAPS LOBBY4\nCAPS RUNLEAVE5\nOK\nRESUMED\n";
+    client.Poll(30);
+    assert(client.Room().SubmitPad(0x42));
+    assert(client.Room().SendDropVote(1, true));
+    client.Room().Receive("REFORM 7 8 3 3 0:0,2:1,3:2 new_ticket");
+    for (unsigned i=0; i<3; ++i) assert(client.Room().Advance());
+    assert(client.Room().SubmitPad(0x43));
+    backend.streams[1].disconnected = true;
+    client.Poll(40);
+    client.Poll(3100);
+    assert(backend.count == 3);
+    backend.streams[2].incoming = "CAPS LOBBY4\nCAPS RUNLEAVE5\nOK\nRESUMED\n";
+    client.Poll(3110);
+    client.Poll(3120);
+    const auto& replay = backend.streams[2].sent;
+    assert(replay.find("RESUME new_ticket\n") != std::string::npos);
+    assert(replay.find("FRAME 8 6 ") != std::string::npos);
+    assert(replay.find("FRAME 7 ") == std::string::npos);
+    assert(replay.find("DROP 1 ON") == std::string::npos);
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / 'roster.cpp'
+            binary = Path(tmp) / 'roster'
+            source.write_text(driver)
+            subprocess.run([
+                'c++', '-std=c++20', '-Wall', '-Wextra', '-Werror',
+                '-DISAAC_RUNTIME_ONLINE_INPUT=1',
+                '-I', str(ROOT / 'runtime/source'),
+                '-I', str(ROOT / 'runtime/src'),
+                str(source), '-o', str(binary),
+            ], check=True)
+            subprocess.run([str(binary)], check=True)
+
+    def test_cluster_run_routes_vote_updates_to_session(self):
+        driver = DRIVER[:DRIVER.index('int main()')] + r'''
+int main() {
+    using State = online::Session::State;
+    Backend backend;
+    online::Client client(backend);
+    constexpr tcp::Endpoint endpoints[]{{1, 47810}, {2, 47810}};
+    assert(client.ConnectNodes(endpoints, 2, online::Client::kConfiguredBuild, 0));
+    backend.streams[0].incoming = "CAPS LOBBY4\nCAPS RUNLEAVE5\nOK\n";
+    client.Poll(10);
+    client.Room().SendLobby("QUICK");
+    backend.streams[0].incoming =
+        "OK\nROOM AAAAAA 0\nROOMCFG 0 4 0 123 0 0\n"
+        "PEER 1 1\nPEER 2 1\nPEER 3 1\n"
+        "RUN 7 123 4 relay_ticket\n";
+    client.Poll(20);
+    const auto run = client.Room().TakeRun();
+    assert(run);
+    assert(isaac::runtime::online_engine_input::BindEngineImage(0));
+    isaac::runtime::online_engine_input::SetOnlineInputLifecycleReady(true);
+    assert(client.AttachRun(*run, 20));
+    backend.streams[0].incoming = "DROPINFO 1 1 3 1\n";
+    client.Poll(30);
+    assert(client.Room().DropCount(1) == 1);
+    assert(client.Room().DropRequired(1) == 3);
+    assert(client.Room().DropVote(1, 0));
+    backend.streams[0].incoming = "DROPINFO 1 0 3 0\n";
+    client.Poll(40);
+    assert(client.Room().DropCount(1) == 0);
+    assert(!client.Room().DropVote(1, 0));
+    assert(client.Room().Status().state == State::Playing && client.Attached());
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / 'vote.cpp'
+            binary = Path(tmp) / 'vote'
+            source.write_text(driver)
+            subprocess.run([
+                'c++', '-std=c++20', '-Wall', '-Wextra', '-Werror',
+                '-DISAAC_RUNTIME_ONLINE_INPUT=1',
+                '-I', str(ROOT / 'runtime/source'),
+                '-I', str(ROOT / 'runtime/src'),
+                str(source), '-o', str(binary),
+            ], check=True)
+            subprocess.run([str(binary)], check=True)
+
+    def test_unicode_names_survive_real_client_standby_takeover(self):
+        driver = DRIVER[:DRIVER.index('int main()')] + r'''
+int main() {
+    using State = online::Session::State;
+    Backend backend;
+    online::Client client(backend);
+    constexpr tcp::Endpoint endpoints[]{{1,47810},{2,47810}};
+    assert(client.ConnectNodes(endpoints,2,online::Client::kConfiguredBuild,0));
+    backend.streams[0].incoming="CAPS LOBBY4\nOK\n";
+    client.Poll(10);
+    backend.streams[0].incoming=
+        "ROOM AAAAAA 0\nROOMCFG 0 2 0 123 0 0\n"
+        "MEMBER 0 0 ~e69bb2e584bf\nMEMBER 1 0 ~e4b8ade69687\n"
+        "PEER 1 1\nRUN 7 123 2 relay_ticket\n";
+    client.Poll(20);
+    const auto run=client.Room().TakeRun(); assert(run);
+    assert(isaac::runtime::online_engine_input::BindEngineImage(0));
+    isaac::runtime::online_engine_input::SetOnlineInputLifecycleReady(true);
+    assert(client.AttachRun(*run,20));
+    const std::string host=client.Room().Member(0).name.data();
+    const std::string guest=client.Room().Member(1).name.data();
+    assert(host=="\xe6\x9b\xb2\xe5\x84\xbf");
+    assert(guest=="\xe4\xb8\xad\xe6\x96\x87");
+    backend.streams[1].incoming="CAPS LOBBY4\nOK\n";
+    client.Poll(30); client.Poll(40);
+    assert(backend.streams[1].sent.find("RESUME relay_ticket")!=std::string::npos);
+    backend.streams[0].disconnected=true;
+    backend.streams[1].incoming="RESUMED\nMEMBER 0 0 LoginId\nMEMBER 1 0 Player2\n";
+    client.Poll(50); client.Poll(60);
+    assert(client.Attached() && client.Room().Status().state==State::Playing);
+    assert(std::string(client.Room().Member(0).name.data())==host);
+    assert(std::string(client.Room().Member(1).name.data())==guest);
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            source, binary = Path(tmp) / 'names.cpp', Path(tmp) / 'names'
+            source.write_text(driver)
+            subprocess.run(['c++','-std=c++20','-Wall','-Wextra','-Werror',
+                            '-DISAAC_RUNTIME_ONLINE_INPUT=1',
+                            '-I',str(ROOT/'runtime/source'),'-I',str(ROOT/'runtime/src'),
+                            str(source),'-o',str(binary)],check=True)
+            subprocess.run([str(binary)],check=True)
 
     def test_primary_disconnect_preserves_run_and_replays_inputs(self):
         with tempfile.TemporaryDirectory() as tmp:

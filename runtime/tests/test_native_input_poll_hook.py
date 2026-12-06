@@ -53,6 +53,102 @@ int main() {
 }
 '''
 
+ONLINE_DRIVER = r'''
+#include "input_poll_pointer_hook.cpp"
+#include <cassert>
+#include <cstring>
+#include <vector>
+using namespace isaac::runtime;
+namespace poll=input_poll;
+namespace isaac::runtime {
+void NativeFrameClock::CompleteInputPoll() noexcept {}
+}
+int main() {
+    constexpr std::uintptr_t disconnectEntry=0x432024;
+    constexpr std::uintptr_t disconnectPlt=0x67E1A0;
+    constexpr std::uintptr_t disconnectGot=0xAA5038;
+    constexpr std::array<std::uint8_t,16> disconnectEntryBytes{
+        0xff,0x83,0x02,0xd1,0xfd,0x7b,0x04,0xa9,
+        0xfd,0x03,0x01,0x91,0xfc,0x6f,0x05,0xa9};
+    constexpr std::array<std::uint8_t,16> disconnectPltBytes{
+        0x30,0x21,0x00,0xf0,0x11,0x1e,0x40,0xf9,
+        0x10,0xe2,0x00,0x91,0x20,0x02,0x1f,0xd6};
+    std::vector<unsigned char> image(0xab0000);
+    auto base=reinterpret_cast<std::uintptr_t>(image.data());
+    auto copy=[&](std::uintptr_t offset,const auto& bytes) {
+        std::memcpy(image.data()+offset,bytes.data(),bytes.size());
+    };
+    auto put=[&](std::uintptr_t offset,std::uintptr_t value) {
+        std::memcpy(image.data()+offset,&value,sizeof(value));
+    };
+    auto get=[&](std::uintptr_t offset) {
+        std::uintptr_t value{};
+        std::memcpy(&value,image.data()+offset,sizeof(value));
+        return value;
+    };
+    copy(poll::kPollOffset,poll::kPollBytes);
+    copy(poll::kPltOffset,poll::kPltBytes);
+    copy(disconnectEntry,disconnectEntryBytes);
+    copy(disconnectPlt,disconnectPltBytes);
+    put(poll::kGotOffset,base+poll::kPollOffset);
+    put(disconnectGot,base+disconnectEntry);
+    HookTarget target{};
+    target.base=base;
+    target.codeSize=0x68d000;
+    target.imageSize=image.size();
+    target.buildId=kTargetBuildId;
+
+    // Poll and disconnect are published before engine binding. If the last
+    // validation fails, both earlier GOT writes must be rolled back and the
+    // installer must report failure rather than marking the route installed.
+    const auto failed=InstallNativeInputPollHookWith(
+        target,
+        InstallControllerDisconnect,
+        +[](std::uintptr_t){return false;},
+        RollbackInputPoll,
+        RollbackControllerDisconnect);
+    assert(!failed.ok());
+    assert(get(poll::kGotOffset)==base+poll::kPollOffset);
+    assert(get(disconnectGot)==base+disconnectEntry);
+    assert(s_InputPollOriginal.load(std::memory_order_acquire)==0);
+    assert(s_ControllerDisconnectOriginal.load(std::memory_order_acquire)==0);
+
+    // If rollback itself cannot restore one wrapper, the original callable
+    // context must remain published so the residual wrapper forwards safely.
+    const auto brokenRollback=InstallNativeInputPollHookWith(
+        target,
+        InstallControllerDisconnect,
+        +[](std::uintptr_t){return false;},
+        RollbackInputPoll,
+        +[](const PointerPatch&){return false;});
+    assert(!brokenRollback.ok());
+    assert(get(poll::kGotOffset)==base+poll::kPollOffset);
+    assert(get(disconnectGot)==
+        engine_call::AddressOfFunction(&HandleControllerDisconnect));
+    assert(s_InputPollOriginal.load(std::memory_order_acquire)==0);
+    assert(s_ControllerDisconnectOriginal.load(std::memory_order_acquire)==
+        base+disconnectEntry);
+    put(disconnectGot,base+disconnectEntry);
+    s_ControllerDisconnectOriginal.store(0,std::memory_order_release);
+
+    const auto success=InstallNativeInputPollHookWith(
+        target,
+        InstallControllerDisconnect,
+        +[](std::uintptr_t){return true;},
+        RollbackInputPoll,
+        RollbackControllerDisconnect);
+    assert(success.ok());
+    assert(get(poll::kGotOffset)==
+        engine_call::AddressOfFunction(&IsaacModRuntime_NativeInputPollIntercept));
+    assert(get(disconnectGot)==
+        engine_call::AddressOfFunction(&HandleControllerDisconnect));
+    assert(s_InputPollOriginal.load(std::memory_order_acquire)==
+        base+poll::kPollOffset);
+    assert(s_ControllerDisconnectOriginal.load(std::memory_order_acquire)==
+        base+disconnectEntry);
+}
+'''
+
 
 class NativeInputPollHookTests(unittest.TestCase):
     def test_required_route(self):
@@ -79,6 +175,31 @@ std::uintptr_t GetRw()const{return address;}void Flush(){}};}
             binary = path / "test"
             result = subprocess.run([
                 "c++", "-std=c++20", "-Wall", "-Wextra", "-Werror",
+                "-I" + str(path), "-I" + str(HOOK.parent),
+                "-I" + str(ROOT / "runtime/source"), "-I" + str(ROOT / "runtime/src"),
+                str(path / "test.cpp"), "-o", str(binary),
+            ], text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            result = subprocess.run([str(binary)], text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_online_install_is_transactional_and_rolls_back_child_failure(self):
+        with tempfile.TemporaryDirectory(prefix="isaac-native-poll-online-") as directory:
+            path = Path(directory)
+            shim = path / "lib/util/sys/rw_pages.hpp"
+            shim.parent.mkdir(parents=True)
+            shim.write_text("""#pragma once
+#include <cstdint>
+#include <cstddef>
+namespace exl::util {struct RwPages {std::uintptr_t address;
+RwPages(std::uintptr_t p,std::size_t):address(p){}
+std::uintptr_t GetRw()const{return address;}void Flush(){}};}
+""")
+            (path / "test.cpp").write_text(ONLINE_DRIVER)
+            binary = path / "test"
+            result = subprocess.run([
+                "c++", "-std=c++20", "-Wall", "-Wextra", "-Werror",
+                "-DISAAC_RUNTIME_ONLINE_INPUT=1",
                 "-I" + str(path), "-I" + str(HOOK.parent),
                 "-I" + str(ROOT / "runtime/source"), "-I" + str(ROOT / "runtime/src"),
                 str(path / "test.cpp"), "-o", str(binary),

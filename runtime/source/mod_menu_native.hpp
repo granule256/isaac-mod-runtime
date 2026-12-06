@@ -467,6 +467,7 @@ void ModMenuNativeInstall(const TargetModule& module) noexcept;
 // 每帧调一次（在引擎自己的 `Manager::Update` 之前）：推进"我们那一格的导航"、
 // 驱动模组页（状态 16）。位置 = 引擎分派之前，所以我们这一帧写进去的状态/索引引擎这一帧就按它走。
 void ModMenuNativeUpdate() noexcept;
+void ModMenuNativeDrawOnlineChat() noexcept;
 
 // 在模组脚本执行之前把模组的 `content/`（皮肤 + 音乐）喂给引擎。
 //

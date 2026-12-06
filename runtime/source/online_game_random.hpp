@@ -47,6 +47,25 @@ private:
     std::uintptr_t previous_{};
 };
 
+// A local menu may run inside the game update hook. Keep its cosmetic draws
+// on the original process stream so only synchronized world work consumes the
+// online stream. Nested local menus restore the previous owner exactly.
+class LocalScope {
+public:
+    explicit LocalScope(bool enabled = true) noexcept : enabled_(enabled) {
+        if (enabled_)
+            previous_ = g_simulation_thread.exchange(0, std::memory_order_relaxed);
+    }
+    ~LocalScope() {
+        if (enabled_) g_simulation_thread.store(previous_, std::memory_order_relaxed);
+    }
+    LocalScope(const LocalScope&) = delete;
+    LocalScope& operator=(const LocalScope&) = delete;
+private:
+    bool enabled_{};
+    std::uintptr_t previous_{};
+};
+
 inline std::uint64_t Next(std::uint64_t (*original)()) noexcept {
     const auto owner = g_simulation_thread.load(std::memory_order_relaxed);
     if (!owner || owner != ThreadToken()) return original();

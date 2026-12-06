@@ -99,6 +99,29 @@ static int ZeroInputWarmupBindsLocalFrameWhileWaiting() {
     return 0;
 }
 
+static int LocalInputWindowRollsAfterInitialDelay() {
+    FrameSync frame_sync;
+    CHECK(frame_sync.BeginGeneration(12, 2, 0, 3, 0) == BeginResult::Started);
+
+    for (std::uint64_t frame = 0; frame < 9; ++frame) {
+        CHECK(frame_sync.SubmitLocalInput(
+                  sync::PackPad(static_cast<std::uint32_t>(frame + 1U))) ==
+              SubmitResult::Accepted);
+        if (frame >= 3) {
+            CHECK(frame_sync.SubmitRemoteInput(
+                      {12, frame, 1, sync::PackPad(0x100U)}) ==
+                  SubmitResult::Accepted);
+        }
+        CHECK(frame_sync.CanAdvance());
+        CHECK(frame_sync.TryAdvance());
+    }
+    CHECK(frame_sync.CurrentFrame() == 9);
+    CHECK(frame_sync.LocalTargetFrame() == 12);
+    CHECK(frame_sync.SubmitLocalInput(sync::PackPad(0x200U)) ==
+          SubmitResult::Accepted);
+    return 0;
+}
+
 static int RejectsStaleFutureWrongGenerationAndConflicts() {
     FrameSync frame_sync;
     CHECK(frame_sync.BeginGeneration(77, 2, 0, 3, 10) == BeginResult::Started);
@@ -272,12 +295,39 @@ static int RejectsInvalidConfigurationAndStopsCleanly() {
     return 0;
 }
 
+static int SixtyHzDelayProfilesAreExplicit() {
+    FrameSync frame_sync;
+    CHECK(frame_sync.BeginGeneration(1, 2, 0, 2, 0, 60) ==
+          BeginResult::InvalidDelay);
+    CHECK(frame_sync.BeginGeneration(1, 2, 0, 5, 0, 60) ==
+          BeginResult::InvalidDelay);
+    CHECK(frame_sync.BeginGeneration(1, 2, 0, 3, 0, 60) ==
+          BeginResult::Started);
+    CHECK(frame_sync.InputCadenceHz() == 60);
+    CHECK(frame_sync.InputDelayHalfSteps() == 3);
+    CHECK(frame_sync.InputDelayMilliseconds() == 50);
+    CHECK(frame_sync.LocalTargetFrame() == 3);
+    CHECK(frame_sync.RemoteHorizonFrame() == 7);
+    CHECK(frame_sync.BeginGeneration(2, 2, 0, 4, 10, 60) ==
+          BeginResult::Started);
+    CHECK(frame_sync.InputCadenceHz() == 60);
+    CHECK(frame_sync.InputDelayHalfSteps() == 4);
+    CHECK(frame_sync.InputDelayMilliseconds() == 66);
+    CHECK(frame_sync.LocalTargetFrame() == 14);
+    CHECK(frame_sync.RemoteHorizonFrame() == 19);
+    frame_sync.Stop();
+    CHECK(frame_sync.InputCadenceHz() == 30);
+    return 0;
+}
+
 int main(int argc, char** argv) {
     CHECK(argc == 2);
     if (std::strcmp(argv[1], "defaults-and-pad-layout") == 0)
         return DefaultsAndPadLayout();
     if (std::strcmp(argv[1], "warmup-and-local-binding") == 0)
         return ZeroInputWarmupBindsLocalFrameWhileWaiting();
+    if (std::strcmp(argv[1], "rolling-local-window") == 0)
+        return LocalInputWindowRollsAfterInitialDelay();
     if (std::strcmp(argv[1], "packet-validation") == 0)
         return RejectsStaleFutureWrongGenerationAndConflicts();
     if (std::strcmp(argv[1], "advance-gate") == 0)
@@ -290,6 +340,8 @@ int main(int argc, char** argv) {
         return NewGenerationClearsBufferedState();
     if (std::strcmp(argv[1], "configuration") == 0)
         return RejectsInvalidConfigurationAndStopsCleanly();
+    if (std::strcmp(argv[1], "sixty-hz-delay") == 0)
+        return SixtyHzDelayProfilesAreExplicit();
     std::cerr << "unknown test case\n";
     return 2;
 }
@@ -344,6 +396,9 @@ class OnlineFrameSyncTests(unittest.TestCase):
     def test_zero_input_warmup_preserves_local_binding(self):
         self.run_case("warmup-and-local-binding")
 
+    def test_local_input_window_rolls_after_initial_delay(self):
+        self.run_case("rolling-local-window")
+
     def test_rejects_invalid_packets_and_duplicates(self):
         self.run_case("packet-validation")
 
@@ -361,6 +416,9 @@ class OnlineFrameSyncTests(unittest.TestCase):
 
     def test_invalid_configuration_and_stop_are_nonblocking(self):
         self.run_case("configuration")
+
+    def test_sixty_hz_delay_profiles_are_explicit(self):
+        self.run_case("sixty-hz-delay")
 
 
 if __name__ == "__main__":

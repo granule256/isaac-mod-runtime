@@ -136,26 +136,38 @@ int main() {
       check(s.phase==Phase::Closing,"manual reopen closes from any page without viewing all"); }
     { State s;s.SetSeenVersion(true);step(s);step(s,Up);step(s);step(s,Confirm);step(s);
       step(s,Down);step(s);step(s,Down);step(s);
-      check(s.Settings().selected()==title::Row::DailyChallenge,"down selects daily challenge row");
+      check(s.Settings().selected()==title::Row::NetworkMode,"down selects daily challenge row");
       step(s,Confirm);
-      check(s.Settings().PeekAction()==title::Action::ToggleDailyChallenge,
+      check(s.Settings().PeekAction()==title::Action::ToggleNetworkMode,
             "daily challenge row toggles the online setting");
       static_cast<void>(s.Settings().ConsumeAction());
+      step(s);step(s,Down);
+      check(s.Settings().selected()==title::Row::Guide,"guide is the last settings row");
+      step(s);step(s,Confirm);
+      check(s.Settings().guide_open()&&s.Settings().guide_page()==0,"guide opens on Console");
+      step(s,Right,4);
+      check(s.Settings().guide_page()==1,"holding Right turns one guide page");
+      step(s);step(s,Right);step(s);step(s,Right);
+      check(s.Settings().guide_page()==2,"guide ends on Network Mode");
+      step(s);step(s,Back,4);
+      check(s.Settings().open()&&!s.Settings().guide_open()&&s.BlocksTitleConfirm(),"Back returns to settings");
+      check(s.Settings().selected()==title::Row::Guide,"Back restores guide selection");
+      step(s);step(s,Up);
       step(s);step(s,Up);
       check(s.Settings().selected()==title::Row::Repentogon,"up moves from daily challenge to RE PENT OG");
       step(s);step(s,Up);
       check(s.Settings().selected()==title::Row::Console,"up stops at console row");
       title::SettingView view{};
-      view.dailyOnlineRequested=true;
-      view.dailyOnlineAvailable=false;
-      check(title::DisplayValueFor(view,title::Row::DailyChallenge)==
+      view.networkModeRequested=true;
+      view.networkModeAvailable=false;
+      check(title::DisplayValueFor(view,title::Row::NetworkMode)==
             title::DisplayValue::Unavailable,"missing config disables daily online");
-      view.dailyOnlineAvailable=true;
-      view.dailyOnlineActive=true;
-      check(title::DisplayValueFor(view,title::Row::DailyChallenge)==
+      view.networkModeAvailable=true;
+      view.networkModeActive=true;
+      check(title::DisplayValueFor(view,title::Row::NetworkMode)==
             title::DisplayValue::On,"available persisted online is enabled");
-      view.dailyOnlineSaveFailed=true;
-      check(title::DisplayValueFor(view,title::Row::DailyChallenge)==
+      view.networkModeSaveFailed=true;
+      check(title::DisplayValueFor(view,title::Row::NetworkMode)==
             title::DisplayValue::SaveFailed,"daily online reports write failure"); }
     { Save save;bool seen=true;check(ReadSeenVersion(save,"v1",&seen).ok()&&!seen,"missing marker needs notice");
       check(WriteSeenVersion(save,"v1").ok(),"persist release version");

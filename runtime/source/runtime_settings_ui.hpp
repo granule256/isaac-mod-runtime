@@ -14,14 +14,15 @@ enum Key : unsigned {
 };
 
 enum class Focus : std::uint8_t { None, Notice, Settings };
-enum class Row : std::uint8_t { Console, Repentogon, DailyChallenge, Count };
+enum class Row : std::uint8_t { Console, Repentogon, NetworkMode, Guide, Count };
+inline constexpr unsigned kGuidePageCount = 3;
 enum class Action : std::uint8_t {
     None,
     OpenNotice,
     OpenSettings,
     ToggleConsole,
     ToggleRepentogon,
-    ToggleDailyChallenge,
+    ToggleNetworkMode,
 };
 
 // The title screen owns both entries and their single modal. Input is edge based:
@@ -33,6 +34,8 @@ struct State {
         row_ = Row::Console;
         action_ = Action::None;
         open_ = false;
+        guideOpen_ = false;
+        guidePage_ = 0;
         blocks_ = false;
         restoreFocus_ = false;
         restoreFocusTicks_ = 0;
@@ -61,6 +64,7 @@ struct State {
             restoreFocus_ = false;
             focus_ = Focus::None;
             open_ = false;
+            guideOpen_ = false;
             blocks_ = true;
             return;
         }
@@ -82,6 +86,12 @@ struct State {
         }
         if (open_) {
             blocks_ = true;
+            if (guideOpen_) {
+                if (pressed & Back) guideOpen_ = false;
+                else if ((pressed & Left) && guidePage_ > 0) --guidePage_;
+                else if ((pressed & Right) && guidePage_ + 1 < kGuidePageCount) ++guidePage_;
+                return;
+            }
             if (pressed & Back) {
                 open_ = false;
                 focus_ = Focus::None;
@@ -100,7 +110,8 @@ struct State {
                 switch (row_) {
                 case Row::Console: action_ = Action::ToggleConsole; break;
                 case Row::Repentogon: action_ = Action::ToggleRepentogon; break;
-                case Row::DailyChallenge: action_ = Action::ToggleDailyChallenge; break;
+                case Row::NetworkMode: action_ = Action::ToggleNetworkMode; break;
+                case Row::Guide: guideOpen_ = true; guidePage_ = 0; break;
                 case Row::Count: break;
                 }
             }
@@ -140,6 +151,8 @@ struct State {
     [[nodiscard]] Focus focus() const noexcept { return focus_; }
     [[nodiscard]] Row selected() const noexcept { return row_; }
     [[nodiscard]] bool open() const noexcept { return open_; }
+    [[nodiscard]] bool guide_open() const noexcept { return guideOpen_; }
+    [[nodiscard]] unsigned guide_page() const noexcept { return guidePage_; }
     [[nodiscard]] bool BlocksTitleInput() const noexcept { return blocks_; }
 
 private:
@@ -147,6 +160,8 @@ private:
     Row row_{Row::Console};
     Action action_{Action::None};
     bool open_{};
+    bool guideOpen_{};
+    unsigned guidePage_{};
     bool blocks_{};
     bool restoreFocus_{};
     unsigned restoreFocusTicks_{};
@@ -163,10 +178,10 @@ struct SettingView {
     bool repentogonPending{};
     bool repentogonSaveFailed{};
     bool repentogonReloadRequired{};
-    bool dailyOnlineRequested{};
-    bool dailyOnlineAvailable{};
-    bool dailyOnlineActive{};
-    bool dailyOnlineSaveFailed{};
+    bool networkModeRequested{};
+    bool networkModeAvailable{};
+    bool networkModeActive{};
+    bool networkModeSaveFailed{};
 };
 
 enum class DisplayValue : std::uint8_t {
@@ -181,12 +196,12 @@ enum class DisplayValue : std::uint8_t {
 };
 
 [[nodiscard]] inline DisplayValue DisplayValueFor(const SettingView& view, Row row) noexcept {
-    if (row == Row::DailyChallenge) {
-        if (!view.dailyOnlineAvailable) return DisplayValue::Unavailable;
-        if (view.dailyOnlineSaveFailed) return DisplayValue::SaveFailed;
-        if (view.dailyOnlineRequested != view.dailyOnlineActive)
+    if (row == Row::NetworkMode) {
+        if (!view.networkModeAvailable) return DisplayValue::Unavailable;
+        if (view.networkModeSaveFailed) return DisplayValue::SaveFailed;
+        if (view.networkModeRequested != view.networkModeActive)
             return DisplayValue::Unavailable;
-        return view.dailyOnlineActive ? DisplayValue::On : DisplayValue::Off;
+        return view.networkModeActive ? DisplayValue::On : DisplayValue::Off;
     }
     const bool requested =
         row == Row::Console ? view.consoleRequested : view.repentogonRequested;
@@ -282,14 +297,14 @@ struct Layout {
     float paperScale;
     float textScale;
     float titleY;
-    float rowY[3];
+    float rowY[static_cast<unsigned>(Row::Count)];
     float footerY;
     float rowLeft;
     float valueRight;
 };
 
 // Keep text at native size; only the blank paper is scaled.
-inline constexpr Layout kRuntimeSettingsLayout{0.90F, 1.0F, -58.0F, {-30.0F, -7.0F, 16.0F}, 58.0F,
+inline constexpr Layout kRuntimeSettingsLayout{0.96F, 1.0F, -70.0F, {-43.0F, -22.0F, -1.0F, 20.0F}, 62.0F,
                                                -103.0F, 116.0F};
 
 } // namespace isaac::runtime::title

@@ -13,8 +13,8 @@
         "kind": "intro",
         "paragraphs": [
           "A PC mod runtime for The Binding of Isaac on Switch.",
-          "Repentance mod support is largely complete. The next focus is finding and fixing remaining bugs.",
-          "It adds the mod menu, achievement disabling on new saves, the console, and the APIs and callbacks mods need."
+          "Includes a mod menu, console, REPENTOGON support, and APIs and callbacks for mods.",
+          "Network Mode enables online play, ranked Daily Runs and leaderboards. Turn it off for Daily practice with mods."
         ]
       },
       {
@@ -48,7 +48,7 @@
           "QQ group: 1124953430",
           "Discord: discord.gg/JMQc2jMsve",
           "Include runtime and mod versions, steps to reproduce, and video or logs when reporting a problem.",
-          "Online Daily Runs use a personal server. No uptime or longevity guarantees. Enjoy it while it lasts! (・ω・)"
+          "I provide the online service personally. Its stability and continued availability are not guaranteed."
         ]
       }
     ],
@@ -77,8 +77,8 @@
         "kind": "intro",
         "paragraphs": [
           "PC-Mod-Kompatibilität für The Binding of Isaac auf Switch.",
-          "Repentance-Mods werden weitgehend unterstützt. Jetzt geht es vor allem um mögliche Fehler.",
-          "Mit Mod-Menü, Erfolgssperre bei neuen Spielständen, Konsole sowie APIs und Callbacks für Mods."
+          "Mit Mod-Menü, Konsole, REPENTOGON sowie APIs und Callbacks für Mods.",
+          "Der Netzwerkmodus ermöglicht Online-Spiel, gewertete Tagesläufe und Ranglisten. Ohne ihn ist das Training mit Mods möglich."
         ]
       },
       {
@@ -112,7 +112,7 @@
           "QQ-Gruppe: 1124953430",
           "Discord: discord.gg/JMQc2jMsve",
           "Bei Fehlern Versionen der Schicht und Mods, Schritte zum Nachstellen sowie Videos oder Logs angeben.",
-          "Online-Tagesläufe: privater Server, keine Garantie für Stabilität oder Laufzeit. Spielt, solange es geht! (・ω・)"
+          "Ich betreibe den Online-Dienst privat. Stabilität und Weiterbetrieb sind nicht garantiert."
         ]
       }
     ],
@@ -141,8 +141,8 @@
         "kind": "intro",
         "paragraphs": [
           "Capa de compatibilidad con mods de PC para The Binding of Isaac en Switch.",
-          "El soporte de mods de Repentance está casi completo. Ahora toca encontrar y corregir posibles errores.",
-          "Incluye menú de mods, logros desactivados en partidas nuevas, consola, API y callbacks para mods."
+          "Incluye menú de mods, consola, REPENTOGON, API y callbacks para mods.",
+          "El modo en línea permite jugar en red, competir en retos diarios y consultar clasificaciones. Desactívalo para practicar con mods."
         ]
       },
       {
@@ -176,7 +176,7 @@
           "Grupo QQ: 1124953430",
           "Discord: discord.gg/JMQc2jMsve",
           "Indica las versiones de la capa y los mods, pasos para reproducir el fallo, vídeos o registros.",
-          "Retos diarios en línea: servidor personal, sin garantía de estabilidad ni continuidad. ¡Juega mientras dure! (・ω・)"
+          "Presto el servicio en línea a título personal. No garantizo su estabilidad ni continuidad."
         ]
       }
     ],
@@ -205,8 +205,8 @@
         "kind": "intro",
         "paragraphs": [
           "Compatibilité avec les mods PC de The Binding of Isaac sur Switch.",
-          "Le support des mods Repentance est presque complet. La suite vise surtout les bugs restants.",
-          "Ajoute menu des mods, succès désactivés sur les nouvelles sauvegardes, console, API et callbacks."
+          "Inclut le menu des mods, la console, REPENTOGON, ainsi que des API et des callbacks pour les mods.",
+          "Le mode en ligne donne accès au multijoueur, aux défis du jour classés et aux classements. Désactivez-le pour vous entraîner avec des mods."
         ]
       },
       {
@@ -240,7 +240,7 @@
           "Groupe QQ : 1124953430",
           "Discord : discord.gg/JMQc2jMsve",
           "Indiquez les versions de la couche et des mods, les étapes de reproduction, des vidéos ou des journaux.",
-          "Défis du jour en ligne : serveur perso, sans garantie de stabilité ni de durée. Jouez tant que ça dure ! (・ω・)"
+          "Je fournis le service en ligne à titre personnel. Sa stabilité et sa continuité ne sont pas garanties."
         ]
       }
     ],
@@ -269,8 +269,8 @@
         "kind": "intro",
         "paragraphs": [
           "Switch版「The Binding of Isaac」でPC版MODを動かす互換レイヤーです。",
-          "RepentanceのMOD実行機能はほぼ揃いました。今後は主に、残っている可能性のある不具合を見つけて修正します。",
-          "MODメニュー、新規セーブでの実績無効化、コンソール、MODに必要なAPIとコールバックを補っています。"
+          "MODメニュー、コンソール、REPENTOGON、MOD用のAPIとコールバックを提供します。",
+          "オンラインモードではマルチプレイ、公式デイリーラン、ランキングが利用できます。オフにするとMODを使ってデイリーランを練習できます。"
         ]
       },
       {
@@ -304,7 +304,7 @@
           "QQグループ：1124953430",
           "Discord：discord.gg/JMQc2jMsve",
           "報告には互換レイヤーとMODのバージョン、再現手順、動画やログを添えてください。",
-          "デイリーランのオンライン機能は個人サーバーで提供しています。安定性や継続運営は保証できません。遊べるうちにどうぞ (・ω・)"
+          "オンラインサービスは私個人が提供します。安定性や継続提供は保証できません。"
         ]
       }
     ],
@@ -333,8 +333,8 @@
         "kind": "intro",
         "paragraphs": [
           "Switch판 The Binding of Isaac에서 PC 모드를 실행하기 위한 호환 계층입니다.",
-          "Repentance 모드 실행 기능은 거의 갖춰졌습니다. 앞으로는 남아 있을 수 있는 버그를 찾고 수정하는 데 집중합니다.",
-          "모드 메뉴, 새 저장 파일의 도전 과제 비활성화, 콘솔과 모드에 필요한 API 및 콜백을 보완했습니다."
+          "모드 메뉴, 콘솔, REPENTOGON과 모드용 API 및 콜백을 제공합니다.",
+          "온라인 모드에서 멀티플레이, 정식 일일 도전, 순위표를 이용할 수 있습니다. 끄면 모드와 함께 일일 도전을 연습할 수 있습니다."
         ]
       },
       {
@@ -368,7 +368,7 @@
           "QQ 그룹: 1124953430",
           "Discord: discord.gg/JMQc2jMsve",
           "제보 시 호환 계층과 모드 버전, 재현 절차, 영상이나 로그를 첨부해 주세요.",
-          "온라인 일일 도전은 개인 서버를 사용합니다. 안정성과 장기 운영은 보장할 수 없어요. 할 수 있을 때 즐겨요 (・ω・)"
+          "온라인 서비스는 제가 개인적으로 제공합니다. 안정성과 지속적인 제공을 보장하지 않습니다."
         ]
       }
     ],
@@ -397,8 +397,8 @@
         "kind": "intro",
         "paragraphs": [
           "Совместимость с ПК-модами The Binding of Isaac на Switch.",
-          "Поддержка модов Repentance почти завершена. Главное теперь — найти и исправить возможные ошибки.",
-          "Добавлены меню модов, запрет достижений на новых сохранениях, консоль, API и обратные вызовы для модов."
+          "Включает меню модов, консоль, REPENTOGON, API и обратные вызовы для модов.",
+          "Сетевой режим даёт доступ к онлайн-игре, зачётным ежедневным забегам и рейтингам. Отключите его для тренировки с модами."
         ]
       },
       {
@@ -432,7 +432,7 @@
           "Группа QQ: 1124953430",
           "Discord: discord.gg/JMQc2jMsve",
           "Укажите версии слоя и модов, шаги воспроизведения, приложите видео или журналы.",
-          "Ежедневные забеги онлайн: личный сервер, без гарантий стабильности и срока работы. Играйте, пока можно! (・ω・)"
+          "Я предоставляю сетевой сервис лично. Его стабильность и дальнейшая доступность не гарантируются."
         ]
       }
     ],

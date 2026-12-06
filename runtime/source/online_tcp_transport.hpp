@@ -3,14 +3,112 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string_view>
 
 namespace isaac::runtime::online_tcp {
 
 inline constexpr std::size_t kMaximumLineBytes = 256;
+inline constexpr std::size_t kMaximumConfiguredLineBytes = 512;
 inline constexpr std::size_t kReceiveCapacity = 4096;
 inline constexpr std::size_t kSendCapacity = 4096;
 inline constexpr std::size_t kMaximumPollOperations = 8;
+inline constexpr std::int64_t kRttPingIntervalMilliseconds = 4000;
+inline constexpr std::int64_t kRttFreshnessMilliseconds = 8000;
+inline constexpr std::uint32_t kMaximumCompletedRttMilliseconds = 60000;
+
+enum class RttStatus : std::uint8_t {
+    Missing,
+    Fresh,
+    Expired,
+    Invalid,
+};
+
+enum class RttQuality : std::uint8_t {
+    Green,
+    Yellow,
+    Red,
+};
+
+struct RttSnapshot {
+    std::uint32_t milliseconds{};
+    RttStatus status{RttStatus::Missing};
+    RttQuality quality{RttQuality::Red};
+    std::int64_t measured_at{};
+};
+
+[[nodiscard]] constexpr RttQuality ClassifyRtt(
+    std::uint32_t milliseconds) noexcept {
+    if (milliseconds < 64)
+        return RttQuality::Green;
+    if (milliseconds < 128)
+        return RttQuality::Yellow;
+    return RttQuality::Red;
+}
+
+[[nodiscard]] constexpr bool ElapsedMilliseconds(
+    std::int64_t now,
+    std::int64_t earlier,
+    std::int64_t& elapsed) noexcept {
+    if (now < earlier)
+        return false;
+    const auto distance =
+        static_cast<std::uint64_t>(now) -
+        static_cast<std::uint64_t>(earlier);
+    if (distance > static_cast<std::uint64_t>(
+                       std::numeric_limits<std::int64_t>::max()))
+        return false;
+    elapsed = static_cast<std::int64_t>(distance);
+    return true;
+}
+
+class RttTracker {
+public:
+    void Reset() noexcept {
+        *this = {};
+    }
+
+    void Record(std::uint32_t milliseconds,
+                std::int64_t measured_at) noexcept {
+        if (milliseconds > kMaximumCompletedRttMilliseconds) {
+            MarkInvalid();
+            return;
+        }
+        milliseconds_ = milliseconds;
+        measured_at_ = measured_at;
+        has_sample_ = true;
+        invalid_ = false;
+    }
+
+    void MarkInvalid() noexcept {
+        milliseconds_ = 0;
+        has_sample_ = false;
+        invalid_ = true;
+    }
+
+    [[nodiscard]] RttSnapshot Snapshot(std::int64_t now) const noexcept {
+        if (invalid_)
+            return {0, RttStatus::Invalid, RttQuality::Red,
+                    measured_at_};
+        if (!has_sample_)
+            return {};
+
+        std::int64_t age = 0;
+        if (!ElapsedMilliseconds(now, measured_at_, age))
+            return {0, RttStatus::Invalid, RttQuality::Red, measured_at_};
+        if (age >= kRttFreshnessMilliseconds)
+            return {milliseconds_, RttStatus::Expired, RttQuality::Red,
+                    measured_at_};
+        return {milliseconds_, RttStatus::Fresh,
+                ClassifyRtt(milliseconds_), measured_at_};
+    }
+
+private:
+    std::uint32_t milliseconds_{};
+    std::int64_t measured_at_{};
+    bool has_sample_{};
+    bool invalid_{};
+};
 
 inline constexpr int kAddressFamilyIpv4 = 2;
 inline constexpr int kSocketStream = 1;
@@ -153,6 +251,10 @@ public:
     }
 
     // The game-owned nn::socket service must already be initialized.
+    void UseConfiguredProtocol(bool enabled) noexcept {
+        line_limit_ = enabled ? kMaximumConfiguredLineBytes : kMaximumLineBytes;
+    }
+
     [[nodiscard]] StartResult Start(Endpoint endpoint) noexcept {
         if (endpoint.port == 0)
             return StartResult::InvalidEndpoint;
@@ -237,7 +339,7 @@ public:
             return QueueResult::NotConnected;
         if (line.empty())
             return QueueResult::Empty;
-        if (line.size() > kMaximumLineBytes)
+        if (line.size() > line_limit_)
             return QueueResult::TooLong;
         for (const char character : line) {
             const auto byte = static_cast<std::uint8_t>(character);
@@ -264,7 +366,7 @@ public:
             ++framed_bytes;
         if (framed_bytes == receive_size_)
             return PopResult::NoLine;
-        if (framed_bytes > kMaximumLineBytes)
+        if (framed_bytes > line_limit_)
             return ProtocolFail();
 
         const bool trim_carriage_return =
@@ -451,7 +553,7 @@ private:
                 return false;
             }
             ++line_bytes;
-            if (line_bytes > kMaximumLineBytes)
+            if (line_bytes > line_limit_)
                 return false;
         }
         return true;
@@ -518,6 +620,7 @@ private:
     SocketBackend& backend_;
     std::array<std::uint8_t, kSendCapacity> send_storage_{};
     std::array<std::uint8_t, kReceiveCapacity> receive_storage_{};
+    std::size_t line_limit_{kMaximumLineBytes};
     std::size_t send_head_{};
     std::size_t send_size_{};
     std::size_t receive_head_{};

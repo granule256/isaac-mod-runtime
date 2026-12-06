@@ -71,6 +71,8 @@
 
 构建需要 Python、Docker、相应 C++ 交叉工具链及自行准备的受支持游戏原件输入。参数与构建目标见 [`runtime/Makefile`](runtime/Makefile)。完整运行时还需要与源码和公告资源匹配的 `NOTICE_GUARD_ARCHIVE`；该模块的内部实现未包含在本仓库中。Lua 宿主集成测试需要匹配宿主平台的 `NOTICE_GUARD_HOST_ARCHIVE`。
 
+此仓库包含联机客户端，不包含联机服务端或预配置的服务地址。仅使用公开源码构建时，不能直接连接项目的联机服务。
+
 ## 许可与致谢
 
 本仓库公开源码按 [GPL-2.0](LICENSE) 发布。原创部分版权署名为 **Copyright (C) 2026 granule256**；第三方文件保留原始版权和许可证。
@@ -165,6 +167,8 @@ python3 tools/runtime_perf_capture.py --elf runtime.elf --seconds 8 --output sam
 ```
 
 If NXC is not on Python's module path, pass `--nxc-package` with its zipapp or package directory. The tool verifies the runtime before requesting game-thread snapshots; it does not change clocks or mod settings. The default reports totals and GC counters without per-callback attribution overhead. Add `--callback-details` for callback owners, rates, coverage and overflow; this enables a bounded profiling window and restores the default afterward, with automatic expiry if the tool exits unexpectedly. Its instrumented FPS is not an uninstrumented benchmark. Nested timings are inclusive, not additive CPU usage. Full API-handler timings require a build with `PERF_API_WRAPPER=1`; production defaults retain only explicitly instrumented subpaths. Presentation FPS is included when the SaltyNX counter is available.
+
+This repository includes the online client, but not the server or its configured endpoints. Builds from the public source alone cannot connect to the project’s online services out of the box.
 
 ## License and credits
 

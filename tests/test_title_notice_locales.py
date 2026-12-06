@@ -17,7 +17,7 @@ class TitleNoticeLocaleTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.catalogs = b.load_catalogs(ROOT / 'tools/title_notice_content.json')
-        chars = set(json.dumps(cls.catalogs, ensure_ascii=False)) | set('0123456789/A?')
+        chars = set(json.dumps((cls.catalogs, b.GUIDE_COPY), ensure_ascii=False)) | set('0123456789/A?')
         cls.font = b.Font(13, {ord(c): b.Glyph(0, 0, 2, 3, 0, 0, 4) for c in chars if c != '\n'},
                           b.Image(2, 3, bytearray([255] * 24)))
         cls.paper = b.PaperArt(b.Image(336, 216, bytearray([230, 220, 225, 255] * (336 * 216))),
@@ -107,7 +107,7 @@ class TitleNoticeLocaleTests(unittest.TestCase):
                     self.assertEqual(anm.find('./Content/Spritesheets/Spritesheet').get('Path'), f'nnotice_{code}.pcx')
                     self.assertTrue(path.with_suffix('.pcx').is_file())
                     self.assertEqual(len(anm.findall('./Animations/Animation')),
-                                     int(count) * 5 + 7 + len(b.SETTINGS_FRAMES))
+                                 int(count) * 5 + 7 + len(b.SETTINGS_FRAMES) + len(b.GUIDE_COPY[code if code == 'zh' else 'en']['pages']))
                     for frame in anm.findall('.//LayerAnimation/Frame'):
                         a = frame.attrib
                         self.assertLessEqual(int(a['XCrop']) + int(a['Width']), locale['atlas_width'])

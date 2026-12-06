@@ -188,6 +188,58 @@ int Requests() {
     CHECK(request.method == account::Method::Get);
 
     CHECK(account::BuildRequest(
+              &request, account::Operation::SendGameInvite, "Bob_Net", {},
+              session.token.data(), 0, "ABC234") == account::BuildResult::Ok);
+    CHECK(std::string_view(request.Path()) == account::kGameInvitesPath);
+    CHECK(request.method == account::Method::Post);
+    CHECK(request.authenticated);
+    CHECK(request.Body() ==
+          "{\"username\":\"Bob_Net\",\"room_code\":\"ABC234\"}");
+
+    CHECK(account::BuildRequest(
+              &request, account::Operation::ListGameInvites, {}, {},
+              session.token.data()) == account::BuildResult::Ok);
+    CHECK(std::string_view(request.Path()) == account::kGameInvitesPath);
+    CHECK(request.method == account::Method::Get);
+    CHECK(request.Body().empty());
+
+    CHECK(account::BuildRequest(
+              &request, account::Operation::AcceptGameInvite, {}, {},
+              session.token.data(), 31) == account::BuildResult::Ok);
+    CHECK(std::string_view(request.Path()) ==
+          "/v1/netplay/game-invites/31/accept");
+    CHECK(request.method == account::Method::Post);
+    CHECK(request.Body().empty());
+
+    for (const std::string_view code : {
+             std::string_view{}, std::string_view("ABC23"),
+             std::string_view("ABC2345"), std::string_view("abc234"),
+             std::string_view("ABC 34"), std::string_view("ABC\n34")}) {
+        CHECK(account::BuildRequest(
+                  &request, account::Operation::SendGameInvite, "Bob_Net", {},
+                  session.token.data(), 0, code) ==
+              account::BuildResult::InvalidRoomCode);
+    }
+
+    CHECK(account::BuildRequest(
+              &request, account::Operation::RequestHostLobbyGrant, {}, {},
+              session.token.data()) == account::BuildResult::Ok);
+    CHECK(std::string_view(request.Path()) ==
+          "/v1/netplay/lobby-grant?host=true");
+    CHECK(request.method == account::Method::Post);
+    CHECK(request.authenticated);
+    CHECK(request.Body() == "{}");
+
+    CHECK(account::BuildRequest(
+              &request, account::Operation::RequestFriendRoomGrant, {}, {},
+              session.token.data()) == account::BuildResult::Ok);
+    CHECK(std::string_view(request.Path()) ==
+          "/v1/netplay/friend-rooms");
+    CHECK(request.method == account::Method::Get);
+    CHECK(request.authenticated);
+    CHECK(request.Body().empty());
+
+    CHECK(account::BuildRequest(
               &request, account::Operation::AcceptInvite, {}, {},
               session.token.data(), 0) ==
           account::BuildResult::InvalidInviteId);
@@ -296,6 +348,106 @@ int Responses() {
     CHECK(response.friends[1].account.id == 7);
     CHECK(std::strcmp(response.friends[1].account.username.data(), "Bob_Net") == 0);
     CHECK(response.friends[1].since == 1700000004);
+
+    CHECK(envelope.Assign(
+        201,
+        "{\"invitation\":{\"id\":31,"
+        "\"sender\":{\"id\":42,\"username\":\"Alice_Net\"},"
+        "\"room_code\":\"ABC234\",\"expires_at\":1700000300}}"));
+    CHECK(account::ParseResponse(
+              account::Operation::SendGameInvite, envelope, &response) ==
+          account::ParseResult::Success);
+    CHECK(response.has_game_invite);
+    CHECK(response.game_invite.id == 31);
+    CHECK(response.game_invite.sender.id == 42);
+    CHECK(std::strcmp(response.game_invite.room_code.data(), "ABC234") == 0);
+    CHECK(response.game_invite.expires_at == 1700000300);
+
+    CHECK(envelope.Assign(
+        200,
+        "{\"invitations\":["
+        "{\"id\":32,\"sender\":{\"id\":7,\"username\":\"Bob_Net\"},"
+        "\"room_code\":\"XYZ789\",\"expires_at\":1700000301}]}"));
+    CHECK(account::ParseResponse(
+              account::Operation::ListGameInvites, envelope, &response) ==
+          account::ParseResult::Success);
+    CHECK(response.game_invite_count == 1);
+    CHECK(response.game_invites[0].id == 32);
+    CHECK(response.game_invites[0].sender.id == 7);
+    CHECK(std::strcmp(response.game_invites[0].room_code.data(), "XYZ789") == 0);
+
+    CHECK(envelope.Assign(
+        200,
+        "{\"invitation\":{\"id\":32,"
+        "\"sender\":{\"id\":7,\"username\":\"Bob_Net\"},"
+        "\"room_code\":\"XYZ789\",\"expires_at\":1700000301}}"));
+    CHECK(account::ParseResponse(
+              account::Operation::AcceptGameInvite, envelope, &response) ==
+          account::ParseResult::Success);
+    CHECK(response.has_game_invite);
+    CHECK(response.game_invite.id == 32);
+    CHECK(std::strcmp(response.game_invite.room_code.data(), "XYZ789") == 0);
+
+    CHECK(envelope.Assign(
+        200,
+        "{\"grant\":\"host.payload_signature-01\","
+        "\"expires_at\":1700000400}"));
+    CHECK(account::ParseResponse(
+              account::Operation::RequestHostLobbyGrant, envelope,
+              &response) == account::ParseResult::Success);
+    CHECK(response.has_lobby_grant);
+    CHECK(std::strcmp(response.lobby_grant.token.data(),
+                      "host.payload_signature-01") == 0);
+    CHECK(response.lobby_grant.expires_at == 1700000400);
+
+    CHECK(envelope.Assign(
+        200,
+        "{\"grant\":\"friends.payload_signature-02\","
+        "\"expires_at\":1700000401}"));
+    CHECK(account::ParseResponse(
+              account::Operation::RequestFriendRoomGrant, envelope,
+              &response) == account::ParseResult::Success);
+    CHECK(response.has_lobby_grant);
+    CHECK(std::strcmp(response.lobby_grant.token.data(),
+                      "friends.payload_signature-02") == 0);
+    CHECK(response.lobby_grant.expires_at == 1700000401);
+
+    const std::string maximum_grant =
+        std::string(account::kMaximumLobbyGrantBytes - 2, 'A') + ".B";
+    CHECK(maximum_grant.size() == account::kMaximumLobbyGrantBytes);
+    const std::string maximum_body =
+        "{\"grant\":\"" + maximum_grant +
+        "\",\"expires_at\":1700000401}";
+    CHECK(envelope.Assign(200, maximum_body));
+    CHECK(account::ParseResponse(
+              account::Operation::RequestFriendRoomGrant, envelope,
+              &response) == account::ParseResult::Success);
+    CHECK(std::string_view(response.lobby_grant.token.data()).size() ==
+          account::kMaximumLobbyGrantBytes);
+
+    for (const std::string& grant : {
+             std::string("missing-separator"),
+             std::string("two.separators.bad"),
+             std::string("bad@separator.a"),
+             std::string(account::kMaximumLobbyGrantBytes - 1, 'A') +
+                 ".B"}) {
+        const std::string body =
+            "{\"grant\":\"" + grant +
+            "\",\"expires_at\":1700000401}";
+        CHECK(envelope.Assign(200, body));
+        CHECK(account::ParseResponse(
+                  account::Operation::RequestFriendRoomGrant, envelope,
+                  &response) == account::ParseResult::Malformed);
+    }
+
+    CHECK(envelope.Assign(
+        503,
+        "{\"error\":{\"code\":\"lobby_discovery_unavailable\","
+        "\"message\":\"friend-room discovery is unavailable\"}}"));
+    CHECK(account::ParseResponse(
+              account::Operation::RequestFriendRoomGrant, envelope,
+              &response) == account::ParseResult::RemoteError);
+    CHECK(response.error == account::ErrorCode::LobbyUnavailable);
 
     CHECK(envelope.Assign(
         401,

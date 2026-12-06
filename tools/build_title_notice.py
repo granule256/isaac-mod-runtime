@@ -32,14 +32,15 @@ DEFAULT_UI = {"entry": "兼容层说明", "footer_locked": "请先读完 | L/R �
 DEFAULT_SETTINGS_UI = {
     "entry": "Runtime Settings", "header": "Runtime Settings",
     "console": "Console", "repentogon": "REPENTOGON",
-    "daily_challenge": "Daily Challenge",
+    "network_mode": "Network Mode",
+    "guide": "How to play", "view": "View", "guide_help": "Console, REPENTOGON and Network Mode.",
     "footer": "A: toggle  B: close",
     "on": "On", "off": "Off",
     "offline": "Offline", "online": "Online",
     "on_saving": "On - saving", "off_saving": "Off - saving",
     "on_reload": "On - restart required", "off_reload": "Off - restart required",
     "save_failed": "Save failed", "unavailable": "Unavailable",
-    "daily_help": "Online uses the service; offline stays local.",
+    "network_help": "Off: Daily practice with mods.",
 }
 SETTINGS_UI = {
     "en": DEFAULT_SETTINGS_UI,
@@ -66,7 +67,9 @@ SETTINGS_UI = {
            "header": "Настройки среды", "console": "Консоль",
            "footer": "A: переключить  B: закрыть"},
     "zh": {**DEFAULT_SETTINGS_UI, "entry": "兼容层设置", "header": "兼容层设置",
-           "console": "控制台", "repentogon": "忏悔龙扩展", "footer": "A 切换  B 关闭",
+           "console": "控制台", "repentogon": "忏悔龙扩展",
+           "network_mode": "联网模式", "network_help": "关闭后可带模组进行每日练习。", "footer": "A 确认  B 关闭",
+           "guide": "使用说明", "view": "查看", "guide_help": "控制台、忏悔龙和联网模式。",
            "on": "开", "off": "关", "on_saving": "开（保存中）",
            "off_saving": "关（保存中）", "on_reload": "开（需重启）",
            "off_reload": "关（需重启）", "save_failed": "保存失败",
@@ -74,7 +77,7 @@ SETTINGS_UI = {
 }
 # Short focused tooltip and separate explanatory copy keep the switch compact.
 SETTINGS_HINTS = {
-    "en": ("Settings", "Up/Down: select  A: toggle  B: back", "Applies immediately in game.",
+    "en": ("Settings", "Up/Down: select  A: confirm  B: back", "Applies immediately in game.",
            "Changes apply after restarting.", "Saving...", "Currently Off; restart to apply.",
            "Currently On; restart to apply.", "Not saved. Toggle again to retry.", "Extension is not active."),
     "de": ("Einstellungen", "Hoch/Runter  A: ändern  B: zurück", "Im Spiel sofort wirksam.",
@@ -95,14 +98,14 @@ SETTINGS_HINTS = {
     "ru": ("Настройки", "Вверх/вниз  A: сменить  B: назад", "В игре применяется сразу.",
            "Изменение после перезапуска игры.", "Сохранение...", "Сейчас выкл.; нужен перезапуск.",
            "Сейчас вкл.; нужен перезапуск.", "Не сохранено. Повторите попытку.", "Расширение не активно."),
-    "zh": ("设置", "↑↓ 选择  A 切换  B 返回", "控制台在游戏中使用，切换立即生效。",
+    "zh": ("设置", "↑↓ 选择  A 确认  B 返回", "控制台在游戏中使用，切换立即生效。",
            "修改后需重新启动游戏才能生效。", "正在保存…", "当前关闭，重启游戏后应用设置。",
            "当前开启，重启游戏后应用设置。", "保存失败，请再次切换重试。", "扩展尚未启用，请检查运行环境。"),
 }
 for _code, _copy in SETTINGS_HINTS.items():
     _short, _footer, _console, _rgon, _saving, _on, _off, _failed, _unavailable = _copy
     SETTINGS_UI[_code].update(entry_short=_short, footer=_footer, console_help=_console,
-        repentogon_help=_rgon, daily_help="Online uses the service; offline stays local.",
+        repentogon_help=_rgon,
         on_saving=_saving, off_saving=_saving, on_reload=_on,
         off_reload=_off, save_failed=_failed, unavailable=_unavailable)
 
@@ -134,8 +137,48 @@ SETTINGS_FRAMES = {
     "SettingsRepentogonHelp": (336, 330, 264, 18, 0, 0),
     "SettingsDailyChallengeHelp": (336, 350, 264, 18, 0, 0),
     "SettingsFooter": (336, 370, 264, 18, 0, 0),
+    "SettingsGuideRow": (0, 180, 144, 18, 0, 0),
+    "SettingsGuideRowSelected": (148, 180, 144, 18, 0, 0),
+    "SettingsView": (0, 204, 72, 24, 0, 0),
+    "SettingsGuideHelp": (0, 232, 264, 18, 0, 0),
 }
 SETTINGS_INK = (27, 24, 21, 255)
+
+GUIDE_TOP = 400
+GUIDE_COPY = {
+    "en": {
+        "tabs": ("Console", "REPENTOGON", "Network Mode"),
+        "footer": "Left / Right: pages   B: back",
+        "pages": (
+            ("In a run, hold A + B for about 0.8 s by default.",
+             "A opens the keyboard. Confirm to run a command.",
+             "Up / Down browse history. B closes the console.",
+             "With REPENTOGON on, X cycles suggestions."),
+            ("Provides extra features that some PC mods need.",
+             "Enable REPENTOGON here, then restart the game.",
+             "Support depends on the mod and its version."),
+            ("On enables online play, ranked Daily Runs and leaderboards.",
+             "Off lets you press X in the main menu to practice with mods.",
+             "I provide the online service personally. Its stability and continued availability are not guaranteed."),
+        ),
+    },
+    "zh": {
+        "tabs": ("控制台", "忏悔龙", "联网模式"),
+        "footer": "← → 翻页   B 返回设置",
+        "pages": (
+            ("局内默认同时长按 A + B 约 0.8 秒打开控制台。",
+             "按 A 打开软键盘，确认输入后执行命令。",
+             "按 ↑ / ↓ 翻看历史命令，按 B 关闭控制台。",
+             "开启忏悔龙后，按 X 循环切换补全候选。"),
+            ("为部分 PC 模组提供运行所需的扩展功能。",
+             "在设置中开启忏悔龙，重启游戏后生效。",
+             "兼容范围因模组和版本而异。"),
+            ("开启后可联机、参加正式每日挑战和查看榜单。",
+             "关闭后可在主菜单按 X，带模组直接进入每日练习。",
+             "联机服务由我个人提供，无法保证稳定性，也无法保证长期持续提供。"),
+        ),
+    },
+}
 
 RESOURCE_ROOT = Path("atmosphere/contents/010021C000B6A000/romfs/rp_patch")
 INK = (49, 36, 32, 255)
@@ -396,6 +439,10 @@ def make_anm2(page_count: int, support_y: int, settings_y: int,
     animation("Dim", (60, support_y + 62, 1, 1, 0, 0), idle, alpha=140)
     for name, (x, y, width, height, px, py) in SETTINGS_FRAMES.items():
         animation(name, (x, settings_y + y, width, height, px, py), idle)
+    for index in range(len(GUIDE_COPY["en"]["pages"])):
+        animation(f"SettingsGuide_{index}", ((index % 2) * PAPER_WIDTH,
+            settings_y + GUIDE_TOP + (index // 2) * PAPER_HEIGHT,
+            PAPER_WIDTH, PAPER_HEIGHT, PAPER_WIDTH // 2, PAPER_HEIGHT // 2), idle)
     ET.indent(actor, space="  ")
     return ET.tostring(actor, encoding="utf-8", xml_declaration=True) + b"\n"
 
@@ -413,10 +460,11 @@ def validate_labels(content: dict, font: Font) -> None:
     settings_ui = {**DEFAULT_SETTINGS_UI, **content.get("settings_ui", {})}
     labels.extend((settings_ui[key], limit, f"settings {key}") for key, limit in (
         ("entry", 192), ("entry_short", 184), ("header", 256), ("console", 104),
-        ("repentogon", 136), ("daily_challenge", 136), ("footer", 256),
+        ("repentogon", 136), ("network_mode", 136), ("footer", 256),
         ("on", 40), ("off", 40), ("online", 64), ("offline", 64),
         ("console_help", 256), ("repentogon_help", 256), ("on_saving", 256),
-        ("daily_help", 256),
+        ("network_help", 256),
+        ("guide", 136), ("view", 56), ("guide_help", 256),
         ("off_saving", 256), ("on_reload", 256), ("off_reload", 256),
         ("save_failed", 256), ("unavailable", 256)))
     for text, limit, name in labels:
@@ -426,6 +474,30 @@ def validate_labels(content: dict, font: Font) -> None:
     # These invariant symbols are also painted into the atlas.
     font.width("0123456789/A?")
 
+    settings_guide_lines(content, font)
+
+
+def settings_guide_lines(content: dict, font: Font) -> list[list[tuple[str, int]]]:
+    language = content.get("language", "en")
+    copy = GUIDE_COPY.get(language, GUIDE_COPY["en"])
+    font.width(copy["footer"])
+    for tab in copy["tabs"]:
+        if font.width(tab) > 96:
+            raise ValueError(f"settings guide tab too wide: {tab}")
+    pages = []
+    for paragraphs in copy["pages"]:
+        y = 66
+        lines = []
+        for paragraph in paragraphs:
+            for line in wrap_text(paragraph, font, 284, prefer_words=language != "zh"):
+                lines.append((line, y))
+                y += font.line_height
+            y += 5
+        if y - 5 > 183:
+            raise ValueError(f"settings guide body too tall for {language}")
+        pages.append(lines)
+    return pages
+
 
 def render_asset(content: dict, font: Font, basename: str = "nnotice",
                  paper_art: PaperArt | None = None) -> tuple[dict, bytes, bytes]:
@@ -433,8 +505,8 @@ def render_asset(content: dict, font: Font, basename: str = "nnotice",
     pages = paginate(content, font)
     support_y = ((len(pages) + 1) // 2) * PAPER_HEIGHT
     settings_y = support_y + 65
-    atlas = Image(672, settings_y + 400,
-                  bytearray(672 * (settings_y + 400) * 4))
+    atlas_height = settings_y + GUIDE_TOP + 2 * PAPER_HEIGHT
+    atlas = Image(672, atlas_height, bytearray(672 * atlas_height * 4))
     for index, lines in enumerate(pages):
         x, y = (index % 2) * PAPER_WIDTH, (index // 2) * PAPER_HEIGHT
         (paper_art.paint if paper_art else paper)(atlas, x, y, PAPER_WIDTH, PAPER_HEIGHT)
@@ -516,7 +588,7 @@ def render_asset(content: dict, font: Font, basename: str = "nnotice",
         tx = x + (width - font.width(text)) // 2 if name not in (
             "SettingsConsole", "SettingsConsoleSelected", "SettingsRepentogon",
             "SettingsRepentogonSelected", "SettingsDailyChallenge",
-            "SettingsDailyChallengeSelected") else x + 3
+            "SettingsDailyChallengeSelected", "SettingsGuideRow", "SettingsGuideRowSelected") else x + 3
         ty = settings_y + y + (height - font.line_height) // 2
         color = MUTED if muted else SETTINGS_INK
         draw_text(atlas, font, text, tx, ty, color)
@@ -526,11 +598,12 @@ def render_asset(content: dict, font: Font, basename: str = "nnotice",
     label("SettingsTooltip", "entry_short", bold=True, prefix="A  ")
     label("SettingsHeader", "header", bold=True)
     for name, key in (("SettingsConsole", "console"), ("SettingsRepentogon", "repentogon"),
-                      ("SettingsDailyChallenge", "daily_challenge")):
+                      ("SettingsDailyChallenge", "network_mode"), ("SettingsGuideRow", "guide")):
         label(name, key, muted=True)
         label(name + "Selected", key, bold=True)
     for name, key in (("SettingsOn", "on"), ("SettingsOff", "off"),
-                      ("SettingsOnline", "online"), ("SettingsOffline", "offline")):
+                      ("SettingsOnline", "online"), ("SettingsOffline", "offline"),
+                      ("SettingsView", "view")):
         x, y, width, height, _, _ = SETTINGS_FRAMES[name]
         # Brackets use the same ink as the selection arrow and stay close to the label.
         for bx in (x + 3, x + width - 5):
@@ -543,9 +616,28 @@ def render_asset(content: dict, font: Font, basename: str = "nnotice",
                       ("OnReload", "on_reload"), ("OffReload", "off_reload"),
                       ("SaveFailed", "save_failed"), ("Unavailable", "unavailable"),
                       ("ConsoleHelp", "console_help"), ("RepentogonHelp", "repentogon_help"),
-                      ("DailyChallengeHelp", "daily_help"),
+                      ("DailyChallengeHelp", "network_help"),
+                      ("GuideHelp", "guide_help"),
                       ("Footer", "footer")):
         label("Settings" + name, key, muted=name == "Footer")
+    copy = GUIDE_COPY.get(content.get("language"), GUIDE_COPY["en"])
+    for index, lines in enumerate(settings_guide_lines(content, font)):
+        x = (index % 2) * PAPER_WIDTH
+        y = settings_y + GUIDE_TOP + (index // 2) * PAPER_HEIGHT
+        paint(atlas, x, y, PAPER_WIDTH, PAPER_HEIGHT)
+        header = settings_ui["guide"]
+        draw_text(atlas, font, header, x + (PAPER_WIDTH - font.width(header)) // 2, y + 19, SETTINGS_INK)
+        for tab_index, tab in enumerate(copy["tabs"]):
+            width = font.width(tab)
+            left = x + 64 + tab_index * 104 - width // 2
+            active = tab_index == index
+            draw_text(atlas, font, tab, left, y + 43, RED if active else MUTED)
+            if active:
+                rectangle(atlas, left, y + 59, width, 1, RED)
+        for line, line_y in lines:
+            draw_text(atlas, font, line, x + 26, y + line_y, SETTINGS_INK)
+        footer = copy["footer"]
+        draw_text(atlas, font, footer, x + (PAPER_WIDTH - font.width(footer)) // 2, y + 188, MUTED)
     if max(atlas.width, atlas.height) > 4096:
         raise ValueError("title notice atlas exceeds 4096px")
     pcx, anm2 = encode_pcx(atlas), make_anm2(len(pages), support_y, settings_y, basename)

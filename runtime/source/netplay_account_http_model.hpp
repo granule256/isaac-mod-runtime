@@ -26,6 +26,14 @@ inline constexpr char kIncomingInvitesPath[] =
 inline constexpr char kInviteAcceptPrefix[] = "/v1/netplay/invites/";
 inline constexpr char kInviteAcceptSuffix[] = "/accept";
 inline constexpr char kFriendsPath[] = "/v1/netplay/friends";
+inline constexpr char kGameInvitesPath[] = "/v1/netplay/game-invites";
+inline constexpr char kGameInviteAcceptPrefix[] =
+    "/v1/netplay/game-invites/";
+inline constexpr char kGameInviteAcceptSuffix[] = "/accept";
+inline constexpr char kHostLobbyGrantPath[] =
+    "/v1/netplay/lobby-grant?host=true";
+inline constexpr char kFriendRoomGrantPath[] =
+    "/v1/netplay/friend-rooms";
 
 inline constexpr std::size_t kMinimumPasswordCharacters = 8;
 inline constexpr std::size_t kMaximumPasswordCharacters = 256;
@@ -38,6 +46,7 @@ inline constexpr std::size_t kMaximumAuthorizationBytes =
 inline constexpr std::size_t kMaximumErrorCodeBytes = 64;
 inline constexpr std::size_t kMaximumErrorMessageBytes = 256;
 inline constexpr std::size_t kMaximumSocialItems = 32;
+inline constexpr std::size_t kMaximumLobbyGrantBytes = 480;
 
 enum class Operation : std::uint8_t {
     Register,
@@ -49,6 +58,11 @@ enum class Operation : std::uint8_t {
     ListIncomingInvites,
     AcceptInvite,
     ListFriends,
+    SendGameInvite,
+    ListGameInvites,
+    AcceptGameInvite,
+    RequestHostLobbyGrant,
+    RequestFriendRoomGrant,
 };
 
 enum class Method : std::uint8_t {
@@ -63,6 +77,7 @@ enum class BuildResult : std::uint8_t {
     InvalidPassword,
     InvalidToken,
     InvalidInviteId,
+    InvalidRoomCode,
     BodyTooLarge,
 };
 
@@ -87,6 +102,7 @@ enum class ErrorCode : std::uint8_t {
     FriendshipExists,
     ServerBusy,
     InternalError,
+    LobbyUnavailable,
     Unknown,
 };
 
@@ -116,6 +132,18 @@ struct InviteSummary {
 struct FriendSummary {
     Account account{};
     std::int64_t since{};
+};
+
+struct GameInvite {
+    std::uint64_t id{};
+    Account sender{};
+    std::array<char, 7> room_code{};
+    std::int64_t expires_at{};
+};
+
+struct LobbyGrant {
+    std::array<char, kMaximumLobbyGrantBytes + 1> token{};
+    std::int64_t expires_at{};
 };
 
 struct ResponseEnvelope {
@@ -160,12 +188,52 @@ struct Response {
     std::int64_t friend_since{};
     std::uint64_t friend_count{};
     std::array<FriendSummary, kMaximumSocialItems> friends{};
+    bool has_game_invite{};
+    GameInvite game_invite{};
+    std::uint64_t game_invite_count{};
+    std::array<GameInvite, kMaximumSocialItems> game_invites{};
+    bool has_lobby_grant{};
+    LobbyGrant lobby_grant{};
     ErrorCode error{ErrorCode::None};
     std::array<char, kMaximumErrorCodeBytes> error_code{};
     std::array<char, kMaximumErrorMessageBytes> error_message{};
 };
 
 namespace detail {
+
+[[nodiscard]] inline bool RoomCodeValid(
+    std::string_view roomCode) noexcept {
+    if (roomCode.size() != 6) return false;
+    for (const char value : roomCode) {
+        if (!IsAsciiAlpha(value) && !IsAsciiDigit(value))
+            return false;
+        if (value >= 'a' && value <= 'z')
+            return false;
+    }
+    return true;
+}
+
+[[nodiscard]] inline bool LobbyGrantValid(
+    std::string_view grant) noexcept {
+    if (grant.empty() ||
+        grant.size() > kMaximumLobbyGrantBytes) {
+        return false;
+    }
+    bool separator = false;
+    for (const char value : grant) {
+        if (value == '.') {
+            if (separator) return false;
+            separator = true;
+            continue;
+        }
+        if (!IsAsciiAlpha(value) && !IsAsciiDigit(value) &&
+            value != '-' && value != '_') {
+            return false;
+        }
+    }
+    return separator && grant.front() != '.' &&
+           grant.back() != '.';
+}
 
 [[nodiscard]] inline bool PasswordValid(
     std::string_view password) noexcept {
@@ -727,8 +795,190 @@ private:
     return cursor.Done() && has_friends;
 }
 
+[[nodiscard]] inline bool ParseGameInviteObject(
+    JsonCursor& cursor, GameInvite& invite) noexcept {
+    if (!cursor.Take('{')) return false;
+    bool has_id = false;
+    bool has_sender = false;
+    bool has_room_code = false;
+    bool has_expires_at = false;
+    bool closed = false;
+    while (!cursor.Peek('}')) {
+        std::array<char, 24> key{};
+        if (!cursor.String(key) || !cursor.Take(':'))
+            return false;
+        const std::string_view name(key.data());
+        if (name == "id") {
+            if (has_id || !cursor.Unsigned(invite.id) ||
+                invite.id == 0) {
+                return false;
+            }
+            has_id = true;
+        } else if (name == "sender") {
+            if (has_sender || !ParseAccount(cursor, invite.sender))
+                return false;
+            has_sender = true;
+        } else if (name == "room_code") {
+            if (has_room_code ||
+                !cursor.String(invite.room_code) ||
+                !RoomCodeValid(invite.room_code.data())) {
+                return false;
+            }
+            has_room_code = true;
+        } else if (name == "expires_at") {
+            std::uint64_t value = 0;
+            if (has_expires_at || !cursor.Unsigned(value) ||
+                value > static_cast<std::uint64_t>(INT64_MAX)) {
+                return false;
+            }
+            invite.expires_at = static_cast<std::int64_t>(value);
+            has_expires_at = true;
+        } else {
+            return false;
+        }
+        if (cursor.Take(',')) {
+            if (cursor.Peek('}')) return false;
+            continue;
+        }
+        if (!cursor.Take('}'))
+            return false;
+        closed = true;
+        break;
+    }
+    if (!closed && !cursor.Take('}')) return false;
+    return has_id && has_sender && has_room_code &&
+           has_expires_at;
+}
+
+[[nodiscard]] inline bool ParseGameInvite(
+    std::string_view body, Response& response) noexcept {
+    JsonCursor cursor(body);
+    if (!cursor.Take('{')) return false;
+    bool has_invitation = false;
+    bool closed = false;
+    while (!cursor.Peek('}')) {
+        std::array<char, 24> key{};
+        if (!cursor.String(key) || !cursor.Take(':'))
+            return false;
+        if (std::string_view(key.data()) != "invitation" ||
+            has_invitation ||
+            !ParseGameInviteObject(cursor, response.game_invite)) {
+            return false;
+        }
+        has_invitation = true;
+        if (cursor.Take(',')) {
+            if (cursor.Peek('}')) return false;
+            continue;
+        }
+        if (!cursor.Take('}'))
+            return false;
+        closed = true;
+        break;
+    }
+    if (!closed && !cursor.Take('}')) return false;
+    response.has_game_invite = cursor.Done() && has_invitation;
+    return response.has_game_invite;
+}
+
+[[nodiscard]] inline bool ParseGameInvites(
+    std::string_view body, Response& response) noexcept {
+    JsonCursor cursor(body);
+    if (!cursor.Take('{')) return false;
+    bool has_invitations = false;
+    bool closed = false;
+    while (!cursor.Peek('}')) {
+        std::array<char, 24> key{};
+        if (!cursor.String(key) || !cursor.Take(':'))
+            return false;
+        if (std::string_view(key.data()) != "invitations" ||
+            has_invitations || !cursor.Take('[')) {
+            return false;
+        }
+        has_invitations = true;
+        bool array_closed = false;
+        while (!cursor.Peek(']')) {
+            if (response.game_invite_count >=
+                    response.game_invites.size() ||
+                !ParseGameInviteObject(
+                    cursor,
+                    response.game_invites[response.game_invite_count])) {
+                return false;
+            }
+            ++response.game_invite_count;
+            if (cursor.Take(',')) {
+                if (cursor.Peek(']')) return false;
+                continue;
+            }
+            if (!cursor.Take(']'))
+                return false;
+            array_closed = true;
+            break;
+        }
+        if (!array_closed && !cursor.Take(']')) return false;
+        if (cursor.Take(',')) {
+            if (cursor.Peek('}')) return false;
+            continue;
+        }
+        if (!cursor.Take('}'))
+            return false;
+        closed = true;
+        break;
+    }
+    if (!closed && !cursor.Take('}')) return false;
+    return cursor.Done() && has_invitations;
+}
+
+[[nodiscard]] inline bool ParseLobbyGrant(
+    std::string_view body, Response& response) noexcept {
+    JsonCursor cursor(body);
+    if (!cursor.Take('{')) return false;
+    bool has_grant = false;
+    bool has_expires_at = false;
+    bool closed = false;
+    while (!cursor.Peek('}')) {
+        std::array<char, 24> key{};
+        if (!cursor.String(key) || !cursor.Take(':'))
+            return false;
+        const std::string_view name(key.data());
+        if (name == "grant") {
+            if (has_grant ||
+                !cursor.String(response.lobby_grant.token) ||
+                !LobbyGrantValid(
+                    response.lobby_grant.token.data())) {
+                return false;
+            }
+            has_grant = true;
+        } else if (name == "expires_at") {
+            std::uint64_t value = 0;
+            if (has_expires_at || !cursor.Unsigned(value) ||
+                value == 0 ||
+                value > static_cast<std::uint64_t>(INT64_MAX)) {
+                return false;
+            }
+            response.lobby_grant.expires_at =
+                static_cast<std::int64_t>(value);
+            has_expires_at = true;
+        } else {
+            return false;
+        }
+        if (cursor.Take(',')) {
+            if (cursor.Peek('}')) return false;
+            continue;
+        }
+        if (!cursor.Take('}'))
+            return false;
+        closed = true;
+        break;
+    }
+    if (!closed && !cursor.Take('}')) return false;
+    response.has_lobby_grant =
+        cursor.Done() && has_grant && has_expires_at;
+    return response.has_lobby_grant;
+}
+
 [[nodiscard]] inline ErrorCode MapError(std::string_view code) noexcept {
     if (code == "invalid_request") return ErrorCode::InvalidRequest;
+    if (code == "invalid_query") return ErrorCode::InvalidRequest;
     if (code == "account_exists") return ErrorCode::AccountExists;
     if (code == "invalid_credentials") return ErrorCode::InvalidCredentials;
     if (code == "invalid_token") return ErrorCode::InvalidToken;
@@ -742,6 +992,8 @@ private:
     if (code == "friendship_exists") return ErrorCode::FriendshipExists;
     if (code == "server_busy") return ErrorCode::ServerBusy;
     if (code == "internal_error") return ErrorCode::InternalError;
+    if (code == "lobby_discovery_unavailable")
+        return ErrorCode::LobbyUnavailable;
     return ErrorCode::Unknown;
 }
 
@@ -893,6 +1145,11 @@ template <std::size_t Size>
     case Operation::ListIncomingInvites: return 200;
     case Operation::AcceptInvite: return 200;
     case Operation::ListFriends: return 200;
+    case Operation::SendGameInvite: return 201;
+    case Operation::ListGameInvites: return 200;
+    case Operation::AcceptGameInvite: return 200;
+    case Operation::RequestHostLobbyGrant: return 200;
+    case Operation::RequestFriendRoomGrant: return 200;
     }
     return 0;
 }
@@ -904,10 +1161,16 @@ template <std::size_t Size>
     std::string_view username = {},
     std::string_view password = {},
     std::string_view token = {},
-    std::uint64_t invite_id = 0) noexcept {
+    std::uint64_t invite_id = 0,
+    std::string_view room_code = {}) noexcept {
     if (!request) return BuildResult::InvalidOperation;
     *request = Request{};
     request->operation = operation;
+    if (operation != Operation::SendGameInvite &&
+        !room_code.empty()) {
+        *request = Request{};
+        return BuildResult::InvalidRoomCode;
+    }
 
     switch (operation) {
     case Operation::Register:
@@ -956,7 +1219,8 @@ template <std::size_t Size>
     case Operation::Me:
     case Operation::Logout:
     case Operation::ListIncomingInvites:
-    case Operation::ListFriends: {
+    case Operation::ListFriends:
+    case Operation::ListGameInvites: {
         if (invite_id != 0) {
             *request = Request{};
             return BuildResult::InvalidInviteId;
@@ -964,7 +1228,8 @@ template <std::size_t Size>
         request->method =
             (operation == Operation::Me ||
              operation == Operation::ListIncomingInvites ||
-             operation == Operation::ListFriends)
+             operation == Operation::ListFriends ||
+             operation == Operation::ListGameInvites)
                 ? Method::Get
                 : Method::Post;
         if (!username.empty()) {
@@ -986,6 +1251,8 @@ template <std::size_t Size>
             target = kIncomingInvitesPath;
         if (operation == Operation::ListFriends)
             target = kFriendsPath;
+        if (operation == Operation::ListGameInvites)
+            target = kGameInvitesPath;
         if (!detail::SetTarget(*request, target)) {
             *request = Request{};
             return BuildResult::BodyTooLarge;
@@ -993,6 +1260,52 @@ template <std::size_t Size>
         request->body_size = 0;
         break;
     }
+    case Operation::RequestFriendRoomGrant: {
+        if (invite_id != 0) {
+            *request = Request{};
+            return BuildResult::InvalidInviteId;
+        }
+        if (!username.empty()) {
+            *request = Request{};
+            return BuildResult::InvalidUsername;
+        }
+        if (!password.empty()) {
+            *request = Request{};
+            return BuildResult::InvalidPassword;
+        }
+        if (!detail::SetAuthorization(*request, token) ||
+            !detail::SetTarget(*request, kFriendRoomGrantPath)) {
+            *request = Request{};
+            return BuildResult::InvalidToken;
+        }
+        request->method = Method::Get;
+        break;
+    }
+    case Operation::RequestHostLobbyGrant:
+        if (invite_id != 0) {
+            *request = Request{};
+            return BuildResult::InvalidInviteId;
+        }
+        if (!username.empty()) {
+            *request = Request{};
+            return BuildResult::InvalidUsername;
+        }
+        if (!password.empty()) {
+            *request = Request{};
+            return BuildResult::InvalidPassword;
+        }
+        if (!detail::SetAuthorization(*request, token) ||
+            !detail::SetTarget(*request, kHostLobbyGrantPath)) {
+            *request = Request{};
+            return BuildResult::InvalidToken;
+        }
+        request->method = Method::Post;
+        if (!detail::Append(
+                request->body, request->body_size, "{}")) {
+            *request = Request{};
+            return BuildResult::BodyTooLarge;
+        }
+        break;
     case Operation::Search: {
         if (invite_id != 0) {
             *request = Request{};
@@ -1051,6 +1364,48 @@ template <std::size_t Size>
             return BuildResult::BodyTooLarge;
         }
         break;
+    case Operation::SendGameInvite:
+        if (invite_id != 0) {
+            *request = Request{};
+            return BuildResult::InvalidInviteId;
+        }
+        if (!ValidUsername(username)) {
+            *request = Request{};
+            return BuildResult::InvalidUsername;
+        }
+        if (!password.empty()) {
+            *request = Request{};
+            return BuildResult::InvalidPassword;
+        }
+        if (!detail::RoomCodeValid(room_code)) {
+            *request = Request{};
+            return BuildResult::InvalidRoomCode;
+        }
+        if (!detail::SetAuthorization(*request, token)) {
+            *request = Request{};
+            return BuildResult::InvalidToken;
+        }
+        if (!detail::SetTarget(*request, kGameInvitesPath)) {
+            *request = Request{};
+            return BuildResult::BodyTooLarge;
+        }
+        request->method = Method::Post;
+        if (!detail::Append(
+                request->body, request->body_size,
+                "{\"username\":\"") ||
+            !detail::AppendEscaped(
+                request->body, request->body_size, username) ||
+            !detail::Append(
+                request->body, request->body_size,
+                "\",\"room_code\":\"") ||
+            !detail::Append(
+                request->body, request->body_size, room_code) ||
+            !detail::Append(
+                request->body, request->body_size, "\"}")) {
+            *request = Request{};
+            return BuildResult::BodyTooLarge;
+        }
+        break;
     case Operation::AcceptInvite: {
         if (!username.empty()) {
             *request = Request{};
@@ -1074,6 +1429,37 @@ template <std::size_t Size>
             "%s%llu%s", kInviteAcceptPrefix,
             static_cast<unsigned long long>(invite_id),
             kInviteAcceptSuffix);
+        if (written <= 0 ||
+            static_cast<std::size_t>(written) >=
+                request->target.size()) {
+            *request = Request{};
+            return BuildResult::BodyTooLarge;
+        }
+        break;
+    }
+    case Operation::AcceptGameInvite: {
+        if (!username.empty()) {
+            *request = Request{};
+            return BuildResult::InvalidUsername;
+        }
+        if (!password.empty()) {
+            *request = Request{};
+            return BuildResult::InvalidPassword;
+        }
+        if (invite_id == 0) {
+            *request = Request{};
+            return BuildResult::InvalidInviteId;
+        }
+        if (!detail::SetAuthorization(*request, token)) {
+            *request = Request{};
+            return BuildResult::InvalidToken;
+        }
+        request->method = Method::Post;
+        const int written = std::snprintf(
+            request->target.data(), request->target.size(),
+            "%s%llu%s", kGameInviteAcceptPrefix,
+            static_cast<unsigned long long>(invite_id),
+            kGameInviteAcceptSuffix);
         if (written <= 0 ||
             static_cast<std::size_t>(written) >=
                 request->target.size()) {
@@ -1141,6 +1527,20 @@ template <std::size_t Size>
         break;
     case Operation::ListFriends:
         if (!detail::ParseFriends(body, *response))
+            return ParseResult::Malformed;
+        break;
+    case Operation::SendGameInvite:
+    case Operation::AcceptGameInvite:
+        if (!detail::ParseGameInvite(body, *response))
+            return ParseResult::Malformed;
+        break;
+    case Operation::ListGameInvites:
+        if (!detail::ParseGameInvites(body, *response))
+            return ParseResult::Malformed;
+        break;
+    case Operation::RequestHostLobbyGrant:
+    case Operation::RequestFriendRoomGrant:
+        if (!detail::ParseLobbyGrant(body, *response))
             return ParseResult::Malformed;
         break;
     default:

@@ -453,6 +453,26 @@ static int InboundFramingAcrossReads() {
     return 0;
 }
 
+static int ConfiguredTicketLinesKeepLegacyLimit() {
+    FakeBackend fake;
+    tcp::TcpTransport transport(fake);
+    transport.UseConfiguredProtocol(true);
+    CHECK(ConnectTransport(fake, transport) == 0);
+    const std::string line(tcp::kMaximumConfiguredLineBytes, 'T');
+    CHECK(transport.QueueLine(line) == tcp::QueueResult::Queued);
+    const std::string incoming = line + "\n";
+    fake.received.assign(incoming.begin(), incoming.end());
+    CHECK(transport.Poll() == tcp::PollResult::Connected);
+    std::array<char, 513> output{};
+    std::size_t length{};
+    CHECK(transport.PopLine(output.data(), output.size(), length) == tcp::PopResult::Line);
+    CHECK(length == incoming.size() - 1);
+    CHECK(transport.QueueLine(std::string(513, 'T')) == tcp::QueueResult::TooLong);
+    transport.UseConfiguredProtocol(false);
+    CHECK(transport.QueueLine(line) == tcp::QueueResult::TooLong);
+    return 0;
+}
+
 static int ProtocolErrorsAndPeerClose() {
     {
         FakeBackend fake;
@@ -550,6 +570,7 @@ int main() {
         return 1;
     if (InboundFramingAcrossReads() != 0)
         return 1;
+    if (ConfiguredTicketLinesKeepLegacyLimit() != 0) return 1;
     if (ProtocolErrorsAndPeerClose() != 0)
         return 1;
     if (ExactNativeSymbolResolution() != 0)

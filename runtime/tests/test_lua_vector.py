@@ -25,11 +25,19 @@ HARNESS = r'''
 #include "lua_runtime.hpp"
 #include "game_file_reader.hpp"
 #include "game_observer.hpp"
+#include "interfaces/lua/repentogon_environment.hpp"
+#include "interfaces/lua/vector_api.hpp"
+#include "lua_object_handles.hpp"
 
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+
+extern "C" {
+#include <lauxlib.h>
+#include <lualib.h>
+}
 
 // Observation seams owned by other families: the Lua runtime links them, so the harness answers
 // "unavailable" exactly like the other Lua runtime tests do.
@@ -67,6 +75,70 @@ const char* kCatalogScript = R"lua(@CATALOG_SCRIPT@)lua";
 
 int main(int argc, char** argv) {
     if (argc != 2) return 90;
+    if (std::strcmp(argv[1], "repentogon") == 0) {
+        auto* state = luaL_newstate();
+        if (!state) return 92;
+        luaL_requiref(state, "_G", luaopen_base, 1);
+        lua_pop(state, 1);
+        luaL_requiref(state, LUA_MATHLIBNAME, luaopen_math, 1);
+        lua_pop(state, 1);
+        const isaac::runtime::RepentogonBatch batch{"vector-values"};
+        const isaac::runtime::RepentogonCatalog catalog{&batch, 1};
+        isaac::runtime::BeginRepentogonEnvironment(state, true, catalog);
+        isaac::runtime::RegisterVectorReferenceMetatable(state);
+        luaL_newmetatable(state, LuaRuntime::kVectorMetatable);
+        lua_pushcfunction(state, isaac::runtime::VectorIndex);
+        lua_setfield(state, -2, "__index");
+        lua_pushcfunction(state, isaac::runtime::VectorNewIndex);
+        lua_setfield(state, -2, "__newindex");
+        lua_pushcfunction(state, isaac::runtime::VectorAdd);
+        lua_setfield(state, -2, "__add");
+        lua_pushcfunction(state, isaac::runtime::VectorSub);
+        lua_setfield(state, -2, "__sub");
+        lua_pushcfunction(state, isaac::runtime::VectorMul);
+        lua_setfield(state, -2, "__mul");
+        lua_pushcfunction(state, isaac::runtime::VectorDiv);
+        lua_setfield(state, -2, "__div");
+        lua_pushcfunction(state, isaac::runtime::VectorUnaryMinus);
+        lua_setfield(state, -2, "__unm");
+        lua_pushcfunction(state, isaac::runtime::VectorEqual);
+        lua_setfield(state, -2, "__eq");
+        lua_pushcfunction(state, isaac::runtime::VectorToString);
+        lua_setfield(state, -2, "__tostring");
+        lua_newtable(state);
+        static_cast<void>(isaac::runtime::AttachVectorMethods(state));
+        lua_setfield(state, -2, "__methods");
+        lua_pop(state, 1);
+
+        lua_newtable(state);
+        lua_newtable(state);
+        lua_pushcfunction(state, isaac::runtime::CreateVectorHandle);
+        lua_setfield(state, -2, "__call");
+        lua_pushcfunction(state, isaac::runtime::VectorClassIndex);
+        lua_setfield(state, -2, "__index");
+        lua_setmetatable(state, -2);
+        lua_setglobal(state, "Vector");
+        isaac::runtime::CompleteRepentogonEnvironment(state);
+        const char* script =
+            "local v=Vector(2,4)"
+            " assert(rawequal(v:Lerp(Vector(6,0),0.5),v))"
+            " assert(v.X==4 and v.Y==2)"
+            " local d=Vector(6,4)/Vector(3,2)"
+            " assert(d.X==2 and d.Y==2)"
+            " assert(not pcall(function() return Vector(1,2)/0 end))"
+            " assert(not pcall(function() return Vector(1,2)/Vector(0,1) end))"
+            " assert(not pcall(function() return Vector(1,2)/Vector(1,0) end))";
+        if (luaL_dostring(state, script) != LUA_OK) {
+            std::printf("%s\n", lua_tostring(state, -1));
+            lua_close(state);
+            isaac::runtime::EndRepentogonEnvironment(state);
+            return 93;
+        }
+        lua_close(state);
+        isaac::runtime::EndRepentogonEnvironment(state);
+        std::printf("VECTOR_REPENTOGON_OK\n");
+        return 0;
+    }
     const char* script = nullptr;
     const char* chunk = "@vector.lua";
     if (std::strcmp(argv[1], "vector") == 0) {
@@ -154,6 +226,8 @@ mod:AddCallback(ModCallbacks.MC_POST_UPDATE, function()
   near(difference.X, 4, 'sub.X'); near(difference.Y, 5, 'sub.Y')
   local scaled = Vector(2, 3) * 5
   near(scaled.X, 10, 'mul.X'); near(scaled.Y, 15, 'mul.Y')
+  local leftScaled = 5 * Vector(2, 3)
+  near(leftScaled.X, 10, 'left mul.X'); near(leftScaled.Y, 15, 'left mul.Y')
   local elementwise = Vector(2, 3) * Vector(5, 2)
   near(elementwise.X, 10, 'mulv.X'); near(elementwise.Y, 6, 'mulv.Y')
   local divided = Vector(6, 4) / 2
@@ -207,6 +281,7 @@ mod:AddCallback(ModCallbacks.MC_POST_UPDATE, function()
     function() return Vector(1, 2):Resized('x') end,
     function() return Vector(1, 2):Clamp(1, 2, 3) end,
     function() return Vector(1, 2):Lerp(Vector(0, 0)) end,
+    function() return 2 / Vector(1, 2) end,
     function() v = Vector(1, 2); v.Z = 3 end,
     function() v = Vector(1, 2); v.X = 'x' end,
     function() return Vector.FromAngle() end,
@@ -304,6 +379,12 @@ class LuaVectorTests(unittest.TestCase):
 
     def test_vector_family_is_registered_with_every_documented_member(self):
         self.run_scenario("catalog")
+
+    def test_repentogon_vector_returns_and_division_extensions(self):
+        result = subprocess.run([str(self.harness), "repentogon"], text=True,
+                                capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("VECTOR_REPENTOGON_OK", result.stdout)
 
 
 if __name__ == "__main__":

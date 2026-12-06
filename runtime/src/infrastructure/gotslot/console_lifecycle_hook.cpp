@@ -11,6 +11,11 @@
 #include <cstdlib>
 #include <cstring>
 
+#if __has_include("online_pause_native.hpp")
+#define ISAAC_RUNTIME_HAS_ONLINE_PAUSE_NATIVE 1
+#include "online_pause_native.hpp"
+#endif
+
 namespace isaac::runtime {
 namespace {
 namespace native = console::native_panel;
@@ -28,6 +33,23 @@ template<std::size_t N> bool Guard(const HookTarget& t,std::uintptr_t offset,con
     return offset<=t.codeSize && N<=t.codeSize-offset && Window(t,offset,N) &&
         !std::memcmp(engine_memory::AsObject(t.base+offset),bytes.data(),N);
 }
+constexpr std::uintptr_t kGameUpdateBodyAnchorOffset=0x3518C8;
+constexpr std::array<std::uint8_t,16> kGameUpdateBodyAnchor={
+    0xF3,0x03,0x00,0xAA,0xE0,0x03,0x14,0xAA,
+    0x15,0xCB,0x8B,0x52,0x95,0x06,0xA0,0x72};
+constexpr std::array<std::uint8_t,8> kOwnerRelayPrologue={
+    0x50,0x00,0x00,0x58,0x00,0x02,0x1F,0xD6};
+bool GuardGameUpdateEntry(const HookTarget& t) noexcept {
+    namespace n=console::native_panel;
+    if(!Guard(t,kGameUpdateBodyAnchorOffset,kGameUpdateBodyAnchor))return false;
+    if(Guard(t,n::kGameUpdateOffset,n::kGameUpdateBytes))return true;
+    if(!Guard(t,n::kGameUpdateOffset,kOwnerRelayPrologue))return false;
+    std::uintptr_t target{};
+    std::memcpy(&target,engine_memory::AsObject(
+        t.base+n::kGameUpdateOffset+kOwnerRelayPrologue.size()),sizeof(target));
+    return target!=0u&&(target&3u)==0u&&
+        engine_memory::EngineMemoryReadable(target,sizeof(std::uint32_t));
+}
 bool Exchange(std::uintptr_t address,std::uintptr_t expected,std::uintptr_t replacement) noexcept {
     bool changed{};
     if(engine_memory::EngineMemoryWritable(address,8))
@@ -41,10 +63,34 @@ bool Exchange(std::uintptr_t address,std::uintptr_t expected,std::uintptr_t repl
     const auto value=__atomic_load_n(static_cast<const std::uintptr_t*>(engine_memory::AsObject(address)),__ATOMIC_ACQUIRE);
     return changed && value==replacement;
 }
+template<std::size_t N>
+bool RestorePublishedSlots(std::uintptr_t base,const std::uintptr_t(&offsets)[N],
+                           const std::uintptr_t(&published)[N],
+                           const std::uintptr_t(&originals)[N],std::size_t count) noexcept {
+    bool allRestored=true;
+    for(std::size_t i=0;i<count&&i<N;++i)
+        allRestored=Exchange(base+offsets[i],published[i],originals[i])&&allRestored;
+    return allRestored;
+}
 GameFrameFunction Original(std::uintptr_t offset) noexcept {
     const auto base=s_ConsoleBase.load(std::memory_order_acquire);
     if(!base)__builtin_trap();
     return engine_call::AsFunction<GameFrameFunction>(base+offset);
+}
+
+void ContinueGameInput(void* game) noexcept {
+    console::RunConsoleGameInput(
+        game, Original(console::native_panel::kGameInputOffset));
+}
+
+void ContinueGameUpdate(void* game) noexcept {
+    console::RunConsoleGameUpdate(
+        game, Original(console::native_panel::kGameUpdateOffset));
+}
+
+void ContinueGameInterpolate(void* game) noexcept {
+    console::RunConsoleGameUpdate(
+        game, Original(console::native_panel::kGameInterpolateOffset));
 }
 
 bool HasMultibyteUtf8(const char* text, const char** truncatedTail = nullptr) noexcept {
@@ -154,8 +200,14 @@ bool TryDrawModNameUtf8(const char* text, float x, float y,
 }
 extern "C" void IsaacModRuntime_ConsoleGameInput(void* game) {
     const online_game_random::Scope randomScope(online_engine_input::UsesVirtualControllers());
-    if(online_engine_input::AllowGameInput(game))
-        console::RunConsoleGameInput(game,Original(console::native_panel::kGameInputOffset));
+    const bool allowWorldInput=online_engine_input::AllowGameInput(game);
+#if defined(ISAAC_RUNTIME_HAS_ONLINE_PAUSE_NATIVE)
+    if(!console::ConsoleCapturesInput())
+        static_cast<void>(online_pause_native::RunEngineGameInput(
+            game,allowWorldInput?&ContinueGameInput:nullptr,allowWorldInput));
+#else
+    if(allowWorldInput)ContinueGameInput(game);
+#endif
 }
 extern "C" void IsaacModRuntime_ConsoleGameUpdate(void* game) {
     if(console::ConsolePaused()) {
@@ -165,7 +217,12 @@ extern "C" void IsaacModRuntime_ConsoleGameUpdate(void* game) {
     }
     const online_game_random::Scope randomScope(online_engine_input::UsesVirtualControllers());
     if(!online_engine_input::BeginGameUpdate(game))return;
-    console::RunConsoleGameUpdate(game,Original(console::native_panel::kGameUpdateOffset));
+#if defined(ISAAC_RUNTIME_HAS_ONLINE_PAUSE_NATIVE)
+    static_cast<void>(online_pause_native::RunEngineGameUpdate(
+        game,online_pause_native::InstalledBase(),&ContinueGameUpdate));
+#else
+    ContinueGameUpdate(game);
+#endif
     online_engine_input::EndGameUpdate();
 }
 extern "C" void IsaacModRuntime_ConsoleGameRender(void* game) {
@@ -175,7 +232,13 @@ extern "C" void IsaacModRuntime_ConsoleGameInterpolate(void* game) {
     // Manager在正常Game::Update之外调用；Room::Interpolate还会执行玩家Update。
     if(!online_engine_input::AllowGameInterpolate())return;
     const online_game_random::Scope randomScope(online_engine_input::UsesVirtualControllers());
-    console::RunConsoleGameUpdate(game,Original(console::native_panel::kGameInterpolateOffset));
+#if defined(ISAAC_RUNTIME_HAS_ONLINE_PAUSE_NATIVE)
+    static_cast<void>(online_pause_native::RunEngineGameInterpolate(
+        game,online_pause_native::InstalledBase(),&ContinueGameInterpolate));
+#else
+    ContinueGameInterpolate(game);
+#endif
+    online_engine_input::EndGameInterpolate();
 }
 extern "C" void IsaacModRuntime_ConsoleFontDraw(void* font, const char* text, float x, float y,
                                                const void* color, int width, bool center) {
@@ -256,7 +319,7 @@ Status InstallConsoleLifecycleHook(const HookTarget& t) noexcept {
     namespace n=console::native_panel;
     if(t.buildId!=kTargetBuildId || console::Panel().hooksReady ||
        !Guard(t,n::kGameInputOffset,n::kGameInputBytes) || !Guard(t,n::kGameInputPltOffset,n::kGameInputPltBytes) ||
-       !Guard(t,n::kGameUpdateOffset,n::kGameUpdateBytes) || !Guard(t,n::kGameUpdatePltOffset,n::kGameUpdatePltBytes) ||
+       !GuardGameUpdateEntry(t) || !Guard(t,n::kGameUpdatePltOffset,n::kGameUpdatePltBytes) ||
        !Guard(t,n::kGameRenderOffset,n::kGameRenderBytes) || !Guard(t,n::kGameRenderPltOffset,n::kGameRenderPltBytes) ||
        !Guard(t,n::kGameInterpolateOffset,n::kGameInterpolateBytes) || !Guard(t,n::kGameInterpolatePltOffset,n::kGameInterpolatePltBytes))
         return Status{StatusCode::Rejected};
@@ -279,9 +342,18 @@ Status InstallConsoleLifecycleHook(const HookTarget& t) noexcept {
     for(unsigned i=0;i<slotCount;++i){
         if(Exchange(t.base+slots[i],previous[i],replacements[i]))continue;
         // 只恢复本安装器发布的槽；失败状态下不开放控制台，包装仍安全转发。
-        for(unsigned j=0;j<=i;++j)static_cast<void>(Exchange(t.base+slots[j],replacements[j],previous[j]));
+        if(RestorePublishedSlots(t.base,slots,replacements,previous,i+1))
+            s_ConsoleBase.store(0,std::memory_order_release);
         return Status{StatusCode::Rejected};
     }
+#if defined(ISAAC_RUNTIME_HAS_ONLINE_PAUSE_NATIVE)
+    if(!online_pause_native::Install(t.base)){
+        if(RestorePublishedSlots(
+               t.base,slots,replacements,previous,slotCount))
+            s_ConsoleBase.store(0,std::memory_order_release);
+        return Status{StatusCode::Rejected};
+    }
+#endif
     console::Panel().hooksReady=true;
     return Status::Ok();
 }

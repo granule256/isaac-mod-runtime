@@ -11,6 +11,7 @@
 #include <cstring>
 
 namespace isaac::runtime {
+extern "C" void IsaacModRuntime_NativeInputPollIntercept(void* manager);
 namespace {
 std::atomic<std::uintptr_t> s_InputPollOriginal{};
 std::atomic<std::uintptr_t> s_ControllerDisconnectOriginal{};
@@ -49,14 +50,31 @@ bool ExchangePointer(std::uintptr_t address, std::uintptr_t expected,
     return changed;
 }
 
-bool HandleControllerDisconnect(void* pause, std::uint32_t controllerId, std::uint32_t player) {
-    if (online_engine_input::UsesVirtualControllers()) return true;
+struct PointerPatch {
+    std::uintptr_t address{};
+    std::uintptr_t expected{};
+    std::uintptr_t replacement{};
+    bool owned{};
+};
+
+bool RollbackInputPoll(const PointerPatch& patch) {
+    if (!patch.owned) return true;
+    if (!ExchangePointer(
+            patch.address,patch.replacement,patch.expected)) return false;
+    s_InputPollOriginal.store(0,std::memory_order_release);
+    return true;
+}
+
+[[maybe_unused]] bool HandleControllerDisconnect(
+    void* pause, std::uint32_t controllerId, std::uint32_t player) {
+    if (online_engine_input::UsesVirtualControllers()) return false;
     const auto original = s_ControllerDisconnectOriginal.load(std::memory_order_acquire);
     return engine_call::AsFunction<bool (*)(void*, std::uint32_t, std::uint32_t)>(original)(
         pause, controllerId, player);
 }
 
-bool InstallControllerDisconnect(const HookTarget& target) {
+[[maybe_unused]] bool InstallControllerDisconnect(
+    const HookTarget& target,PointerPatch& patch) {
     constexpr std::uintptr_t entry = 0x432024;
     constexpr std::uintptr_t plt = 0x67E1A0;
     constexpr std::uintptr_t got = 0xAA5038;
@@ -70,11 +88,87 @@ bool InstallControllerDisconnect(const HookTarget& target) {
     const auto old = __atomic_load_n(static_cast<const std::uintptr_t*>(
         engine_memory::AsObject(address)), __ATOMIC_ACQUIRE);
     const auto replacement = engine_call::AddressOfFunction(&HandleControllerDisconnect);
-    if (old == replacement) return true;
     const auto original = target.base + entry;
+    patch={address,old,replacement,false};
+    if (old == replacement) {
+        const auto previous=s_ControllerDisconnectOriginal.load(std::memory_order_acquire);
+        return previous==original;
+    }
     if (old != original && old != target.base + kPltResolverOffset) return false;
+    const auto previous=s_ControllerDisconnectOriginal.load(std::memory_order_acquire);
+    if (previous && previous != original) return false;
     s_ControllerDisconnectOriginal.store(original, std::memory_order_release);
-    return ExchangePointer(address, old, replacement);
+    if (!ExchangePointer(address, old, replacement)) {
+        s_ControllerDisconnectOriginal.store(previous,std::memory_order_release);
+        return false;
+    }
+    patch.owned=true;
+    return true;
+}
+
+[[maybe_unused]] bool RollbackControllerDisconnect(const PointerPatch& patch) {
+    if (!patch.owned) return true;
+    if (!ExchangePointer(
+            patch.address,patch.replacement,patch.expected)) return false;
+    s_ControllerDisconnectOriginal.store(0,std::memory_order_release);
+    return true;
+}
+template<typename InstallDisconnectFn,typename BindEngineImageFn,
+         typename RollbackPollFn,typename RollbackDisconnectFn>
+Status InstallNativeInputPollHookWith(
+    const HookTarget& target,InstallDisconnectFn installDisconnect,
+    BindEngineImageFn bindEngineImage,RollbackPollFn rollbackPoll,
+    RollbackDisconnectFn rollbackDisconnect) noexcept {
+    if (target.buildId != kTargetBuildId ||
+        !Guard(target, input_poll::kPollOffset, input_poll::kPollBytes) ||
+        !Guard(target, input_poll::kPltOffset, input_poll::kPltBytes) ||
+        !Window(target, input_poll::kGotOffset, sizeof(std::uintptr_t)) ||
+        ((target.base + input_poll::kGotOffset) & 7)) return Status{StatusCode::Rejected};
+
+    const auto address = target.base + input_poll::kGotOffset;
+    const auto expected = __atomic_load_n(static_cast<const std::uintptr_t*>(
+        engine_memory::AsObject(address)), __ATOMIC_ACQUIRE);
+    const auto original = target.base + input_poll::kPollOffset;
+    const auto replacement =
+        engine_call::AddressOfFunction(&IsaacModRuntime_NativeInputPollIntercept);
+    const auto previous = s_InputPollOriginal.load(std::memory_order_acquire);
+    PointerPatch pollPatch{address,expected,replacement,false};
+
+    if (expected == replacement) {
+        // A failed rollback may deliberately leave our wrapper published. A
+        // retry can reuse it only when the matching original is still valid.
+        if constexpr (online_engine_input::kCompiledIn) {
+            if (previous != original)
+                return Status{StatusCode::Rejected};
+        } else {
+            return Status{StatusCode::Rejected};
+        }
+    } else {
+        if (expected != original && expected != target.base + kPltResolverOffset)
+            return Status{StatusCode::Rejected};
+        if (previous && previous != original)
+            return Status{StatusCode::Rejected};
+        // Publish the callable target before exposing the intercept through
+        // the GOT. Restore this exact slot if any later child step fails.
+        s_InputPollOriginal.store(original, std::memory_order_release);
+        if (!ExchangePointer(address, expected, replacement)) {
+            s_InputPollOriginal.store(previous,std::memory_order_release);
+            return Status{StatusCode::Rejected};
+        }
+        pollPatch.owned=true;
+    }
+
+    PointerPatch disconnectPatch{};
+    if (!installDisconnect(target,disconnectPatch)) {
+        static_cast<void>(rollbackPoll(pollPatch));
+        return Status{StatusCode::Rejected};
+    }
+    if (!bindEngineImage(target.base)) {
+        static_cast<void>(rollbackDisconnect(disconnectPatch));
+        static_cast<void>(rollbackPoll(pollPatch));
+        return Status{StatusCode::Rejected};
+    }
+    return Status::Ok();
 }
 } // namespace
 
@@ -86,28 +180,16 @@ extern "C" void IsaacModRuntime_NativeInputPollIntercept(void* manager) {
 }
 
 Status InstallNativeInputPollHook(const HookTarget& target) noexcept {
-    if (target.buildId != kTargetBuildId ||
-        !Guard(target, input_poll::kPollOffset, input_poll::kPollBytes) ||
-        !Guard(target, input_poll::kPltOffset, input_poll::kPltBytes) ||
-        !Window(target, input_poll::kGotOffset, sizeof(std::uintptr_t)) ||
-        ((target.base + input_poll::kGotOffset) & 7)) return Status{StatusCode::Rejected};
-
-    const auto address = target.base + input_poll::kGotOffset;
-    auto expected = __atomic_load_n(static_cast<const std::uintptr_t*>(
-        engine_memory::AsObject(address)), __ATOMIC_ACQUIRE);
-    const auto original = target.base + input_poll::kPollOffset;
-    if (expected != original && expected != target.base + kPltResolverOffset)
-        return Status{StatusCode::Rejected};
-    const auto previous = s_InputPollOriginal.load(std::memory_order_acquire);
-    if (previous && previous != original) return Status{StatusCode::Rejected};
-    // Publish the callable target before exposing the intercept through the GOT.
-    s_InputPollOriginal.store(original, std::memory_order_release);
-    const auto replacement = engine_call::AddressOfFunction(&IsaacModRuntime_NativeInputPollIntercept);
-    const bool changed = ExchangePointer(address, expected, replacement);
     if constexpr (online_engine_input::kCompiledIn) {
-        if (changed && InstallControllerDisconnect(target))
-            (void)online_engine_input::BindEngineImage(target.base);
+        return InstallNativeInputPollHookWith(
+            target,InstallControllerDisconnect,
+            +[](std::uintptr_t base){return online_engine_input::BindEngineImage(base);},
+            RollbackInputPoll,RollbackControllerDisconnect);
     }
-    return changed ? Status::Ok() : Status{StatusCode::Rejected};
+    return InstallNativeInputPollHookWith(
+        target,
+        +[](const HookTarget&,PointerPatch& patch){patch={};return true;},
+        +[](std::uintptr_t){return true;},RollbackInputPoll,
+        +[](const PointerPatch&){return true;});
 }
 } // namespace isaac::runtime

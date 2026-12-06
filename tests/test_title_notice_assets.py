@@ -25,7 +25,7 @@ class TitleNoticeAssetsTests(unittest.TestCase):
 
     def font(self, text):
         b = self.api()
-        settings_text = json.dumps(b.SETTINGS_UI, ensure_ascii=False)
+        settings_text = json.dumps((b.SETTINGS_UI, b.GUIDE_COPY), ensure_ascii=False)
         chars = (set(text) | set(settings_text) |
                  set("0123456789 /←→或LR翻页长按B关闭兼容层说明请先完全部面A?ISAACSWITCHv.-"))
         glyphs = {ord(c): b.Glyph(0, 0, 2, 3, 0, 0, 4) for c in chars if c != "\n"}
@@ -211,6 +211,11 @@ class TitleNoticeAssetsTests(unittest.TestCase):
                 "SettingsRepentogonSelected": (144, 18),
                 "SettingsDailyChallenge": (144, 18),
                 "SettingsDailyChallengeSelected": (144, 18),
+                "SettingsGuideRow": (144, 18),
+                "SettingsGuideRowSelected": (144, 18),
+                "SettingsView": (72, 24),
+                "SettingsGuideHelp": (264, 18),
+                **{f"SettingsGuide_{page}": (336, 216) for page in range(3)},
                 "SettingsConsoleHelp": (264, 18),
                 "SettingsRepentogonHelp": (264, 18),
                 "SettingsDailyChallengeHelp": (264, 18),
@@ -264,6 +269,7 @@ class TitleNoticeAssetsTests(unittest.TestCase):
             self.assertNotEqual(crop_bytes("SettingsEntry"),
                                 crop_bytes("SettingsEntrySelected"),
                                 "selected settings tab must have a visible bake")
+            self.assertEqual(len({crop_bytes(f"SettingsGuide_{index}") for index in range(3)}), 3)
 
     def test_binary_bmfont_parser_reads_metrics_and_case_insensitive_page(self):
         b = self.api()

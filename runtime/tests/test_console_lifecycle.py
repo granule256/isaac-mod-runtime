@@ -35,6 +35,18 @@ class ConsoleLifecycleTests(unittest.TestCase):
 #include <cstring>
 #include <string>
 #include <vector>
+enum class PauseInstallMode { Success, CleanFailure, CorruptingFailure };
+PauseInstallMode pauseInstallMode{};
+std::uintptr_t pauseCorruptSlot{};
+bool TestPauseInstall(std::uintptr_t) noexcept {
+ if(pauseInstallMode==PauseInstallMode::CleanFailure)return false;
+ if(pauseInstallMode==PauseInstallMode::CorruptingFailure){
+  const std::uintptr_t bad=0x1234;
+  std::memcpy(reinterpret_cast<void*>(pauseCorruptSlot),&bad,sizeof(bad));
+  return false;
+ }
+ return true;
+}
 #include "infrastructure/gotslot/console_lifecycle_hook.cpp"
 using namespace isaac::runtime;
 namespace n=console::native_panel;
@@ -102,6 +114,10 @@ int main(){
  std::vector<unsigned char> image(0xab0000);auto base=reinterpret_cast<std::uintptr_t>(image.data());
  auto copy=[&](auto off,const auto& bytes){memcpy(image.data()+off,bytes.data(),bytes.size());};
  copy(n::kGameInputOffset,n::kGameInputBytes);copy(n::kGameUpdateOffset,n::kGameUpdateBytes);copy(n::kGameRenderOffset,n::kGameRenderBytes);
+ constexpr std::array<std::uint8_t,16> gameUpdateBodyAnchor={
+  0xF3,0x03,0x00,0xAA,0xE0,0x03,0x14,0xAA,
+  0x15,0xCB,0x8B,0x52,0x95,0x06,0xA0,0x72};
+ copy(n::kGameUpdateOffset+0x44,gameUpdateBodyAnchor);
  copy(n::kGameInputPltOffset,n::kGameInputPltBytes);copy(n::kGameUpdatePltOffset,n::kGameUpdatePltBytes);copy(n::kGameRenderPltOffset,n::kGameRenderPltBytes);
  copy(interpolationOffset,interpolationBytes);copy(interpolationPlt,interpolationPltBytes);
  copy(n::kFontDrawPltOffset,n::kFontDrawPltBytes);
@@ -112,9 +128,17 @@ int main(){
  const unsigned slots[]={n::kGameInputGot,n::kGameUpdateGot,n::kGameRenderGot,interpolationGot};
  auto reset=[&](){for(auto s:slots){auto pointer=base+kPltResolverOffset;memcpy(image.data()+s,&pointer,8);}};
  auto pristine=[&](){for(auto s:slots){std::uintptr_t p{};memcpy(&p,image.data()+s,8);assert(p==base+kPltResolverOffset);}assert(!console::Panel().hooksReady);};
+ auto slotValue=[&](unsigned index){std::uintptr_t p{};memcpy(&p,image.data()+slots[index],8);return p;};
  HookTarget t{};t.base=base;t.codeSize=0x68d000;t.imageSize=image.size();t.buildId=kTargetBuildId;reset();
- for(auto off:{n::kGameInputOffset,n::kGameUpdateOffset,n::kGameRenderOffset,n::kGameInputPltOffset,n::kGameUpdatePltOffset,n::kGameRenderPltOffset,interpolationOffset,interpolationPlt})for(unsigned i=0;i<16;++i){image[off+i]^=1;assert(!InstallConsoleLifecycleHook(t).ok());image[off+i]^=1;pristine();}
- for(auto s:slots){std::uintptr_t bad=123;memcpy(image.data()+s,&bad,8);assert(!InstallConsoleLifecycleHook(t).ok());reset();pristine();}
+ for(auto off:{n::kGameInputOffset,n::kGameUpdateOffset,n::kGameRenderOffset,n::kGameInputPltOffset,n::kGameUpdatePltOffset,n::kGameRenderPltOffset,interpolationOffset,interpolationPlt})for(unsigned i=0;i<16;++i){image[off+i]^=1;assert(!InstallConsoleLifecycleHook(t).ok());image[off+i]^=1;pristine();assert(s_ConsoleBase.load(std::memory_order_acquire)==0);}
+ for(auto s:slots){std::uintptr_t bad=123;memcpy(image.data()+s,&bad,8);assert(!InstallConsoleLifecycleHook(t).ok());reset();pristine();assert(s_ConsoleBase.load(std::memory_order_acquire)==0);}
+ auto patchOwnerEntry=[&](std::uintptr_t offset,auto target){
+  const std::uint32_t load=0x58000050u,branch=0xd61f0200u;
+  const auto pointer=reinterpret_cast<std::uintptr_t>(target);
+  memcpy(image.data()+offset,&load,4);memcpy(image.data()+offset+4,&branch,4);
+  memcpy(image.data()+offset+8,&pointer,8);
+ };
+ patchOwnerEntry(n::kGameUpdateOffset,&Update);
  assert(InstallConsoleLifecycleHook(t).ok()&&console::Panel().hooksReady);assert(!InstallConsoleLifecycleHook(t).ok());
  const auto resolver=base+kPltResolverOffset;
  auto fontSlot=[&](){std::uintptr_t p{};memcpy(&p,image.data()+n::kFontDrawGot,8);return p;};
@@ -143,10 +167,44 @@ int main(){
  console::g_ConsolePaused.store(1);
  reinterpret_cast<console::GameFrameFunction>(interpolationTarget)(nullptr);
  console::g_ConsolePaused.store(0);
+ // Pause installation failure must restore every wrapper before dropping the
+ // original context. A clean rollback may clear it.
+ console::Panel().hooksReady=false;
+ reset();
+ pauseInstallMode=PauseInstallMode::CleanFailure;
+ assert(!InstallConsoleLifecycleHook(t).ok());
+ pristine();
+ assert(s_ConsoleBase.load(std::memory_order_acquire)==0);
+ // If one rollback write fails, a wrapper can remain published. Keep the
+ // original context so that wrapper can still forward instead of trapping.
+ reset();
+ s_ConsoleBase.store(base,std::memory_order_release);
+ pauseInstallMode=PauseInstallMode::CorruptingFailure;
+ pauseCorruptSlot=base+slots[1];
+ assert(!InstallConsoleLifecycleHook(t).ok());
+ assert(s_ConsoleBase.load(std::memory_order_acquire)==base);
+ assert(slotValue(0)==base+kPltResolverOffset);
+ assert(slotValue(1)==0x1234);
+ assert(slotValue(2)==base+kPltResolverOffset);
+ assert(slotValue(3)==base+kPltResolverOffset);
+ assert(Original(n::kGameUpdateOffset)==
+        engine_call::AsFunction<console::GameFrameFunction>(base+n::kGameUpdateOffset));
 }
 '''
   shim='#pragma once\n#include <cstdint>\n#include <cstddef>\nnamespace exl::util{struct RwPages{std::uintptr_t p;RwPages(std::uintptr_t a,std::size_t):p(a){}std::uintptr_t GetRw()const{return p;}void Flush(){}};}\n'
   with tempfile.TemporaryDirectory()as tmp:
-   p=Path(tmp);(p/'lib/util/sys').mkdir(parents=True);(p/'lib/util/sys/rw_pages.hpp').write_text(shim);(p/'test.cpp').write_text(driver)
+   p=Path(tmp);(p/'lib/util/sys').mkdir(parents=True);(p/'lib/util/sys/rw_pages.hpp').write_text(shim)
+   (p/'online_pause_native.hpp').write_text('''#pragma once
+#include <cstdint>
+	bool TestPauseInstall(std::uintptr_t) noexcept;
+namespace isaac::runtime::online_pause_native {
+	inline bool Install(std::uintptr_t base) noexcept { return ::TestPauseInstall(base); }
+	inline std::uintptr_t InstalledBase() noexcept { return 0; }
+	inline int RunEngineGameInput(void*,void(*)(void*),bool=true) noexcept { return 0; }
+	inline int RunEngineGameUpdate(void*,std::uintptr_t,void(*)(void*)) noexcept { return 0; }
+	inline int RunEngineGameInterpolate(void*,std::uintptr_t,void(*)(void*)) noexcept { return 0; }
+}
+''')
+   (p/'test.cpp').write_text(driver)
    r=subprocess.run(['clang++','-std=c++23','-Wall','-Wextra','-Werror','-I',tmp,'-I',str(ROOT/'runtime/source'),'-I',str(ROOT/'runtime/src'),'-I',str(ROOT/'runtime/source/third_party/lua-5.3.3/src'),str(p/'test.cpp'),'-o',str(p/'test')],capture_output=True,text=True);self.assertEqual(r.returncode,0,r.stdout+r.stderr)
    r=subprocess.run([str(p/'test')],capture_output=True,text=True);self.assertEqual(r.returncode,0,r.stdout+r.stderr)
