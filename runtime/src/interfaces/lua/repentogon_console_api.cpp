@@ -54,14 +54,17 @@ int RepentogonConsolePrintError(lua_State* state) {
     return 0;
 }
 
+bool PrintRepentogonConsoleWarning(const char* text, std::size_t length) noexcept {
+    return console::PrintConsoleWarning(LuaRuntime::EngineModuleBase(), text, length);
+}
+
 int RepentogonConsolePrintWarning(lua_State* state) {
     RequireGameThread(state, "Console.PrintWarning");
     std::size_t length{};
     const auto* text = Text(state, &length, "Console.PrintWarning");
     std::string warning(text, length);
     warning.push_back('\n');
-    if (!console::PrintConsoleWarning(LuaRuntime::EngineModuleBase(),
-                                      warning.data(), warning.size())) {
+    if (!PrintRepentogonConsoleWarning(warning.data(), warning.size())) {
         return luaL_error(state,
                           "Console.PrintWarning native binding is unavailable");
     }

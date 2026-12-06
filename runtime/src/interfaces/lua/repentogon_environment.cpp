@@ -1,5 +1,13 @@
 #include "interfaces/lua/repentogon_environment.hpp"
+#include "interfaces/lua/capsule_api.hpp"
+#include "interfaces/lua/repentogon_batch_player.hpp"
 #include "interfaces/lua/repentogon_callbacks.hpp"
+#include "interfaces/lua/repentogon_entity_bomb_api.hpp"
+#include "interfaces/lua/repentogon_color_modifier_api.hpp"
+#include "interfaces/lua/repentogon_render_value_api.hpp"
+#include "interfaces/lua/repentogon_score_sheet_api.hpp"
+#include "interfaces/lua/repentogon_weapon_methods_api.hpp"
+#include "interfaces/lua/repentogon_static_world_api.hpp"
 
 #include "application/callback/extended_callback_runtime.hpp"
 #include "interfaces/lua/api_catalog.hpp"
@@ -22,6 +30,7 @@ bool* g_AttachedApis{};
 std::size_t g_Initialized{};
 bool g_Building{}, g_Active{};
 constexpr char kOwnerTargets[]="IsaacRuntime.RepentogonOwnerTargets";
+constexpr RepentogonBatch kCapsuleBatch{.name = "capsule", .initialize = RegisterCapsuleApi};
 
 bool Text(const char* value) noexcept { return value&&value[0]; }
 bool Same(const char* a,const char* b) noexcept { return a&&b&&!std::strcmp(a,b); }
@@ -64,7 +73,7 @@ int MeetsVersion(lua_State* state) {
 }
 
 void Validate(lua_State* state,const RepentogonCatalog& catalog) {
-    if(!catalog.batches)luaL_error(state,"REPENTOGON batch catalog is missing");
+    if(!catalog.batches&&!catalog.batchRefs)luaL_error(state,"REPENTOGON batch catalog is missing");
     if(catalog.identityVersion) {
         int order{};
         if(!VersionCompare(catalog.identityVersion,catalog.identityVersion,order))
@@ -72,12 +81,14 @@ void Validate(lua_State* state,const RepentogonCatalog& catalog) {
     }
     const auto& base=ApiCatalog::Default();
     for(std::size_t i=0;i<catalog.count;++i) {
-        const auto& batch=catalog.batches[i];
+        if(catalog.batchRefs&&!catalog.batchRefs[i])
+            luaL_error(state,"REPENTOGON batch reference is missing");
+        const auto& batch=catalog.At(i);
         if(!Text(batch.name)||(batch.apiCount&&!batch.apis)||
            (batch.enumCount&&!batch.enums)||(batch.callbackCount&&!batch.callbacks))
             luaL_error(state,"invalid REPENTOGON batch descriptor");
         if(batch.ready&&!batch.ready())luaL_error(state,"REPENTOGON prerequisites unavailable: %s",batch.name);
-        for(std::size_t j=0;j<i;++j)if(Same(batch.name,catalog.batches[j].name))
+        for(std::size_t j=0;j<i;++j)if(Same(batch.name,catalog.At(j).name))
             luaL_error(state,"duplicate REPENTOGON batch: %s",batch.name);
         for(std::size_t a=0;a<batch.apiCount;++a) {
             const auto& api=batch.apis[a];const auto& d=api.descriptor;
@@ -87,7 +98,7 @@ void Validate(lua_State* state,const RepentogonCatalog& catalog) {
                (base.Find(d.owner,d.name)&&!api.replaceExisting))
                 luaL_error(state,"invalid REPENTOGON API in %s",batch.name);
             for(std::size_t j=0;j<=i;++j) {
-                const auto& other=catalog.batches[j];
+                const auto& other=catalog.At(j);
                 const auto count=j==i?a:other.apiCount;
                 for(std::size_t b=0;b<count;++b) {
                     const auto& previous=other.apis[b].descriptor;
@@ -100,7 +111,7 @@ void Validate(lua_State* state,const RepentogonCatalog& catalog) {
             const auto& callback=batch.callbacks[a];
             if(callback.id<1000||!Text(callback.name))luaL_error(state,"invalid REPENTOGON callback");
             for(std::size_t j=0;j<=i;++j) {
-                const auto& other=catalog.batches[j];
+                const auto& other=catalog.At(j);
                 const auto count=j==i?a:other.callbackCount;
                 for(std::size_t b=0;b<count;++b)
                     if(other.callbacks[b].id==callback.id||Same(other.callbacks[b].name,callback.name))
@@ -122,7 +133,7 @@ void PublishEnum(lua_State* state,const char* table,const char* name,lua_Integer
 const LuaApiDescriptor* FindDescriptor(std::uint32_t id) noexcept {
     if(!g_Catalog)return nullptr;
     for(std::size_t i=0;i<g_Catalog->count;++i) {
-        const auto& batch=g_Catalog->batches[i];
+        const auto& batch=g_Catalog->At(i);
         for(std::size_t j=0;j<batch.apiCount;++j)
             if(batch.apis[j].descriptor.id==id)return &batch.apis[j].descriptor;
     }
@@ -181,7 +192,12 @@ void ReapplyOwnerBindings(lua_State* state) {
 const RepentogonCatalog& DefaultRepentogonCatalog() noexcept {
     // Detection enables author branches, but no released upstream minimum is
     // claimed until the remaining compatibility gaps have been recovered.
-    static constexpr RepentogonCatalog catalog{&repentogon::kCallbackBatch,1,"0.0.0"};
+    static constexpr const RepentogonBatch* batches[]{
+        &repentogon::kCallbackBatch, &kPlayerBatch, &kRepentogonStaticWorldBatch,
+        &kRepentogonColorBatch, &kCapsuleBatch, &kRepentogonRenderValueBatch,
+        &kRepentogonScoreSheetBatch, &kRepentogonGameStateApiBatch,
+        &kRepentogonWeaponMethodsBatch, &kRepentogonEntityBombBatch};
+    static constexpr RepentogonCatalog catalog{nullptr,std::size(batches),"0.0.0",batches};
     static constexpr RepentogonCatalog empty{};
     return repentogon::HasNativePortAvailable()?catalog:empty;
 }
@@ -193,12 +209,12 @@ void BeginRepentogonEnvironment(lua_State* state,bool requested,const Repentogon
     Validate(state,catalog);
     std::size_t count{},apiCount{};
     for(std::size_t i=0;i<catalog.count;++i) {
-        if(catalog.batches[i].callbackCount>std::numeric_limits<std::size_t>::max()/sizeof(ExtendedCallbackState)-count)
+        if(catalog.At(i).callbackCount>std::numeric_limits<std::size_t>::max()/sizeof(ExtendedCallbackState)-count)
             luaL_error(state,"REPENTOGON callback catalog is too large");
-        count+=catalog.batches[i].callbackCount;
-        if(catalog.batches[i].apiCount>std::numeric_limits<std::size_t>::max()-apiCount)
+        count+=catalog.At(i).callbackCount;
+        if(catalog.At(i).apiCount>std::numeric_limits<std::size_t>::max()-apiCount)
             luaL_error(state,"REPENTOGON API catalog is too large");
-        apiCount+=catalog.batches[i].apiCount;
+        apiCount+=catalog.At(i).apiCount;
     }
     if(apiCount) {
         g_AttachedApis=new(std::nothrow) bool[apiCount]{};
@@ -208,8 +224,8 @@ void BeginRepentogonEnvironment(lua_State* state,bool requested,const Repentogon
         g_CallbackStorage=new(std::nothrow) ExtendedCallbackState[count]{};
         if(!g_CallbackStorage)luaL_error(state,"cannot allocate REPENTOGON callback state");
         std::size_t index{};
-        for(std::size_t i=0;i<catalog.count;++i)for(std::size_t j=0;j<catalog.batches[i].callbackCount;++j)
-            g_CallbackStorage[index++].id=catalog.batches[i].callbacks[j].id;
+        for(std::size_t i=0;i<catalog.count;++i)for(std::size_t j=0;j<catalog.At(i).callbackCount;++j)
+            g_CallbackStorage[index++].id=catalog.At(i).callbacks[j].id;
         std::sort(g_CallbackStorage,g_CallbackStorage+count,[](const auto& a,const auto& b){return a.id<b.id;});
     }
     g_ExtendedCallbacks=g_CallbackStorage;g_ExtendedCallbackCount=count;
@@ -223,7 +239,7 @@ std::size_t AttachRepentogonOwnerMethods(lua_State* state,const char* owner) {
     std::size_t attached{},index{};
     bool tracked{};
     for(std::size_t i=0;i<g_Catalog->count;++i) {
-        const auto& batch=g_Catalog->batches[i];
+        const auto& batch=g_Catalog->At(i);
         for(std::size_t j=0;j<batch.apiCount;++j,++index) {
             const auto& api=batch.apis[j];const auto& d=api.descriptor;
             if(!Same(d.owner,owner))continue;
@@ -250,7 +266,7 @@ std::size_t AttachRepentogonOwnerMethods(lua_State* state,const char* owner) {
 void CompleteRepentogonEnvironment(lua_State* state) {
     if(state!=g_State||!g_Building)return;
     for(std::size_t i=0;i<g_Catalog->count;++i) {
-        const auto& batch=g_Catalog->batches[i];
+        const auto& batch=g_Catalog->At(i);
         g_Initialized=i+1;
         for(std::size_t j=0;j<batch.enumCount;++j) {
             const auto& e=batch.enums[j];PublishEnum(state,e.table,e.name,e.value);
@@ -265,7 +281,7 @@ void CompleteRepentogonEnvironment(lua_State* state) {
     ReapplyOwnerBindings(state);
     std::size_t index{};
     for(std::size_t i=0;i<g_Catalog->count;++i) {
-        const auto& batch=g_Catalog->batches[i];
+        const auto& batch=g_Catalog->At(i);
         for(std::size_t j=0;j<batch.apiCount;++j,++index) {
             if(!g_AttachedApis[index])luaL_error(state,"REPENTOGON API owner was not registered: %s.%s",
                 batch.apis[j].descriptor.owner,batch.apis[j].descriptor.name);
@@ -293,7 +309,7 @@ void EndRepentogonEnvironment(lua_State* state) noexcept {
     if(state!=g_State)return;
     SuspendRepentogonEnvironment(state);
     while(g_Initialized) {
-        const auto& batch=g_Catalog->batches[--g_Initialized];
+        const auto& batch=g_Catalog->At(--g_Initialized);
         if(batch.reset)batch.reset();
     }
     g_ExtendedCallbacks=nullptr;g_ExtendedCallbackCount=0;g_ExtendedCallbackEnabledCount=0;

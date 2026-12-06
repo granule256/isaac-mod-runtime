@@ -3,6 +3,7 @@
 #include "application/callback/callback_registry.hpp"
 #include "application/callback/extended_callback_runtime.hpp"
 #include "interfaces/lua/mod_api.hpp"
+#include "interfaces/lua/isaac_api.hpp"
 #include "lua_runtime_state.hpp"
 #include "program/callback_bootstrap.hpp"
 #include <array>
@@ -427,6 +428,19 @@ int SetBuiltInCallbackState(lua_State* state) {
     }
     return 0;
 }
+static int NormalizeItemConfigCallbackFilter(lua_State* state) {
+    if (lua_isinteger(state, 1) && lua_type(state, 2) == LUA_TUSERDATA &&
+        repentogon::UsesItemConfigCallbackFilter(static_cast<std::uint32_t>(lua_tointeger(state, 1)))) {
+        const auto pointer = ItemConfigPointerArgument(state, 2);
+        if (pointer) {
+            lua_pushinteger(state, static_cast<lua_Integer>(pointer));
+            return 1;
+        }
+    }
+    lua_pushvalue(state, 2);
+    return 1;
+}
+
 void RegisterCallbackBootstrap(lua_State* state,lua_CFunction invoke,lua_CFunction nativeInvoke) {
     ResetCallbackRuntimeState();
     auto* stored=static_cast<TableState*>(lua_newuserdata(state,sizeof(TableState)));
@@ -451,7 +465,8 @@ void RegisterCallbackBootstrap(lua_State* state,lua_CFunction invoke,lua_CFuncti
     lua_pushcfunction(state,nativeInvoke?nativeInvoke:invoke);
     lua_pushliteral(state,"Param");
     lua_pushcclosure(state,RunNativeDefaultCallbacks,2);
-    lua_call(state,7,5);
+    if(g_ExtendedCallbackCount)lua_pushcfunction(state,NormalizeItemConfigCallbackFilter);else lua_pushnil(state);
+    lua_call(state,8,5);
     lua_pushvalue(state,-1);stored->runRef=luaL_ref(state,LUA_REGISTRYINDEX);
     lua_pushvalue(state,-4);stored->tableRef=luaL_ref(state,LUA_REGISTRYINDEX);
     lua_pushvalue(state,-3);stored->unloadRef=luaL_ref(state,LUA_REGISTRYINDEX);

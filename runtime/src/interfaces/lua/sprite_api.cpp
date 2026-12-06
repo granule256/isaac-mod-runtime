@@ -1129,14 +1129,15 @@ int SpriteIsFinished(lua_State* state) {
         return error;
     }
     const int argumentCount = lua_gettop(state);
-    if (argumentCount > 2 || (argumentCount == 2 && lua_type(state, 2) != LUA_TSTRING)) {
+    // PC's wrapper reads the optional animation name and ignores trailing Lua values.
+    if (argumentCount >= 2 && lua_type(state, 2) != LUA_TSTRING) {
         return luaL_error(state, "Sprite:IsFinished accepts an optional animation name");
     }
     const LuaRuntime::SpriteIsFinishedFn method = LuaRuntime::SpriteIsFinishedThunk();
     if (method == 0) {
         return luaL_error(state, "Sprite:IsFinished native binding is unavailable");
     }
-    const char* name = argumentCount == 2 ? lua_tostring(state, 2) : kAnyAnimationName;
+    const char* name = argumentCount >= 2 ? lua_tostring(state, 2) : kAnyAnimationName;
     lua_pushboolean(state, method(sprite, name) ? 1 : 0);
     return 1;
 }

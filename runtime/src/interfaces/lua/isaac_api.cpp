@@ -37,6 +37,7 @@
 #include "interfaces/lua/object_pointer_identity.hpp"
 #include "interfaces/lua/object_identity_registry.hpp"
 #include "interfaces/lua/repentogon_environment.hpp"
+#include "interfaces/lua/repentogon_callbacks.hpp"
 #include "interfaces/lua/api_sequence_probe.hpp"
 #include "interfaces/lua/engine_call_trampoline.hpp"
 #include "interfaces/lua/entity_ref_api.hpp"
@@ -137,6 +138,9 @@
 
 extern "C" {
 #include <lauxlib.h>
+#include "lgc.h"
+#include "lstate.h"
+#include "ltable.h"
 #include "probe_gate.hpp"
 }
 
@@ -2779,7 +2783,7 @@ bool PushEntityField(lua_State* state, std::uintptr_t entity, const char* field,
 // `VarData`（`+0x10`）引擎里有、PC 文档里**没有** ⇒ 不对外暴露（常量仍登记在
 // `runtime_constants.hpp`，便于将来与 PC 的 `QueueItemData` 变动对照）。
 // 复用真实ItemConfig向量校验；临时效果与QueuedItem均不能发布未经校验的条目指针。
-bool PushValidatedItemConfigItem(lua_State* state, std::uintptr_t item) {
+bool PushValidatedItemConfigItemImpl(lua_State* state, std::uintptr_t item) {
     if (item != 0 && item <= UINTPTR_MAX - kItemConfigItemTypeOffset) {
         std::uint32_t type = 0;
         if (ReadEngine(item + kItemConfigItemTypeOffset, &type)) {
@@ -2830,7 +2834,7 @@ bool PushQueuedItemTable(lua_State* state, std::uintptr_t player) {
     lua_setfield(state, -2, "Charge");
     lua_pushboolean(state, touched != 0 ? 1 : 0);
     lua_setfield(state, -2, "Touched");
-    static_cast<void>(PushValidatedItemConfigItem(state, item));
+    static_cast<void>(PushValidatedItemConfigItemImpl(state, item));
     lua_setfield(state, -2, "Item");
     return true;
 }
@@ -2941,6 +2945,18 @@ bool PushMethodFromMetatable(lua_State* state, const char* field, bool useOrigin
         return false;
     }
     if (useOriginalKey) {
+        // Read the live method table without copying the key through the Lua
+        // stack. Only a miss on a table with a metatable needs Lua's __index.
+        auto* methods = hvalue(state->top - 1);
+        const auto* method = luaH_getstr(methods, tsvalue(state->ci->func + 2));
+        if (!ttisnil(method)) {
+            setobj2s(state, state->top - 1, method);
+            return true;
+        }
+        if (methods->metatable == nullptr) {
+            lua_pop(state, 1);
+            return false;
+        }
         lua_pushvalue(state, 2);
         lua_gettable(state, -2);
     } else {
@@ -3347,6 +3363,27 @@ int EntityNewIndex(lua_State* state) {
         }
         return 0;
     }
+    // `EntityFamiliar.Player` is a writable public field in the PC contract. It is
+    // stored as a raw Entity_Player* at kEntityFamiliarPlayerOffset; validate both
+    // the familiar receiver and the replacement owner before touching engine memory.
+    if (std::strcmp(field, "Player") == 0 &&
+        luaL_testudata(state, 1, kEntityFamiliarMetatable) != nullptr) {
+        const auto familiar = ValidatedEntityFamiliar(handle);
+        if (familiar == 0) {
+            return luaL_error(state, "EntityFamiliar.Player receiver is no longer available");
+        }
+        std::uintptr_t owner = 0;
+        if (!lua_isnil(state, 3)) {
+            owner = EntityPointerArgument(state, 3);
+            if (owner == 0 || !IsEntityPlayer(owner)) {
+                return luaL_argerror(state, 3, "live EntityPlayer or nil expected");
+            }
+        }
+        if (!WriteEngine<std::uintptr_t>(familiar + kEntityFamiliarPlayerOffset, owner)) {
+            return luaL_error(state, "EntityFamiliar.Player is not writable");
+        }
+        return 0;
+    }
     const std::uintptr_t entity = ValidatedEntity(handle);
     if (entity == 0) {
         // 过期/伪造句柄：与读路径同一口径 —— 不报错、也不写（写一个失效地址才是真危险）。
@@ -3558,7 +3595,8 @@ int EntityNewIndex(lua_State* state) {
                              "Velocity/Position/HitPoints/MaxHitPoints/Scale(NPC only)/"
                              "ControlsEnabled/ControlsCooldown/"
                              "Damage/MoveSpeed/MaxFireDelay/ShotSpeed/Luck/TearRange/"
-                             "Size/Friction/Visible/Variant/SubType/SpawnerType/SpawnerVariant/CanFly");
+                             "Size/Friction/Visible/Variant/SubType/SpawnerType/SpawnerVariant/CanFly/"
+                             "EntityFamiliar.Player");
 }
 
 // --- Entity / EntityPlayer 方法 ----------------------------------------------
@@ -5599,7 +5637,7 @@ int TemporaryEffectIndex(lua_State* state) {
     const std::uintptr_t entry = ResolveTemporaryEffect(handle);
     if (entry != 0 && key != nullptr) {
         if (std::strcmp(key, "Item") == 0) {
-            static_cast<void>(PushValidatedItemConfigItem(state, handle->item));
+            static_cast<void>(PushValidatedItemConfigItemImpl(state, handle->item));
             return 1;
         }
         std::int32_t value = 0;
@@ -7090,6 +7128,10 @@ int IsaacGetPlayer(lua_State* state) {
 }
 
 } // namespace
+
+bool PushValidatedItemConfigItem(lua_State* state, std::uintptr_t item) {
+    return PushValidatedItemConfigItemImpl(state, item);
+}
 
 EnginePlayerArray ResolveEnginePlayerArray() noexcept {
     EnginePlayerArray result{};
@@ -13752,6 +13794,12 @@ int RepentogonEntityPlayerAddInnateCollectible(lua_State* state) {
     static_cast<void>(engine_memory::WriteField(
         player, kEntityPlayerCacheFlagsOffset, pending | flags,
         engine_memory::EngineMemoryWritable));
+    if (amount > 0 && repentogon::Listening(1053)) {
+        repentogon::Event event{1053, repentogon::EventKind::TrinketAdded, player};
+        event.first = id;
+        event.second = 1;
+        static_cast<void>(repentogon::Dispatch(event));
+    }
     evaluate(engine_memory::AsObject(player));
     return 0;
 }

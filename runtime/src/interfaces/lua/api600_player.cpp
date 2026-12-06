@@ -1,5 +1,6 @@
 #include "interfaces/lua/api600_player.hpp"
 #include "interfaces/lua/api600_player.guards.hpp"
+#include "interfaces/lua/api600_bindings.hpp"
 #include "interfaces/lua/api100_native.hpp"
 #include "interfaces/lua/isaac_api.hpp"
 #include "interfaces/lua/field_api.hpp"
@@ -27,8 +28,11 @@ constexpr char kTear[]="IsaacRuntime.TearParams";
 constexpr char kMulti[]="IsaacRuntime.MultiShotParams";
 constexpr char kPosVel[]="IsaacRuntime.PlayerTypesPosVel";
 constexpr char kDesc[]="IsaacRuntime.ConstEntityDesc";
+constexpr char kWeapon[]="IsaacRuntime.Weapon";
 constexpr char kBabySkin[]="IsaacRuntime.BabySubTypeValue";
 api100_native::Cache g_BabySkinLayout{};
+api100_native::Cache g_WeaponSlotsLayout{}, g_WeaponSlotsEndLayout{};
+api100_native::Cache g_MinChargeLayout{};
 void BabySkinLayout(lua_State* L) {
  // 原生init_baby_skin直接读Player+0x20e8；PC getter859540复制独立4B值。
  static constexpr std::uint8_t bytes[]={0x02,0xe8,0x60,0xb9,0x09,0xf1,0x8c,0x52,0x69,0x00,0xa0,0x72,0xf3,0x03,0x00,0xaa};
@@ -109,26 +113,50 @@ int PosVelIndex(lua_State*L){const auto*p=static_cast<Api600PosVel*>(luaL_checku
 int PosVelNewIndex(lua_State*L){auto*p=static_cast<Api600PosVel*>(luaL_checkudata(L,1,kPosVel));const char*n=lua_tostring(L,2);if(n&&!std::strcmp(n,"Position")){const auto v=*RequireVectorArgument(L,3);p->positionX=v.x;p->positionY=v.y;}else if(n&&!std::strcmp(n,"Velocity")){const auto v=*RequireVectorArgument(L,3);p->velocityX=v.x;p->velocityY=v.y;}else return luaL_error(L,"unknown PosVel field");return 0;}
 struct DescRef{LuaRuntime::EntityLifetimeToken*lifetime;std::uintptr_t entity,base;};
 struct DescValue{unsigned char bytes[28];};
+constexpr std::uintptr_t kFriendBallDescOffset = 0x1d88;
+static_assert(sizeof(DescRef) != sizeof(DescValue));
 // 公开消费与hash共享无抛错判据：先拒短userdata，再核token/base/真实player及原生28B范围。
 std::uintptr_t DescAddress(lua_State*L,int index)noexcept {
+ if(lua_rawlen(L,index)==sizeof(DescValue))return engine_memory::AddressOf(lua_touserdata(L,index));
  if(lua_rawlen(L,index)!=sizeof(DescRef))return 0;
  const auto*view=static_cast<const DescRef*>(lua_touserdata(L,index));
  const auto base=LuaRuntime::EngineModuleBase();
  if(!view->lifetime||!EntityLifetimeAlive(view->lifetime)||!base||view->base!=base||
-    view->entity>UINTPTR_MAX-0x1d88||!IsLiveEntityPointer(view->entity))return 0;
+    view->entity>UINTPTR_MAX-kFriendBallDescOffset||!IsLiveEntityPointer(view->entity))return 0;
  std::uintptr_t vtable{};std::uint32_t type{};
  if(base>UINTPTR_MAX-kEntityPlayerVtableOffset||
     !engine_memory::ReadField(view->entity,0,&vtable,engine_memory::EngineMemoryReadable)||
     vtable!=base+kEntityPlayerVtableOffset||
     !engine_memory::ReadField(view->entity,kEntityTypeOffset,&type,engine_memory::EngineMemoryReadable)||
     type!=kEntityTypePlayer)return 0;
- const auto address=view->entity+0x1d88;
+ const auto address=view->entity+kFriendBallDescOffset;
  return engine_memory::EngineMemoryReadable(address,sizeof(DescValue))?address:0;
 }
-DescRef* Desc(lua_State*L,int i){auto*p=static_cast<DescRef*>(luaL_checkudata(L,i,kDesc));if(!DescAddress(L,i))luaL_error(L,"EntityDesc reference owner is no longer available");return p;}
-int DescIndex(lua_State*L){static_cast<void>(Desc(L,1));lua_pushnil(L);return 1;}
+std::uintptr_t Desc(lua_State* state, int index) {
+    luaL_checkudata(state, index, kDesc);
+    const auto address = DescAddress(state, index);
+    if (!address) luaL_error(state, "EntityDesc reference owner is no longer available");
+    return address;
+}
+int DescIndex(lua_State*L){luaL_checkudata(L,1,kDesc);return NativeClassMethodIndex(L);}
 int DescNewIndex(lua_State*L){static_cast<void>(Desc(L,1));return luaL_error(L,"EntityDesc has no public writable fields");}
 void PushDesc(lua_State*L,std::uintptr_t p){auto*t=PushEntityLifetimeToken(L,p);const int token=lua_gettop(L);auto*v=static_cast<DescRef*>(lua_newuserdata(L,sizeof(DescRef)));*v={t,p,LuaRuntime::EngineModuleBase()};luaL_getmetatable(L,kDesc);lua_setmetatable(L,-2);lua_pushvalue(L,token);lua_setuservalue(L,-2);lua_remove(L,token);}
+
+std::uint32_t DescTypeArgument(lua_State* state, int index) {
+    const auto type = static_cast<std::uint32_t>(luaL_optinteger(state, index, 0));
+    luaL_argcheck(state, type == 0 || (type >= 10 && type < 1000), index, "invalid EntityDesc type");
+    return type;
+}
+std::int32_t DescChampionArgument(lua_State* state, int index) {
+    const auto champion = luaL_optinteger(state, index, -1);
+    luaL_argcheck(state, champion >= -1 && champion <= 25, index, "champion ID must be in range -1..25");
+    return static_cast<std::int32_t>(champion);
+}
+
+int CallEntityDesc(lua_State* state) {
+    lua_remove(state, 1);
+    return Api600EntityDescCreate(state);
+}
 constexpr std::uint32_t Hash(const char*n){std::uint32_t h=2166136261U;while(*n)h=(h^static_cast<unsigned char>(*n++))*16777619U;return h;}
 enum class PlayerField:unsigned char{None,Head,IBS,Samson,Color,Offset,Desc,Delay,BabySkin};
 PlayerField Find(std::uintptr_t p,const char*n){
@@ -150,6 +178,29 @@ PlayerField Find(std::uintptr_t p,const char*n){
  return f;
 }
 std::uintptr_t Weapon(lua_State*L,std::uintptr_t p){auto w=Read<std::uintptr_t>(L,p,0x1758);return w?w:Read<std::uintptr_t>(L,p,0x1760);}
+constexpr unsigned kWeaponSlotBase = 0x1758;
+constexpr unsigned kWeaponSlotCount = 5;
+constexpr unsigned kWeaponTypeOffset = 0x38;
+struct WeaponRef {
+ LuaRuntime::EntityLifetimeToken* lifetime;
+ std::uintptr_t player, pointer, base;
+ unsigned slot;
+};
+unsigned WeaponSlotOffset(unsigned slot) { return kWeaponSlotBase + slot*sizeof(std::uintptr_t); }
+std::uintptr_t WeaponAddress(lua_State* L, int index) noexcept {
+ if (lua_rawlen(L,index)!=sizeof(WeaponRef)) return 0;
+ const auto* ref=static_cast<const WeaponRef*>(lua_touserdata(L,index));
+ const auto base=LuaRuntime::EngineModuleBase();
+ if (!ref || ref->slot>=kWeaponSlotCount || !base || ref->base!=base ||
+     !ref->lifetime || !EntityLifetimeAlive(ref->lifetime)) return 0;
+ std::uintptr_t current{};
+ // A weapon can be replaced even while its player remains alive.
+ if (!engine_memory::ReadField(ref->player,WeaponSlotOffset(ref->slot),&current,engine_memory::EngineMemoryReadable) ||
+     current!=ref->pointer) return 0;
+ return current;
+}
+int WeaponIndex(lua_State* L) { luaL_checkudata(L,1,kWeapon); return NativeClassMethodIndex(L); }
+int WeaponNewIndex(lua_State* L) { luaL_checkudata(L,1,kWeapon); return luaL_error(L,"Weapon has no public writable fields"); }
 void Type(lua_State*L,const char*mt,lua_CFunction index,lua_CFunction write,NativeObjectIdentityResolver identity){luaL_newmetatable(L,mt);if(!RegisterNativeObjectIdentity(L,-1,identity))luaL_error(L,"native identity resolver conflicts for %s",mt);lua_pushcfunction(L,index);lua_setfield(L,-2,"__index");lua_pushcfunction(L,write);lua_setfield(L,-2,"__newindex");lua_pop(L,1);}
 }
 int Api600MultiShotParamsIsShootingBackwards(lua_State*L){return MultiShotFlag(L,0x1d);}
@@ -164,7 +215,56 @@ void RegisterApi600PlayerTypes(lua_State*L){
  static_cast<void>(AttachOwnerMethods(L,"MultiShotParams",nullptr,0));
  lua_setfield(L,-2,"__methods");lua_pop(L,1);PublishNativeClass(L,"MultiShotParams",kMulti);
  Type(L,kPosVel,PosVelIndex,PosVelNewIndex,PosVelIdentity);PublishNativeClass(L,"PlayerTypesPosVel",kPosVel);
- Type(L,kDesc,DescIndex,DescNewIndex,DescAddress);PublishNativeClass(L,"EntityDesc",kDesc);
+ Type(L,kDesc,DescIndex,DescNewIndex,DescAddress);
+ luaL_getmetatable(L,kDesc);lua_newtable(L);
+ const auto descMethods=AttachOwnerMethods(L,"EntityDesc",nullptr,0);
+ lua_setfield(L,-2,"__methods");lua_pop(L,1);PublishNativeClass(L,"EntityDesc",kDesc);
+ if(descMethods){
+  lua_getglobal(L,"EntityDesc");lua_getmetatable(L,-1);
+  lua_pushcfunction(L,CallEntityDesc);lua_setfield(L,-2,"__call");lua_pop(L,2);
+ }
+ Type(L,kWeapon,WeaponIndex,WeaponNewIndex,WeaponAddress);
+ luaL_getmetatable(L,kWeapon);lua_newtable(L);
+ static_cast<void>(AttachApi600Methods(L,"Weapon"));
+ lua_setfield(L,-2,"__methods");lua_pop(L,1);PublishNativeClass(L,"Weapon",kWeapon);
+}
+int Api600EntityPlayerGetWeapon(lua_State* L) {
+ const auto player=Player(L);
+ const auto slot=luaL_checkinteger(L,2);
+ if (slot<0 || slot>=kWeaponSlotCount) return luaL_argerror(L,2,"weapon slot must be in range 0..4");
+ api100_native::Resolve(L,{G::kWeaponSlotsGuardOffset,G::kWeaponSlotsGuard.data()},g_WeaponSlotsLayout);
+ api100_native::Resolve(L,{G::kWeaponSlotsEndGuardOffset,G::kWeaponSlotsEndGuard.data()},g_WeaponSlotsEndLayout);
+ const auto index=static_cast<unsigned>(slot);
+ const auto pointer=Read<std::uintptr_t>(L,player,WeaponSlotOffset(index));
+ if (!pointer) { lua_pushnil(L); return 1; }
+ auto* lifetime=PushEntityLifetimeToken(L,player);
+ const auto token=lua_gettop(L);
+ auto* ref=static_cast<WeaponRef*>(lua_newuserdata(L,sizeof(WeaponRef)));
+ *ref={lifetime,player,pointer,LuaRuntime::EngineModuleBase(),index};
+ luaL_getmetatable(L,kWeapon);lua_setmetatable(L,-2);
+ lua_pushvalue(L,token);lua_setuservalue(L,-2);lua_remove(L,token);
+ return 1;
+}
+int Api600WeaponGetWeaponType(lua_State* L) {
+ luaL_checkudata(L,1,kWeapon);
+ const auto weapon=WeaponAddress(L,1);
+ if (!weapon) return luaL_error(L,"Weapon reference is no longer available");
+ lua_pushinteger(L,Read<std::int32_t>(L,weapon,kWeaponTypeOffset));
+ return 1;
+}
+int Api600EntityPlayerGetActiveMinUsableCharge(lua_State* L) {
+ const auto player=Player(L);
+ const auto slot=luaL_optinteger(L,2,0);
+ if (slot<0 || slot>3) return luaL_argerror(L,2,"active slot must be in range 0..3");
+ // Guard the first unpatched instruction; enter through the native callback relay.
+ const auto body=api100_native::Resolve(L,{G::kMinChargeGuardOffset,G::kMinChargeGuard.data()},g_MinChargeLayout);
+ auto entry=body-16;
+#if !defined(__SWITCH__)
+ if (g_Tests.minCharge) entry=g_Tests.minCharge;
+#endif
+ const auto get=engine_call::AsFunction<std::int32_t(*)(void*,std::int32_t)>(entry);
+ lua_pushinteger(L,get(engine_memory::AsObject(player),static_cast<std::int32_t>(slot)));
+ return 1;
 }
 int TryPushApi600PlayerField(lua_State*L,std::uintptr_t p,const char*n){const auto f=Find(p,n);if(f==PlayerField::None)return 0;Layout(L);
  switch(f){case PlayerField::Head:Guard(L,3);lua_pushinteger(L,Read<std::int32_t>(L,p,0x16b0));break;
@@ -182,7 +282,7 @@ bool TryWriteApi600PlayerField(lua_State*L,std::uintptr_t p,const char*n){const 
  case PlayerField::Samson:Write(L,p,0x2840,Int(L,3));break;
  case PlayerField::Color:{Guard(L,4);EngineColorMod c{};if(!FillEngineColorMod(L,3,&c))luaL_argerror(L,3,"expected Color");Write(L,p,0x1894,c);break;}
  case PlayerField::Offset:Write(L,p,0x1a20,*RequireVectorArgument(L,3));break;
- case PlayerField::Desc:{Guard(L,3);const auto*source=Desc(L,3);Write(L,p,0x1d88,Read<DescValue>(L,source->entity,0x1d88));break;}
+ case PlayerField::Desc:{Guard(L,3);const auto source=Desc(L,3);Write(L,p,kFriendBallDescOffset,Read<DescValue>(L,source,0));break;}
  case PlayerField::Delay:{Guard(L,3);Guard(L,5);const auto v=static_cast<float>(luaL_checknumber(L,3));const auto w=Weapon(L,p);if(w)Write(L,w,0x18,v);break;}
  case PlayerField::BabySkin:BabySkinLayout(L);Write(L,p,0x20e8,RequireOpaqueScalarValue<std::int32_t>(L,3,kBabySkin));break;
  case PlayerField::None:break;}return true;}
@@ -221,6 +321,41 @@ int Api600MultiShotParamsGetNumRandomDirTears(lua_State*L){
 int Api600MultiShotParamsIsCrossEyed(lua_State*L){
  return MultiShotFlag(L,kApi600MultiShotIsCrossEyedOffset);
 }
+
+template<class T>
+static int SetMultiShotField(lua_State* state, std::size_t offset) {
+    luaL_argcheck(state, lua_gettop(state) == 2, 2, "one value expected");
+    auto* params = static_cast<Api600MultiShotParams*>(luaL_checkudata(state, 1, kMulti));
+    luaL_argcheck(state, lua_rawlen(state, 1) == sizeof(*params), 1, "MultiShotParams expected");
+    if constexpr (std::is_same_v<T, std::uint8_t>) {
+        luaL_checktype(state, 2, LUA_TBOOLEAN);
+        Put(params->bytes, offset, static_cast<T>(lua_toboolean(state, 2)));
+    } else if constexpr (std::is_same_v<T, float>) {
+        Put(params->bytes, offset, static_cast<T>(luaL_checknumber(state, 2)));
+    } else {
+        Put(params->bytes, offset, static_cast<T>(luaL_checkinteger(state, 2)));
+    }
+    return 0;
+}
+
+int Api600MultiShotParamsSetNumEyesActive(lua_State* state) {
+    return SetMultiShotField<std::int32_t>(state, kApi600MultiShotNumEyesActiveOffset);
+}
+int Api600MultiShotParamsSetMultiEyeAngle(lua_State* state) {
+    return SetMultiShotField<float>(state, kApi600MultiShotMultiEyeAngleOffset);
+}
+int Api600MultiShotParamsSetNumRandomDirTears(lua_State* state) {
+    return SetMultiShotField<std::int16_t>(state, kApi600MultiShotNumRandomDirTearsOffset);
+}
+int Api600MultiShotParamsSetIsCrossEyed(lua_State* state) {
+    return SetMultiShotField<std::uint8_t>(state, kApi600MultiShotIsCrossEyedOffset);
+}
+int Api600MultiShotParamsSetIsShootingBackwards(lua_State* state) {
+    return SetMultiShotField<std::uint8_t>(state, 0x1d);
+}
+int Api600MultiShotParamsSetIsShootingSideways(lua_State* state) {
+    return SetMultiShotField<std::uint8_t>(state, 0x1e);
+}
 int Api600MultiShotParamsGetNumLanesPerEye(lua_State*L){
  if(lua_gettop(L)!=1)return luaL_error(L,"MultiShotParams:GetNumLanesPerEye accepts no arguments");
  if(lua_rawlen(L,1)!=sizeof(Api600MultiShotParams))return luaL_argerror(L,1,"MultiShotParams expected");
@@ -228,10 +363,7 @@ int Api600MultiShotParamsGetNumLanesPerEye(lua_State*L){
  lua_pushinteger(L,At<std::int16_t>(p->bytes,kApi600MultiShotNumLanesPerEyeOffset));return 1;
 }
 int Api600MultiShotParamsSetNumLanesPerEye(lua_State*L){
- if(lua_gettop(L)!=2)return luaL_error(L,"MultiShotParams:SetNumLanesPerEye accepts one integer");
- if(lua_rawlen(L,1)!=sizeof(Api600MultiShotParams))return luaL_argerror(L,1,"MultiShotParams expected");
- auto*p=static_cast<Api600MultiShotParams*>(luaL_checkudata(L,1,kMulti));
- Put(p->bytes,kApi600MultiShotNumLanesPerEyeOffset,static_cast<std::int16_t>(luaL_checkinteger(L,2)));return 0;
+ return SetMultiShotField<std::int16_t>(L,kApi600MultiShotNumLanesPerEyeOffset);
 }
 int Api600MultiShotParamsGetSpreadAngle(lua_State*L){
  if(lua_gettop(L)!=2)return luaL_error(L,"MultiShotParams:GetSpreadAngle accepts one weapon type");
@@ -293,5 +425,91 @@ int Api600EntityPlayerGetBombVariant(lua_State*L){auto*p=engine_memory::AsObject
 }
 
 namespace isaac::runtime {
-std::uintptr_t Api600EntityDescArgument(lua_State*L,int index){const auto*view=Desc(L,index);Guard(L,3);const auto address=view->entity+0x1d88;if(!engine_memory::EngineMemoryReadable(address,sizeof(DescValue)))luaL_error(L,"EntityDesc reference is not readable");return address;}
+std::uintptr_t Api600EntityDescArgument(lua_State*L,int index){if(lua_rawlen(L,index)!=sizeof(DescValue))Guard(L,3);return Desc(L,index);}
+
+int Api600EntityDescCreate(lua_State* state) {
+    // Entity_NPC::ToEntityDesc and Game::SpawnEntityDesc agree on the slots.
+    DescValue desc{};
+    Put(desc.bytes, 0x00, DescTypeArgument(state, 1));
+    Put(desc.bytes, 0x04, static_cast<std::uint32_t>(luaL_optinteger(state, 2, 0)));
+    Put(desc.bytes, 0x08, static_cast<std::uint32_t>(luaL_optinteger(state, 3, 0)));
+    Put(desc.bytes, 0x0c, DescChampionArgument(state, 4));
+    Put(desc.bytes, 0x10, static_cast<float>(luaL_optnumber(state, 5, 0)));
+    Put(desc.bytes, 0x14, static_cast<float>(luaL_optnumber(state, 6, 0)));
+    if (!lua_isnoneornil(state, 7)) luaL_checktype(state, 7, LUA_TBOOLEAN);
+    Put(desc.bytes, 0x18, static_cast<std::uint8_t>(lua_toboolean(state, 7)));
+    PushOwned(state, kDesc, desc);
+    return 1;
+}
+
+int Api600EntityDescGetType(lua_State* state) {
+    lua_pushinteger(state, Read<std::uint32_t>(state, Desc(state, 1), 0x00));
+    return 1;
+}
+int Api600EntityDescSetType(lua_State* state) {
+    const auto address = Desc(state, 1);
+    Write(state, address, 0x00, DescTypeArgument(state, 2));
+    return 0;
+}
+
+int Api600EntityDescGetVariant(lua_State* state) {
+    lua_pushinteger(state, Read<std::uint32_t>(state, Desc(state, 1), 0x04));
+    return 1;
+}
+int Api600EntityDescSetVariant(lua_State* state) {
+    const auto address = Desc(state, 1);
+    Write(state, address, 0x04, static_cast<std::uint32_t>(luaL_checkinteger(state, 2)));
+    return 0;
+}
+
+int Api600EntityDescGetSubtype(lua_State* state) {
+    lua_pushinteger(state, Read<std::uint32_t>(state, Desc(state, 1), 0x08));
+    return 1;
+}
+int Api600EntityDescSetSubtype(lua_State* state) {
+    const auto address = Desc(state, 1);
+    Write(state, address, 0x08, static_cast<std::uint32_t>(luaL_checkinteger(state, 2)));
+    return 0;
+}
+
+int Api600EntityDescGetChampionId(lua_State* state) {
+    lua_pushinteger(state, Read<std::int32_t>(state, Desc(state, 1), 0x0c));
+    return 1;
+}
+int Api600EntityDescSetChampionId(lua_State* state) {
+    const auto address = Desc(state, 1);
+    Write(state, address, 0x0c, DescChampionArgument(state, 2));
+    return 0;
+}
+
+int Api600EntityDescGetHealth(lua_State* state) {
+    lua_pushnumber(state, Read<float>(state, Desc(state, 1), 0x10));
+    return 1;
+}
+int Api600EntityDescSetHealth(lua_State* state) {
+    const auto address = Desc(state, 1);
+    Write(state, address, 0x10, static_cast<float>(luaL_checknumber(state, 2)));
+    return 0;
+}
+
+int Api600EntityDescGetMaxHealth(lua_State* state) {
+    lua_pushnumber(state, Read<float>(state, Desc(state, 1), 0x14));
+    return 1;
+}
+int Api600EntityDescSetMaxHealth(lua_State* state) {
+    const auto address = Desc(state, 1);
+    Write(state, address, 0x14, static_cast<float>(luaL_checknumber(state, 2)));
+    return 0;
+}
+
+int Api600EntityDescIsPlayerControlled(lua_State* state) {
+    lua_pushboolean(state, Read<std::uint8_t>(state, Desc(state, 1), 0x18));
+    return 1;
+}
+int Api600EntityDescSetPlayerControlled(lua_State* state) {
+    const auto address = Desc(state, 1);
+    Write(state, address, 0x18, static_cast<std::uint8_t>(lua_toboolean(state, 2)));
+    return 0;
+}
+
 }

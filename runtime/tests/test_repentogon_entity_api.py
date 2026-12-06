@@ -76,6 +76,7 @@ int main(){
  const unsigned char giveGuard[]={0xff,0x03,0x01,0xd1,0xfd,0x7b,0x01,0xa9,0xfd,0x43,0x00,0x91,0xf6,0x57,0x02,0xa9};
  std::memcpy(moduleBytes.data()+0x6745c,giveGuard,16);
  const std::uintptr_t minecartPointer=Address(minecart);std::memcpy(entity.data()+0x3c8,&minecartPointer,sizeof(minecartPointer));
+ const std::int32_t machine[]{3,17,0x12345678,7,19};std::memcpy(slot.data()+0x400,machine,sizeof(machine));
  const std::int32_t prize=123;std::memcpy(slot.data()+0x570,&prize,sizeof(prize));
  const std::uint32_t count=3,list[]={10,11,12};std::memcpy(pickup.data()+0x604,&count,sizeof(count));std::memcpy(pickup.data()+0x5e4,list,sizeof(list));
  const std::int32_t subtype=321;std::memcpy(flipState.data()+8,&subtype,sizeof(subtype));const std::uintptr_t flipPointer=Address(flipState);std::memcpy(pickup.data()+0x610,&flipPointer,sizeof(flipPointer));
@@ -99,12 +100,31 @@ assert(pickup:GetBossStatusEffectCooldown()==0)
 assert(select('#',entity:SetBossStatusEffectCooldown(-7))==0)
 assert(entity:GetBossStatusEffectCooldown()==-7)
 assert(not pcall(entity.SetBossStatusEffectCooldown,entity,0.5))
+local fields = {"DamageCountdown", "FreezeCountdown", "PoisonCountdown",
+    "SlowingCountdown", "CharmedCountdown", "ConfusionCountdown", "MidasFreezeCountdown",
+    "FearCountdown", "BurnCountdown", "ShrinkCountdown", "PoisonDamageTimer", "BurnDamageTimer",
+    "BleedingCountdown", "MagnetizedCountdown", "BaitedCountdown", "KnockbackCountdown",
+    "WeaknessCountdown", "IceCountdown", "BrimstoneMarkCountdown"}
+for i,name in ipairs(fields) do entity["Set"..name](entity,123+i) end
+for i,name in ipairs(fields) do assert(entity["Get"..name](entity)==123+i,name) end
+assert(entity:GetBossStatusEffectCooldown()==-7 and entity:GetType()==20)
+entity:SetDamageCountdown(-1);assert(entity:GetDamageCountdown()==0)
+entity:SetPoisonDamage(3.25);entity:SetBurnDamage(7.5)
+assert(entity:GetPoisonDamage()==3.25 and entity:GetBurnDamage()==7.5)
+entity:SetKnockbackDirection(Vector(0.5,-0.75))
+local direction=entity:GetKnockbackDirection();assert(direction.X==0.5 and direction.Y==-0.75)
+direction.X=9;assert(entity:GetKnockbackDirection().X==0.5)
 local car=entity:GiveMinecart(Vector(3,4),Vector(5,6));assert(car and car.Type==20 and car.Variant==965)
 assert(entity:GetMinecart():ToNPC().Type==20)
 assert(entity:ToSlot()==nil)
 if slot.Type~=6 or slot.Variant~=1 then error('slot identity '..tostring(slot.Type)..':'..tostring(slot.Variant)) end
 local s=slot:ToSlot();if type(s)~='userdata' then error('slot cast value='..tostring(s)) end
 if s:GetPrizeCollectible()~=123 then error('prize='..tostring(s:GetPrizeCollectible())) end
+assert(s:GetState()==3 and s:GetDonationValue()==7)
+assert(select('#',s:SetState(1))==0 and select('#',s:SetDonationValue(8))==0)
+assert(s:GetState()==1 and s:GetDonationValue()==8 and s:GetPrizeCollectible()==123)
+assert(not pcall(s.SetState,s,1.5) and not pcall(s.SetDonationValue,s,2147483648))
+assert(not pcall(s.GetState,entity) and not pcall(s.GetDonationValue,pickup))
 assert(pickup:GetPickupGhost()==nil)
 _setGhost(1);local ghost=pickup:GetPickupGhost()
 assert(ghost and ghost:ToEffect() and ghost.Type==1000 and ghost.Variant==191)
@@ -126,7 +146,7 @@ assert(not pcall(function()pickup:InitFlipState(1,true,2)end))
   char error[2048]{};static_cast<void>(LuaRuntime::CopyLastLuaErrorText(error,sizeof(error)));std::fprintf(stderr,"%s\n",error);return 1;
  }
  if(calls!=4){std::fprintf(stderr,"native calls=%u\n",calls);return 1;}
- const std::int32_t updatedStatusFields[]{91,-7,54};
+ const std::int32_t updatedStatusFields[]{132,-7,133};
  assert(std::memcmp(entity.data()+0x29c,updatedStatusFields,sizeof(updatedStatusFields))==0);
  assert(LuaRuntime::ShutdownForModReload());
  isaac::runtime::pickup_flip::SetNativeTestBindings({});SetRepentogonEntityNativeTestBindings({});

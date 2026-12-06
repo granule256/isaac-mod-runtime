@@ -83,6 +83,7 @@ extern "C" char __fake_heap[];
 // `MC_INPUT_ACTION` 要给 `entity` 实参，用 `ResolveEnginePlayerAt(0)`
 // （与 `Isaac.GetPlayer(0)` **同一条**解析链，见 `isaac_api.hpp` 的声明处）。
 #include "interfaces/lua/isaac_api.hpp"
+#include "interfaces/lua/api100_strings.hpp"
 #include "interfaces/lua/repentogon_achievement_notification.hpp"
 #include "infrastructure/call/engine_call_access.hpp"
 #include "infrastructure/memory/engine_memory_guard.hpp"
@@ -94,6 +95,7 @@ extern "C" char __fake_heap[];
 #include "interfaces/lua/api_catalog.hpp"
 #include "interfaces/lua/json_api.hpp"
 #include "interfaces/lua/color_api.hpp"
+#include "interfaces/lua/engine_color_mod.hpp"
 #include "interfaces/lua/entity_ref_api.hpp"
 #include "interfaces/lua/font_api.hpp"
 #include "interfaces/lua/game_api.hpp"
@@ -4209,7 +4211,8 @@ struct CallbackArgument {
         CollectibleRng,
         Room,
         RoomDescriptor,
-        LevelGenerator, LevelGeneratorRoom, BossPool, RoomConfig, Weapon,
+        LevelGenerator, LevelGeneratorRoom, BossPool, RoomConfig, Weapon, BackdropColor,
+        ItemConfig, Color, EngineString, LootList,
     };
     Kind kind;
     std::int64_t number;
@@ -4269,6 +4272,20 @@ struct CallbackArguments {
         items[count].entity = value;
         items[count].auxiliary = isaac::runtime::engine_memory::AddressOf(resolvedView);
         ++count;
+    }
+    void AddItemConfig(std::uintptr_t value) noexcept {
+        AddNativeView(CallbackArgument::Kind::ItemConfig, value);
+    }
+    void AddColor(std::uintptr_t value) noexcept {
+        AddNativeView(CallbackArgument::Kind::Color, value);
+    }
+    void AddEngineString(std::uintptr_t value) noexcept {
+        AddNativeView(CallbackArgument::Kind::EngineString, value);
+    }
+    void AddLootList(std::uintptr_t value,std::uintptr_t dropRng) noexcept {
+        if(count>=kMaximum)return;
+        auto& item=items[count++];item.kind=CallbackArgument::Kind::LootList;
+        item.entity=value;item.auxiliary=dropRng;
     }
     void AddGrid(std::uintptr_t value) noexcept {
         if(count>=kMaximum)return;
@@ -4617,6 +4634,8 @@ public:
     bool batchMode{false};
     std::int64_t batchFilter{isaac::runtime::CallbackRegistry::kNoCallbackFilter};
     const char* textFilter{};
+    std::size_t textFilterSize{};
+    std::uintptr_t callbackLootListDestination{};
     bool ownerBatch{false};
     void (*extendedReturn)(lua_State*,void*){};
     void* extendedContext{};
@@ -4654,10 +4673,11 @@ private:
         auto* self = static_cast<LuaCallbackInvoker*>(lua_touserdata(state, 1));
         const auto* descriptor = static_cast<const isaac::runtime::CallbackDescriptor*>(lua_touserdata(state, 2));
         const bool collecting = lua_toboolean(state, 3) != 0;
+        const int argumentRoot = lua_gettop(state) + 1;
         if(self->batchMode) {
             isaac::runtime::PushCallbackRunner(state,self->ownerBatch);
             lua_pushinteger(state,descriptor->id);
-            if(self->textFilter)lua_pushstring(state,self->textFilter);
+            if(self->textFilter)lua_pushlstring(state,self->textFilter,self->textFilterSize);
             else if(self->batchFilter==isaac::runtime::CallbackRegistry::kNoCallbackFilter)lua_pushnil(state);
             else lua_pushinteger(state,self->batchFilter);
             if(self->ownerBatch)lua_pushinteger(state,self->batchOwner);
@@ -4666,6 +4686,9 @@ private:
             lua_rawgeti(state, LUA_REGISTRYINDEX, descriptor->modReference);
         }
         std::size_t packedArgumentCount = 0;
+        isaac::runtime::EngineColorMod* color = nullptr;
+        int colorAnchor = 0;
+        int lootListAnchor = 0;
         if (self->argumentPacking == ArgumentPacking::InputAction) {
             // MC_INPUT_ACTION's fixed `(Entity, InputHook, ButtonAction)` pack. The filter is the
             // InputHook value already stored for the batch runner, so it does not need a second
@@ -4751,6 +4774,46 @@ private:
                         isaac::runtime::engine_memory::AsObject(argument.entity));break;
                 case CallbackArgument::Kind::RoomConfig:
                     isaac::runtime::PushApi500RoomConfig(state,argument.entity,0);break;
+                case CallbackArgument::Kind::BackdropColor:
+                    color = static_cast<isaac::runtime::EngineColorMod*>(
+                        isaac::runtime::engine_memory::AsObject(argument.entity));
+                    isaac::runtime::PushLuaColorFromEngineColorMod(state, *color);
+                    lua_pushvalue(state,-1);
+                    colorAnchor=argumentRoot;
+                    lua_insert(state,colorAnchor);
+                    break;
+                case CallbackArgument::Kind::Color:
+                    color = static_cast<isaac::runtime::EngineColorMod*>(
+                        isaac::runtime::engine_memory::AsObject(argument.entity));
+                    isaac::runtime::PushLuaColorFromEngineColorMod(state,*color);
+                    lua_pushvalue(state,-1);
+                    if(colorAnchor==0) {
+                        colorAnchor=argumentRoot;
+                        lua_insert(state,colorAnchor);
+                    } else {
+                        lua_pop(state,1);
+                    }
+                    break;
+                case CallbackArgument::Kind::ItemConfig:
+                    static_cast<void>(isaac::runtime::PushValidatedItemConfigItem(
+                        state,argument.entity));
+                    break;
+                case CallbackArgument::Kind::EngineString: {
+                    isaac::runtime::EngineStringView view{};
+                    if(!isaac::runtime::ResolveEngineStringView(argument.entity,&view))
+                        return luaL_error(state,"native callback string is unavailable");
+                    lua_pushlstring(state,reinterpret_cast<const char*>(
+                        isaac::runtime::engine_memory::AsObject(view.data)),view.size);
+                    break;
+                }
+                case CallbackArgument::Kind::LootList:
+                    if(!isaac::runtime::PushRepentogonPickupLootList(
+                           state,argument.entity,argument.auxiliary))
+                        return luaL_error(state,"native callback loot list is unavailable");
+                    lua_pushvalue(state,-1);
+                    lootListAnchor=argumentRoot;
+                    lua_insert(state,lootListAnchor);
+                    break;
                 case CallbackArgument::Kind::Vector:
                     // 渲染偏移（`Vector` userdata，与 `Room:GetRenderScrollOffset()` 给出的是同一种值类型）。
                     isaac::runtime::PushLuaVector(state, argument.x, argument.y);
@@ -4792,6 +4855,10 @@ private:
             (self->batchMode ? (self->ownerBatch ? 3 : 2) : 1) +
             static_cast<int>(packedArgumentCount);
         lua_callk(state, argumentCount, collecting ? 1 : 0, 0, nullptr);
+        if(color)static_cast<void>(isaac::runtime::FillEngineColorMod(state,colorAnchor,color));
+        if(lootListAnchor&&self->callbackLootListDestination)
+            static_cast<void>(isaac::runtime::MoveRepentogonPickupLootListToNative(
+                state,lootListAnchor,self->callbackLootListDestination));
         if(collecting&&self->extendedReturn) {
             if(g_ActiveCallbackBatch)g_ErrorContextOwner=g_ActiveCallbackBatch->lastOwner;
             self->extendedReturn(state,self->extendedContext);
@@ -5004,6 +5071,58 @@ void ParseRepentogonReturn(lua_State* state,void* opaque) {
     auto& context=*static_cast<RepentogonReturnContext*>(opaque);
     const auto& event=*context.event;
     const auto id=event.id;
+    if(id==1040&&lua_isuserdata(state,-1)) {
+        const auto* velocity=isaac::runtime::RequireVectorArgument(state,-1);
+        context.result.hasOffset=true;
+        context.result.offset={velocity->x,velocity->y};
+        return;
+    }
+    if(id==1141&&lua_isinteger(state,-1)) {
+        const auto value=lua_tointeger(state,-1);
+        if(value>=0&&value<=INT32_MAX) {
+            context.result.hasInteger=true;
+            context.result.integer=static_cast<std::int32_t>(value);
+        }
+        return;
+    }
+    if(id==1212&&lua_istable(state,-1)) {
+        const auto count=lua_rawlen(state,-1);
+        if(count!=3&&count!=4)return;
+        context.result.hasTable=true;
+        auto integer=[&](int index)->std::int32_t {
+            lua_rawgeti(state,-1,index);
+            const auto value=static_cast<std::int32_t>(luaL_checkinteger(state,-1));
+            lua_pop(state,1);
+            return value;
+        };
+        context.result.first=integer(1);
+        context.result.second=integer(2);
+        context.result.third=integer(3);
+        context.result.fourth=count==4?integer(4):event.fourth;
+        return;
+    }
+    if(id==1281&&lua_isuserdata(state,-1)) {
+        const auto item=isaac::runtime::ItemConfigPointerArgument(state,-1);
+        if(item) {
+            context.result.hasObject=true;
+            context.result.object=item;
+        }
+        return;
+    }
+    if((id==1350||id==1352)&&lua_isinteger(state,-1)) {
+        const auto value=lua_tointeger(state,-1);
+        if(value>=INT32_MIN&&value<=INT32_MAX) {
+            context.result.hasInteger=true;
+            context.result.integer=static_cast<std::int32_t>(value);
+        }
+        return;
+    }
+    if(id==1486&&lua_isuserdata(state,-1)&&event.color) {
+        if(isaac::runtime::FillEngineColorMod(state,-1,event.color)) {
+            context.result.hasColor=true;
+        }
+        return;
+    }
     if(id==1334&&event.lootList) {
         context.result.hasObject=isaac::runtime::MoveRepentogonPickupLootListToNative(
             state,lua_absindex(state,-1),event.lootList);
@@ -5075,6 +5194,19 @@ void ParseRepentogonReturn(lua_State* state,void* opaque) {
         }
         return;
     }
+    if(id==1125) {
+        if(lua_isboolean(state,-1)) {
+            context.result.hasBoolean=true;
+            context.result.boolean=lua_toboolean(state,-1)!=0;
+        } else if(lua_type(state,-1)==LUA_TNUMBER) {
+            const auto value=std::trunc(lua_tonumber(state,-1));
+            if(value>=INT32_MIN&&value<=INT32_MAX) {
+                context.result.hasInteger=true;
+                context.result.integer=static_cast<std::int32_t>(value);
+            }
+        }
+        return;
+    }
     if(id==1072||id==1073||id==1074||id==1067||id==1009||id==1066||id==1063) {
         if(lua_isinteger(state,-1)) {
             context.result.hasInteger=true;
@@ -5096,7 +5228,7 @@ void ParseRepentogonReturn(lua_State* state,void* opaque) {
         }
         return;
     }
-    if(id==1114||id==1132||id==1133) {
+    if(id==1114||id==1132||id==1133||id==1150) {
         if(id!=1133&&!lua_isnumber(state,-1))return;
         context.result.hasNumber=true;
         context.result.number=static_cast<float>(lua_tonumber(state,-1));
@@ -5129,13 +5261,14 @@ void ParseRepentogonReturn(lua_State* state,void* opaque) {
         context.result.second=static_cast<std::int32_t>(type);
         return;
     }
-    const bool entityRender=id>=1080&&id<=1089;
+    const bool entityRender=(id>=1080&&id<=1089)||id==1038||id==1039||id==1151||id==1152;
+    const bool nativeVector=id==1040||id==1293||id==1295||id==1297;
     const bool gridPre=id>=1400&&id<=1462&&(id&1)==0;
-    const bool pre=entityRender||gridPre||(id>=1160&&id<=1169)||id==1026||id==1030||id==1218||id==1201||id==1216||id==1069||id==1484||id==1481||id==1064||id==1050||id==1051||id==1012||id==1123||id==1004||id==1118||id==1119||id==1131||id==1171||id==1265||id==1335;
+    const bool pre=entityRender||nativeVector||gridPre||(id>=1160&&id<=1169)||id==1026||id==1030||id==1218||id==1201||id==1216||id==1069||id==1070||id==1484||id==1481||id==1064||id==1050||id==1051||id==1012||id==1123||id==1004||id==1118||id==1119||id==1131||id==1171||id==1265||id==1335||id==1212||id==1240||id==1281||id==1282||id==1350||id==1352||id==1486||id==1491||id==1494;
     if(!pre)return;
     if(lua_isboolean(state,-1)) {
         context.result.hasBoolean=true;context.result.boolean=lua_toboolean(state,-1)!=0;
-    } else if((entityRender||(gridPre&&id>=1432))&&lua_isuserdata(state,-1)) {
+    } else if((entityRender||nativeVector||(gridPre&&id>=1432))&&lua_isuserdata(state,-1)) {
         const auto* offset=isaac::runtime::RequireVectorArgument(state,-1);
         context.result.hasOffset=true;context.result.offset={offset->x,offset->y};
     } else if(id==1030&&event.sound&&lua_istable(state,-1)&&lua_rawlen(state,-1)==6) {
@@ -5170,14 +5303,77 @@ isaac::runtime::repentogon::Result DispatchRepentogonCallback(
     auto filter=CallbackRegistry::kNoCallbackFilter;
     CardRngScope lootRngScope{};
     switch(event.kind) {
+        case EventKind::NativeBatch2: {
+            if(!event.nativeArguments||event.nativeArguments->count>
+                    repentogon::NativeCallbackArguments::kMaximum)return {};
+            const auto& packed=*event.nativeArguments;
+            if(packed.hasTextFilter) {
+                isaac::runtime::EngineStringView view{};
+                if(!isaac::runtime::ResolveEngineStringView(
+                       packed.textFilterObject,&view))return {};
+                invoker.textFilter=static_cast<const char*>(
+                    isaac::runtime::engine_memory::AsObject(view.data));
+                invoker.textFilterSize=view.size;
+            } else if(packed.filterByFirst && !repentogon::UsesItemConfigCallbackFilter(event.id)) {
+                filter=event.first;
+            }
+            for(std::size_t index=0;index<packed.count;++index) {
+                const auto& argument=packed.items[index];
+                switch(argument.kind) {
+                    case repentogon::NativeCallbackArgumentKind::Integer:
+                        invoker.arguments.AddInteger(argument.integer);break;
+                    case repentogon::NativeCallbackArgumentKind::Boolean:
+                        invoker.arguments.AddBoolean(argument.integer!=0);break;
+                    case repentogon::NativeCallbackArgumentKind::Float:
+                        invoker.arguments.AddFloat(argument.number);break;
+                    case repentogon::NativeCallbackArgumentKind::Entity:
+                        invoker.arguments.AddEntity(argument.object);break;
+                    case repentogon::NativeCallbackArgumentKind::Grid:
+                        invoker.arguments.AddGrid(argument.object);break;
+                    case repentogon::NativeCallbackArgumentKind::ItemConfig:
+                        if (repentogon::UsesItemConfigCallbackFilter(event.id)) {
+                            filter = static_cast<std::int64_t>(argument.object);
+                        }
+                        invoker.arguments.AddItemConfig(argument.object);break;
+                    case repentogon::NativeCallbackArgumentKind::Color:
+                        invoker.arguments.AddColor(argument.object);break;
+                    case repentogon::NativeCallbackArgumentKind::Vector: {
+                        repentogon::Vector value{};
+                        if(!isaac::runtime::engine_memory::ReadAt(
+                               argument.object,&value,
+                               isaac::runtime::engine_memory::EngineMemoryReadable))return {};
+                        invoker.arguments.AddVector(value.x,value.y);
+                        break;
+                    }
+                    case repentogon::NativeCallbackArgumentKind::EngineString:
+                        invoker.arguments.AddEngineString(argument.object);break;
+                }
+            }
+            break;
+        }
+        case EventKind::BackdropColor:
+            if(!event.color)return {};
+            invoker.arguments.AddNativeView(CallbackArgument::Kind::BackdropColor,
+                                            engine_memory::AddressOf(event.color));
+            break;
         case EventKind::PickupLootList: {
             std::uint32_t type{},variant{};
             if(!ReadEntityIdentity(event.object,&type,&variant)||!event.lootList||
                 !g_CardRngScopes.Enter(lootRngScope,event.lootRng))return {};
             filter=variant;
             invoker.arguments.AddEntity(event.object);
-            invoker.arguments.AddBoolean(event.low);
-            invoker.arguments.AddBorrowedRng(lootRngScope.pointer,lootRngScope.token);
+            if(event.id==1334) {
+                invoker.arguments.AddBoolean(event.low);
+                invoker.arguments.AddBorrowedRng(lootRngScope.pointer,lootRngScope.token);
+            } else if(event.id==1336) {
+                invoker.arguments.AddLootList(event.lootList,lootRngScope.pointer);
+                invoker.arguments.AddBoolean(event.low);
+                invoker.arguments.AddBorrowedRng(lootRngScope.pointer,lootRngScope.token);
+                invoker.callbackLootListDestination=event.lootList;
+            } else {
+                return {};
+            }
+            if (event.collider) invoker.arguments.AddEntity(event.collider);
             break;
         }
         case EventKind::PlayerGridCollision:
@@ -5227,6 +5423,7 @@ isaac::runtime::repentogon::Result DispatchRepentogonCallback(
         case EventKind::CustomCache:
             if(!event.object||!event.customCacheTag)return {};
             invoker.textFilter=event.customCacheTag;
+            invoker.textFilterSize=std::strlen(event.customCacheTag);
             invoker.arguments.AddEntity(event.object);
             invoker.arguments.AddText(event.customCacheTag);
             invoker.arguments.AddDouble(event.customCacheValue);
@@ -5234,6 +5431,15 @@ isaac::runtime::repentogon::Result DispatchRepentogonCallback(
         case EventKind::WeaponFired:
             if (!event.object || !event.collider || !event.offset) return {};
             filter=event.first;
+            if (event.id==1105) {
+                weapon.Begin(event.object,event.collider,event.first);
+                invoker.arguments.AddNativeView(CallbackArgument::Kind::Weapon,
+                    engine_memory::AddressOf(&weapon));
+                invoker.arguments.AddVector(event.offset->x,event.offset->y);
+                invoker.arguments.AddBoolean(event.low);
+                invoker.arguments.AddBoolean(event.second!=0);
+                break;
+            }
             invoker.arguments.AddVector(event.offset->x,event.offset->y);
             invoker.arguments.AddInteger(event.second);
             invoker.arguments.AddEntity(event.object);
@@ -5272,6 +5478,11 @@ isaac::runtime::repentogon::Result DispatchRepentogonCallback(
             break;
         }
         case EventKind::PlayerLifecycle: {
+            if(event.id==1043) {
+                invoker.arguments.AddEntity(event.object);
+                invoker.arguments.AddBoolean(event.low);
+                break;
+            }
             std::int32_t playerType{};
             if(!engine_memory::ReadField(event.object,kEntityPlayerTypeOffset,
                     &playerType,engine_memory::EngineMemoryReadable))return {};
@@ -5330,7 +5541,8 @@ isaac::runtime::repentogon::Result DispatchRepentogonCallback(
         case EventKind::TrinketAdded:
             filter=event.first;
             invoker.arguments.AddEntity(event.object);
-            invoker.arguments.AddInteger(static_cast<std::uint32_t>(event.first));
+            invoker.arguments.AddInteger(event.id==1053?static_cast<std::int64_t>(event.first):
+                                         static_cast<std::uint32_t>(event.first));
             invoker.arguments.AddBoolean(event.low);
             invoker.arguments.AddBoolean(event.second!=0);
             break;
@@ -5359,14 +5571,28 @@ isaac::runtime::repentogon::Result DispatchRepentogonCallback(
         case EventKind::Number:
             invoker.arguments.AddFloat(event.number);
             break;
+        case EventKind::SlotPrize: {
+            std::uint32_t type{},variant{};
+            if(!ReadEntityIdentity(event.object,&type,&variant))return {};
+            filter=variant;
+            invoker.arguments.AddEntity(event.object);
+            invoker.arguments.AddInteger(event.first);
+            break;
+        }
         case EventKind::Entity:
         case EventKind::EntityRender:
         case EventKind::Collision: {
             std::uint32_t type{},variant{};
             if(!ReadEntityIdentity(event.object,&type,&variant))return {};
             filter=variant;
-            if(event.id==1241||event.id==1124)filter=event.first;
-            if(event.id==1081)filter=type;
+            if(event.id==1240||event.id==1241||event.id==1124)filter=event.first;
+            if(event.id==1081||event.id==1247||event.id==1152)filter=type;
+            if(event.id==1038||event.id==1039||event.id==1045||event.id==1046) {
+                std::int32_t playerType{};
+                if(!engine_memory::ReadField(event.object,kEntityPlayerTypeOffset,
+                       &playerType,engine_memory::EngineMemoryReadable))return {};
+                filter=playerType;
+            }
             if(event.id==1165||event.id==1243) {
                 std::uint32_t subtype{};if(!ReadEntitySubType(event.object,&subtype))return {};
                 filter=subtype;
@@ -5380,14 +5606,14 @@ isaac::runtime::repentogon::Result DispatchRepentogonCallback(
         case EventKind::Grid:
         case EventKind::GridRender: {
             std::uint32_t type{};
-            if(event.id==1011||event.id==1012)type=event.first;
+            if(event.id==1011||event.id==1012||event.id==1013)type=event.first;
             else if(!event.object||!engine_memory::ReadAt(event.object+kGridEntityTypeOffset,&type,
                 &engine_memory::EngineMemoryReadable))return {};
             filter=type;invoker.arguments.AddGrid(event.object);
             if(event.id==1011) {
                 invoker.arguments.AddInteger(type);invoker.arguments.AddBoolean(event.low);
                 invoker.arguments.AddNil();
-            } else if(event.id==1012) {
+            } else if(event.id==1012||event.id==1013) {
                 if(event.collider)invoker.arguments.AddEntity(event.collider);
                 else invoker.arguments.AddNil();
                 invoker.arguments.AddInteger(event.second);
@@ -5444,7 +5670,21 @@ isaac::runtime::repentogon::Result DispatchRepentogonCallback(
             invoker.arguments.AddInteger(event.second);
             break;
         case EventKind::Global:
-            if(event.id>=1300&&event.id<=1303) {
+            if(event.id==1097) {
+                filter=static_cast<std::uint32_t>(event.first);
+                invoker.arguments.AddEntity(event.object);
+                invoker.arguments.AddInteger(static_cast<std::uint32_t>(event.first));
+                invoker.arguments.AddBoolean(event.low);
+            } else if(event.id==1036||event.id==1037) {
+                if(!event.object||!event.offset)return {};
+                invoker.arguments.AddEntity(event.object);
+                invoker.arguments.AddVector(event.offset->x,event.offset->y);
+                invoker.arguments.AddDouble(event.number);
+            } else if(event.id==1075||event.id==1139) {
+                filter=event.first;
+                invoker.arguments.AddInteger(event.first);
+                if(event.id==1075)invoker.arguments.AddBoolean(event.low);
+            } else if(event.id>=1300&&event.id<=1303) {
                 invoker.arguments.AddInteger(event.first);
             } else if(event.id==1218||event.id==1219) {
                 invoker.arguments.AddCallbackSprite(event.object);
@@ -5470,13 +5710,13 @@ isaac::runtime::repentogon::Result DispatchRepentogonCallback(
                 invoker.arguments.AddInteger(event.first);
                 invoker.arguments.AddVector(renderPos.x,renderPos.y);
                 invoker.arguments.AddCallbackSprite(event.object);
-            } else if(event.id==1271) {
+            } else if(event.id==1271||event.id==1272) {
                 filter=event.first;
             }
             break;
     }
     if(event.kind==EventKind::EntityRender||
-       (event.kind==EventKind::GridRender&&(event.id&1)==0)) {
+       (event.kind==EventKind::GridRender&&((event.id&1)==0||event.id==1151))) {
         repentogon::Vector offset{};
         if(!event.offset||!engine_memory::ReadAt(engine_memory::AddressOf(event.offset),&offset,
             &engine_memory::EngineMemoryReadable))return {};

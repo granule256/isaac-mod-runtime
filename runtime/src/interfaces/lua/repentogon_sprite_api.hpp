@@ -10,31 +10,56 @@ void ApplyRepentogonXmlLayerTints(lua_State*, int spriteIndex, const xml_data::X
 
 int RepentogonSpriteGetLayerFrameData(lua_State* state);
 int RepentogonSpriteSetRenderFlags(lua_State* state);
+int RepentogonSpriteGetAllAnimationData(lua_State* state);
 int RepentogonSpriteGetNullFrame(lua_State* state);
 int RepentogonSpriteGetCurrentAnimationData(lua_State* state);
 int RepentogonSpriteGetAnimationData(lua_State* state);
+int RepentogonSpriteGetOverlayAnimationData(lua_State* state);
+int RepentogonSpriteGetOverlayLayerFrameData(lua_State* state);
 int RepentogonSpriteGetLayer(lua_State* state);
+int RepentogonSpriteGetAllLayers(lua_State* state);
 
 int RepentogonAnimationFrameGetStartFrame(lua_State* state);
+int RepentogonAnimationFrameGetEndFrame(lua_State* state);
+int RepentogonAnimationFrameGetCrop(lua_State* state);
 int RepentogonAnimationFrameGetPivot(lua_State* state);
 int RepentogonAnimationFrameGetPos(lua_State* state);
 int RepentogonAnimationFrameGetWidth(lua_State* state);
+int RepentogonAnimationFrameGetHeight(lua_State* state);
+int RepentogonAnimationFrameGetScale(lua_State* state);
+int RepentogonAnimationFrameGetRotation(lua_State* state);
 int RepentogonAnimationFrameIsVisible(lua_State* state);
+int RepentogonAnimationFrameIsInterpolated(lua_State* state);
 int RepentogonAnimationFrameGetColor(lua_State* state);
 
 int RepentogonNullFrameGetPos(lua_State* state);
 int RepentogonNullFrameGetScale(lua_State* state);
+int RepentogonNullFrameGetColor(lua_State* state);
+int RepentogonNullFrameGetRotation(lua_State* state);
+int RepentogonNullFrameIsVisible(lua_State* state);
 
 int RepentogonAnimationDataGetLength(lua_State* state);
 int RepentogonAnimationDataGetLayer(lua_State* state);
+int RepentogonAnimationDataGetAllLayers(lua_State* state);
+int RepentogonAnimationDataGetName(lua_State* state);
+int RepentogonAnimationDataIsLoopingAnimation(lua_State* state);
 
 int RepentogonAnimationLayerGetFrame(lua_State* state);
+int RepentogonAnimationLayerGetLayerID(lua_State* state);
+int RepentogonAnimationLayerIsVisible(lua_State* state);
 
 int RepentogonLayerStateSetVisible(lua_State* state);
 int RepentogonLayerStateSetPos(lua_State* state);
 int RepentogonLayerStateSetSize(lua_State* state);
 int RepentogonLayerStateSetCropOffset(lua_State* state);
 int RepentogonLayerStateSetColor(lua_State* state);
+int RepentogonLayerStateGetPos(lua_State* state);
+int RepentogonLayerStateGetRotation(lua_State* state);
+int RepentogonLayerStateGetColor(lua_State* state);
+int RepentogonLayerStateGetCropOffset(lua_State* state);
+int RepentogonLayerStateGetFlipX(lua_State* state);
+int RepentogonLayerStateGetFlipY(lua_State* state);
+int RepentogonLayerStateIsVisible(lua_State* state);
 int RepentogonLayerStateGetSpritesheetPath(lua_State* state);
 int RepentogonLayerStateGetDefaultSpritesheetPath(lua_State* state);
 int RepentogonLayerStateGetBlendMode(lua_State* state);

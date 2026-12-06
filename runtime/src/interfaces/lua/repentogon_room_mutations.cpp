@@ -22,7 +22,7 @@ constexpr std::uint8_t kRemoveGuard[]={0x3f,0xfc,0x06,0x71,0x08,0x01,0x00,0x54,0
 #if defined(__SWITCH__)
 constexpr std::uint8_t kBackdropGuard[]={0xff,0x03,0x01,0xd1,0xfd,0x7b,0x01,0xa9,0xfd,0x43,0x00,0x91,0xf5,0x13,0x00,0xf9};
 api100_native::Cache g_Remove{},g_Backdrop{};
-std::uintptr_t g_BackdropFallbackVerifiedBase{};
+std::uintptr_t g_BackdropChangeVerifiedBase{};
 #else
 api100_native::Cache g_Remove{};
 #endif
@@ -61,7 +61,7 @@ struct BackdropXmlConfig {
 
 enum class BackdropXmlDecision { Native, Apply, Invalid };
 
-RepentogonBackdropInitNative g_BackdropInitFallback{};
+RepentogonBackdropChange g_BackdropChange{};
 std::uint32_t g_BackdropTypeOverride{};
 
 const char* Attribute(const xml_data::XmlRecord& record,const char* name) {
@@ -254,11 +254,8 @@ bool ApplyRepentogonBackdropInit(void* backdrop,std::uint32_t id,bool loadGraphi
     }
     return false;
 }
-void SetRepentogonBackdropInitFallback(RepentogonBackdropInitNative fallback) noexcept {
-    g_BackdropInitFallback=fallback;
-}
-RepentogonBackdropInitNative RepentogonBackdropInitFallback() noexcept {
-    return g_BackdropInitFallback;
+void SetRepentogonBackdropChange(RepentogonBackdropChange change) noexcept {
+    g_BackdropChange=change;
 }
 int RepentogonRoomGetBackdropType(lua_State* L) {
     if(lua_gettop(L)!=1)
@@ -302,34 +299,33 @@ int RepentogonRoomSetBackdropType(lua_State* L) {
     const auto decoration=luaL_checkinteger(L,3);
     constexpr std::uintptr_t offset=0x1fe0;
     if(room>UINTPTR_MAX-offset)return luaL_error(L,"Room backdrop address is invalid");
-    using Fn=RepentogonBackdropInitNative;
-    Fn native=RepentogonBackdropInitFallback();
-#if !defined(__SWITCH__)
-    if(!native) {
-        if(!g_Host.initBackdrop)return luaL_error(L,"Room backdrop host binding is unavailable");
-        native=g_Host.initBackdrop;
-    }
-#else
-    std::uintptr_t host{};
-    if(native) {
+    auto* backdrop=engine_memory::AsObject(room+offset);
+    const auto type=static_cast<std::uint32_t>(id);
+    const bool loadGraphics=decoration!=0;
+    if(g_BackdropChange) {
+#if defined(__SWITCH__)
         const auto base=LuaRuntime::EngineModuleBase();
-        if(base==0||base>UINTPTR_MAX-0x26e80-16)
+        if(base==0||base>UINTPTR_MAX-0x26e80-sizeof(kBackdropGuard))
             return luaL_error(L,"Room backdrop entry is invalid");
-        if(g_BackdropFallbackVerifiedBase!=base) {
+        if(g_BackdropChangeVerifiedBase!=base) {
             if(!engine_call::VerifyEntryBytes(base+0x26e80,kBackdropGuard,sizeof(kBackdropGuard),
                     &engine_memory::EngineMemoryReadable))
                 return luaL_error(L,"Room backdrop entry guard mismatch");
-            g_BackdropFallbackVerifiedBase=base;
+            g_BackdropChangeVerifiedBase=base;
         }
-    } else {
-        native=engine_call::AsFunction<Fn>(
-            api100_native::Resolve(L,{0x26e80,kBackdropGuard},g_Backdrop,host));
-    }
 #endif
-    if(!ApplyRepentogonBackdropInit(engine_memory::AsObject(room+offset),
-            static_cast<std::uint32_t>(id),decoration!=0,native))
-        return luaL_error(L,"Invalid custom backdrop configuration for id %I",id);
-    return 0;
+        if(g_BackdropChange(backdrop,type,loadGraphics))return 0;
+    } else {
+#if !defined(__SWITCH__)
+        const auto native=g_Host.initBackdrop;
+        if(!native)return luaL_error(L,"Room backdrop host binding is unavailable");
+#else
+        const auto native=engine_call::AsFunction<RepentogonBackdropInitNative>(
+            api100_native::Resolve(L,{0x26e80,kBackdropGuard},g_Backdrop,0));
+#endif
+        if(ApplyRepentogonBackdropInit(backdrop,type,loadGraphics,native))return 0;
+    }
+    return luaL_error(L,"Invalid custom backdrop configuration for id %I",id);
 }
 int RepentogonRoomSetRail(lua_State* L) {
     const auto room=Room(L);

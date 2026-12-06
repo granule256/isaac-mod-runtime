@@ -60,6 +60,12 @@ int ColorNewIndex(lua_State* state);
 // Transparent` 常量（每次读取产出新值）。
 int KColorClassIndex(lua_State* state);
 
+// REPENTOGON Color query members. Each returns a new Lua table, so mutating the
+// result cannot alias the source value.
+int ColorGetTint(lua_State* state);
+int ColorGetColorize(lua_State* state);
+int ColorGetOffset(lua_State* state);
+
 } // namespace isaac::runtime
 
 namespace isaac::runtime { int ColorSetColorize(lua_State*); int ColorLerp(lua_State*); }

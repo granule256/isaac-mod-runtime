@@ -7,6 +7,7 @@
 #include "interfaces/lua/object_identity_registry.hpp"
 #include "interfaces/lua/vector_api.hpp"
 #include "interfaces/lua/engine_color_mod.hpp"
+#include "interfaces/lua/repentogon_environment.hpp"
 #include "infrastructure/call/engine_call_access.hpp"
 #include "infrastructure/memory/engine_field_access.hpp"
 #include "lua_runtime.hpp"
@@ -46,7 +47,7 @@ template<class T>T Get(const Params*p,unsigned offset){T value;std::memcpy(&valu
 template<class T>void Set(Params*p,unsigned offset,const T&value){std::memcpy(p->bytes+offset,&value,sizeof(value));}
 Params* Check(lua_State*L,int index){return static_cast<Params*>(luaL_checkudata(L,index,kMetatable));}
 std::int32_t Int(lua_State*L,int index){auto u=static_cast<std::uint32_t>(luaL_checkinteger(L,index));std::int32_t i;std::memcpy(&i,&u,4);return i;}
-enum class Kind:unsigned char{Bool,Float,Color,U64,Vector,Int};
+enum class Kind:unsigned char{Bool,Float,Color,U64,Vector,Int,Damage};
 struct Field{const char*name;unsigned offset;Kind kind;};
 constexpr Field kFields[]={
 {"GridCollision",0x0,Kind::Bool},
@@ -72,12 +73,23 @@ constexpr Field kFields[]={
 {"ChangeTimeout",0x8c,Kind::Int},
 {"DepthOffset",0x90,Kind::Float},
 {"Variant",0x94,Kind::Int},
+// Both native NPC firing paths read this slot as the damage override.
+{"Damage",0x9c,Kind::Damage},
 };
-const Field*Find(const char*name){if(name)for(const auto&field:kFields)if(!std::strcmp(name,field.name))return &field;return nullptr;}
+const Field* Find(const char* name) {
+    if (!name) return nullptr;
+    for (const auto& field : kFields) {
+        if (std::strcmp(name, field.name) != 0) continue;
+        if (field.kind == Kind::Damage && !RepentogonEnvironmentActive()) return nullptr;
+        return &field;
+    }
+    return nullptr;
+}
 int Index(lua_State*L){const auto*p=Check(L,1);const auto*f=Find(lua_tostring(L,2));if(!f){lua_pushnil(L);return 1;}
 switch(f->kind){
 case Kind::Bool:lua_pushboolean(L,Get<std::uint8_t>(p,f->offset));break;
-case Kind::Float:lua_pushnumber(L,Get<float>(p,f->offset));break;
+case Kind::Float:
+case Kind::Damage:lua_pushnumber(L,Get<float>(p,f->offset));break;
 case Kind::Int:lua_pushinteger(L,Get<std::int32_t>(p,f->offset));break;
 case Kind::U64:{auto u=Get<std::uint64_t>(p,f->offset);lua_Integer i;static_assert(sizeof(i)==8);std::memcpy(&i,&u,8);lua_pushinteger(L,i);break;}
 case Kind::Vector:{auto v=Get<Vec>(p,f->offset);PushLuaVector(L,v.x,v.y);break;}
@@ -87,6 +99,11 @@ int NewIndex(lua_State*L){auto*p=Check(L,1);const auto*f=Find(lua_tostring(L,2))
 switch(f->kind){
 case Kind::Bool:Set(p,f->offset,static_cast<std::uint8_t>(lua_toboolean(L,3)!=0));break;
 case Kind::Float:Set(p,f->offset,static_cast<float>(luaL_checknumber(L,3)));break;
+case Kind::Damage: {
+    const auto damage = static_cast<float>(luaL_checknumber(L, 3));
+    Set(p, f->offset, damage < 0.0F ? -1.0F : damage);
+    break;
+}
 case Kind::Int:Set(p,f->offset,Int(L,3));break;
 case Kind::U64:Set(p,f->offset,static_cast<std::uint64_t>(luaL_checkinteger(L,3)));break;
 case Kind::Vector:Set(p,f->offset,*RequireVectorArgument(L,3));break;

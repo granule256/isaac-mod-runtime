@@ -1,7 +1,7 @@
 #pragma once
 // PC Callbacks（main.lua SHA ae0efa…）；默认匹配内联，执行仍读取共享表。
 namespace isaac::runtime {
-inline constexpr char kPcCallbackBootstrap[] = R"pc(local invoke, changed, ownerMatches, nativeInvoke, nextMatching, extendedPolicy, nativeDefault = ...
+inline constexpr char kPcCallbackBootstrap[] = R"pc(local invoke, changed, ownerMatches, nativeInvoke, nextMatching, extendedPolicy, nativeDefault, normalizeItemConfigFilter = ...
 nativeInvoke = nativeInvoke or invoke
 local debug_getinfo = debug.getinfo
 local diagnostic_pcall = pcall
@@ -284,7 +284,12 @@ local function SelectRunner(invoke,nextMatching,nativeDefault)
     if not extendedPolicy then return ordinary end
     local extension=MakeExtensionRunner(invoke,nextMatching)
     return function(id,param,...)
-        if IsExtensionList(id) then return extension(id,param,...) end
+    if IsExtensionList(id) then
+        if normalizeItemConfigFilter and type(param) == "userdata" then
+            param = normalizeItemConfigFilter(id, param)
+        end
+        return extension(id,param,...)
+    end
         return ordinary(id,param,...)
     end
 end
@@ -314,6 +319,9 @@ end
 rawset(Isaac, "AddPriorityCallback", function(mod, callbackId, priority, fn, param)
 	checknumber(3, priority)
 	checkfunction(4, fn)
+	if normalizeItemConfigFilter and type(param) == "userdata" then
+		param = normalizeItemConfigFilter(callbackId, param)
+	end
 	
 	local callbacks = Isaac.GetCallbacks(callbackId, true)
 	local wasEmpty = #callbacks == 0

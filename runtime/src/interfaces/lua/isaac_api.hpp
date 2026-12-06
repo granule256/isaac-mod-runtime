@@ -413,6 +413,10 @@ namespace isaac::runtime {
 // 重用配置向量身份校验，供HUD的玩家/道具重载消费，失效句柄返回0。
 std::uintptr_t ItemConfigPointerArgument(lua_State*,int) noexcept;
 
+// Push this exact ItemConfig entry only after revalidating that it still
+// belongs to its current native vector. Returns false and pushes nil otherwise.
+[[nodiscard]] bool PushValidatedItemConfigItem(lua_State*,std::uintptr_t item);
+
 // Push the real ItemConfig::Item borrowed by a ProceduralItemManager wrapper at
 // wrapper+0x18. The userdata keeps wrapper/index as its live parent identity;
 // every later ItemConfig access rechecks that pointer.

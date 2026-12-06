@@ -27,14 +27,15 @@ static Api600TearParams Tear(void*self,std::int32_t weapon,float scale,std::int3
 static Api600MultiShotParams Multi(void*self,std::int32_t weapon){assert(self==g_Entities[kPlayer].data()&&weapon==1);++multiCalls;Api600MultiShotParams v{};for(unsigned i=0;i<sizeof(v.bytes);++i)v.bytes[i]=static_cast<unsigned char>(i+17);return v;}
 static Api600PosVel Pos(std::int32_t loop,std::int32_t weapon,Vec direction,float speed,Api600MultiShotParams params){assert(loop==2&&weapon==1&&direction.x==3&&direction.y==4&&speed==2.5F);for(unsigned i=0;i<sizeof(params.bytes);++i)assert(params.bytes[i]==i+17);++posCalls;return{10,20,direction.x*speed,direction.y*speed};}
 static std::int32_t Bomb(void*self,BitSet128Value flags,bool rocket){assert(self==g_Entities[kPlayer].data()&&flags.low==0x8000000000000001ULL&&flags.high==0x123456789abcdef0ULL&&rocket);++bombCalls;return 19;}
+static std::int32_t MinCharge(void*self,std::int32_t slot){assert(self==g_Entities[kPlayer].data()&&slot>=0&&slot<=3);return slot==3?0:slot+6;}
 static void Guards(){namespace G=api600_player;
 #define GUARD(n) std::memcpy(g_ModuleBytes.data()+G::k##n##GuardOffset,G::k##n##Guard.data(),16)
- GUARD(Constructor);GUARD(Init);GUARD(Active);GUARD(Shoot);GUARD(Evaluate);GUARD(Tear);GUARD(Multi);GUARD(PosVel);GUARD(Bomb);GUARD(Weapon);
+ GUARD(Constructor);GUARD(Init);GUARD(Active);GUARD(Shoot);GUARD(Evaluate);GUARD(Tear);GUARD(Multi);GUARD(PosVel);GUARD(Bomb);GUARD(Weapon);GUARD(WeaponSlots);GUARD(WeaponSlotsEnd);GUARD(MinCharge);
 #undef GUARD
 }
 int main(){static_cast<void>(kScriptTemplate);static_cast<void>(&HarnessHasCollectible);static_cast<void>(&BuildPrelude);static_cast<void>(&ExpectNumber);CreateBlocks();FillEntities();PublishLists();PublishGame();PublishEntityList(g_RoomBytes,true);LuaRuntime::SetEngineModuleBase(g_EngineBase);LuaRuntime::SetGameBindings(g_EngineBase+kGameOwnerGlobalSlotOffset,0x2222);Guards();
 std::vector<unsigned char>weapon(64);Put(weapon.data(),0x18,6.5F);WriteWord(g_Entities[kPlayer],0x1758,AddressOf(weapon));WriteAt<std::int32_t>(g_Entities[kPlayer],0x16b0,7);WriteAt<float>(g_Entities[kPlayer],0x2844,.5F);WriteAt<std::int32_t>(g_Entities[kPlayer],0x2840,123);WriteAt<Vec>(g_Entities[kPlayer],0x1a20,{3,4});WriteAt<EngineColorMod>(g_Entities[kPlayer],0x1894,DefaultEngineColorMod());WriteAt<std::uint8_t>(g_Entities[kPlayer],0x1a0c,1);WriteAt<std::uint8_t>(g_Entities[kPlayer],0x1781,1);for(unsigned i=0;i<4;++i)WriteAt<std::int32_t>(g_Entities[kPlayer],0x1970+i*0x1c,10+i);
-SetApi600PlayerNativeTestBindings({{engine_call::AddressOfFunction(&Tear),engine_call::AddressOfFunction(&Multi),engine_call::AddressOfFunction(&Pos),engine_call::AddressOfFunction(&Bomb)}});
+SetApi600PlayerNativeTestBindings({{engine_call::AddressOfFunction(&Tear),engine_call::AddressOfFunction(&Multi),engine_call::AddressOfFunction(&Pos),engine_call::AddressOfFunction(&Bomb)}, engine_call::AddressOfFunction(&MinCharge)});
 const char*script=R"lua(
 local p=Isaac.GetPlayer();local npc=Isaac.FindByType(20)[1]
 assert(type(p.GetTearHitParams)=='function');local t=p:GetTearHitParams(1)
@@ -55,6 +56,9 @@ local offset=p.TearsOffset;assert(offset:Length()==5);assert(not pcall(function(
 local desc=p.FriendBallEnemy;assert(type(desc)=='userdata' and desc.Type==nil);assert(not pcall(function()desc.Type=20 end));p.FriendBallEnemy=desc;assert(not pcall(function()p.FriendBallEnemy={}end))
 assert(p.FireDelay==6.5);p.FireDelay=-2.25;assert(p.FireDelay==-2.25);assert(not pcall(function()p.FireDelay={}end))
 assert(p:GetActiveSubCharge()==10 and p:GetActiveSubCharge(nil)==10 and p:GetActiveSubCharge(false)==10)
+assert(p:GetActiveMinUsableCharge()==6 and p:GetActiveMinUsableCharge(nil)==6)
+assert(p:GetActiveMinUsableCharge(1)==7 and p:GetActiveMinUsableCharge(2)==8 and p:GetActiveMinUsableCharge(3)==0)
+for _,slot in ipairs({-1,4,1.5,false}) do assert(not pcall(function() p:GetActiveMinUsableCharge(slot) end)) end
 for i=0,3 do assert(p:GetActiveSubCharge(i)==10+i)end
 assert(not pcall(function()p:GetActiveSubCharge(-1)end));assert(not pcall(function()p:GetActiveSubCharge(4)end));assert(not pcall(function()p:GetActiveSubCharge(1.5)end))
 assert(p:AreOpposingShootDirectionsPressed()==true);assert(p:HasWeaponType(1) and not p:HasWeaponType(0));assert(not pcall(function()p:HasWeaponType(-1)end));assert(not pcall(function()p:HasWeaponType(16)end))
@@ -85,3 +89,26 @@ assert(tearCalls==3&&multiCalls==3&&posCalls==2&&bombCalls==1);lua_close(L);retu
 class PlayerConsumer(unittest.TestCase):
  def test_public_player(self):
   r=run_main(BASELINE_MAIN);self.assertEqual(r.returncode,0,r.stdout+r.stderr)
+ def test_weapon_slots_and_multishot_consumer(self):
+  main=BASELINE_MAIN.replace('Put(weapon.data(),0x18,6.5F);', '''Put(weapon.data(),0x18,6.5F);
+Put(weapon.data(),0x08,AddressOf(g_Entities[kPlayer]));Put(weapon.data(),0x38,std::int32_t{1});
+std::vector<unsigned char>primary=weapon, extra=weapon;
+Put(extra.data(),0x38,std::int32_t{6});
+WriteWord(g_Entities[kPlayer],0x1760,AddressOf(primary));WriteWord(g_Entities[kPlayer],0x1778,AddressOf(extra));''')
+  main=main.replace('local m=p:GetMultiShotParams();', '''local primary=p:GetWeapon(1)
+assert(getmetatable(primary).__class==getmetatable(Weapon).__class)
+assert(p:GetWeapon(0):GetWeaponType()==1 and primary:GetWeaponType()==1)
+assert(p:GetWeapon(2)==nil and p:GetWeapon(3)==nil and p:GetWeapon(4):GetWeaponType()==6)
+for _,slot in ipairs({-1,5,1.5,0x100000001,false}) do
+  assert(not pcall(function() p:GetWeapon(slot) end))
+end
+assert(not pcall(function() p:GetWeapon() end))
+assert(not pcall(function() p.GetWeapon(npc,1) end))
+local m=p:GetMultiShotParams(primary:GetWeaponType());''')
+  main=main.replace('if(luaL_dostring(L,"assert(p.FireDelay==0);','if(luaL_dostring(L,"assert(p:GetWeapon(1)==nil and p.FireDelay==0);')
+  main=main.replace('assert(p.FireDelay==-2.25);p.FireDelay=9.5;assert(p.FireDelay==9.5)', '''assert(p.FireDelay==-2.25);p.FireDelay=9.5;assert(p.FireDelay==9.5);kept=p:GetWeapon(1)''')
+  main=main.replace('// Cached guard', '''WriteWord(g_Entities[kPlayer],0x1760,AddressOf(primary));
+assert(luaL_dostring(L,"assert(not pcall(function() return kept:GetWeaponType() end)); live=p:GetWeapon(1)")==LUA_OK);
+// Cached guard''')
+  main=main.replace('expired(function()return offset.X end);', 'expired(function()return live:GetWeaponType()end);expired(function()return offset.X end);')
+  r=run_main(main);self.assertEqual(r.returncode,0,r.stdout+r.stderr)

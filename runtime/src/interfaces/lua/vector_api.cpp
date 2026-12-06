@@ -243,7 +243,9 @@ int VectorLerp(lua_State* state) {
     const float t = static_cast<float>(lua_tonumber(state, 3));
     vector->x = vector->x * (1.0f - t) + other->x * t;
     vector->y = vector->y * (1.0f - t) + other->y * t;
-    return 0;
+    if (!RepentogonEnvironmentActive()) return 0;
+    lua_pushvalue(state, 1);
+    return 1;
 }
 
 
@@ -544,6 +546,13 @@ void PushGridVectorReference(lua_State*state,std::uintptr_t grid,std::uintptr_t 
 }
 void PushExternalVectorReference(lua_State*L,int owner,std::uintptr_t address,ExternalVectorResolver resolver){owner=lua_absindex(L,owner);auto*v=static_cast<EntityVectorReference*>(lua_newuserdata(L,sizeof(EntityVectorReference)));*v={{},nullptr,address,engine_call::AddressOfFunction(resolver),LuaRuntime::EngineModuleBase(),2};luaL_getmetatable(L,kVectorReferenceMetatable);lua_setmetatable(L,-2);lua_pushvalue(L,owner);lua_setuservalue(L,-2);}
 void RegisterVectorReferenceMetatable(lua_State* state) {
+    // Live vector views are alternate userdata owners for the same public Vector
+    // type. Seed the owned metatable metadata here because callers may register
+    // this helper before building the full owned Vector metatable.
+    luaL_newmetatable(state,kVectorMetatable);
+    lua_pushliteral(state,"Vector");
+    lua_setfield(state,-2,"__type");
+    lua_pop(state,1);
     luaL_newmetatable(state,kVectorReferenceMetatable);
     if(!RegisterNativeObjectIdentity(state,-1,ReferenceIdentity))luaL_error(state,"Vector reference identity resolver conflicts");
     for(const auto& row : {std::pair<const char*,lua_CFunction>{"__index",VectorIndex},
@@ -553,6 +562,7 @@ void RegisterVectorReferenceMetatable(lua_State* state) {
         lua_pushcfunction(state,row.second);lua_setfield(state,-2,row.first);
     }
     lua_newtable(state);static_cast<void>(AttachVectorMethods(state));lua_setfield(state,-2,"__methods");
+    lua_pushliteral(state,"Vector");lua_setfield(state,-2,"__type");
     lua_pop(state,1);
 }
 }  // namespace isaac::runtime

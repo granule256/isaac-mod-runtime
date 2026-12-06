@@ -28,6 +28,9 @@ int Api600EntityPlayerGetActiveSubCharge(lua_State*);
 int Api600EntityPlayerGetBombVariant(lua_State*);
 int Api600EntityPlayerAreOpposingShootDirectionsPressed(lua_State*);
 int Api600EntityPlayerHasWeaponType(lua_State*);
+int Api600EntityPlayerGetWeapon(lua_State*);
+int Api600WeaponGetWeaponType(lua_State*);
+int Api600EntityPlayerGetActiveMinUsableCharge(lua_State*);
 int Api600EntityPlayerGetMultiShotParams(lua_State*);
 int Api600EntityPlayerGetMultiShotPositionVelocity(lua_State*);
 int Api600MultiShotParamsGetNumTears(lua_State*);
@@ -38,6 +41,12 @@ int Api600MultiShotParamsGetNumRandomDirTears(lua_State*);
 int Api600MultiShotParamsIsCrossEyed(lua_State*);
 int Api600MultiShotParamsGetNumLanesPerEye(lua_State*);
 int Api600MultiShotParamsSetNumLanesPerEye(lua_State*);
+int Api600MultiShotParamsSetNumEyesActive(lua_State*);
+int Api600MultiShotParamsSetMultiEyeAngle(lua_State*);
+int Api600MultiShotParamsSetNumRandomDirTears(lua_State*);
+int Api600MultiShotParamsSetIsCrossEyed(lua_State*);
+int Api600MultiShotParamsSetIsShootingBackwards(lua_State*);
+int Api600MultiShotParamsSetIsShootingSideways(lua_State*);
 int Api600MultiShotParamsGetSpreadAngle(lua_State*);
 int Api600MultiShotParamsSetSpreadAngle(lua_State*);
 int Api600MultiShotParamsIsShootingBackwards(lua_State*);
@@ -47,9 +56,25 @@ bool PushApi600MultiShotParamsSnapshot(
 bool ReadApi600MultiShotParamsSnapshot(
     lua_State*, int index, Api600MultiShotParams*);
 #if !defined(__SWITCH__)
-struct Api600PlayerNativeTestBindings {std::uintptr_t methods[4];};
+struct Api600PlayerNativeTestBindings {std::uintptr_t methods[4];std::uintptr_t minCharge{};};
 void SetApi600PlayerNativeTestBindings(Api600PlayerNativeTestBindings)noexcept;
 #endif
 }
 
-namespace isaac::runtime {std::uintptr_t Api600EntityDescArgument(lua_State*,int);}
+namespace isaac::runtime {std::uintptr_t Api600EntityDescArgument(lua_State*,int);
+int Api600EntityDescCreate(lua_State*);
+int Api600EntityDescGetType(lua_State*);
+int Api600EntityDescSetType(lua_State*);
+int Api600EntityDescGetVariant(lua_State*);
+int Api600EntityDescSetVariant(lua_State*);
+int Api600EntityDescGetSubtype(lua_State*);
+int Api600EntityDescSetSubtype(lua_State*);
+int Api600EntityDescGetChampionId(lua_State*);
+int Api600EntityDescSetChampionId(lua_State*);
+int Api600EntityDescGetHealth(lua_State*);
+int Api600EntityDescSetHealth(lua_State*);
+int Api600EntityDescGetMaxHealth(lua_State*);
+int Api600EntityDescSetMaxHealth(lua_State*);
+int Api600EntityDescIsPlayerControlled(lua_State*);
+int Api600EntityDescSetPlayerControlled(lua_State*);
+}

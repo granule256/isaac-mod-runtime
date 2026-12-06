@@ -3,6 +3,16 @@
 #include "domain/console/console_panel_state.hpp"
 namespace isaac::runtime {
 Status InstallConsoleLifecycleHook(const HookTarget&) noexcept;
+struct ModMenuFontDrawBinding {
+    std::uintptr_t callSite;
+    std::uintptr_t original;
+    std::uintptr_t plt;
+    std::uintptr_t got;
+    std::array<std::uint8_t, 4> callBytes;
+    std::array<std::uint8_t, 16> originalBytes;
+    std::array<std::uint8_t, 16> pltBytes;
+};
+bool InstallModMenuFontDraw(const HookTarget&, const ModMenuFontDrawBinding&) noexcept;
 namespace console {
 using GameFrameFunction=void(*)(void*);
 void RenderConsoleAfterGame() noexcept;

@@ -97,7 +97,19 @@ static int ResetInnate(lua_State*) {innate_collectibles::Reset();return 0;}
         source = source[:begin] + r'''
  const char* script=R"lua(
 assert(type(player.AddInnateCollectible)=='function')
+local calls = 0
+local mod = RegisterMod('Innate trigger', 1)
+mod:AddCallback(ModCallbacks.MC_POST_TRIGGER_COLLECTIBLE_ADDED,
+    function(_, owner, id, firstTime, wispOrInnate)
+        assert(GetPtrHash(owner) == GetPtrHash(player))
+        assert(id == 20 and firstTime == false and wispOrInnate == true)
+        assert(owner:GetCollectibleNum(20) > 0)
+        calls = calls + 1
+    end, 20)
+mod:AddCallback(ModCallbacks.MC_POST_TRIGGER_COLLECTIBLE_ADDED,
+    function() error('wrong collectible filter') end, 21)
 player:AddInnateCollectible(20)
+assert(calls == 1)
 assert(player:GetCollectibleNum(20)==1)
 assert(player:GetCollectibleNum(20,true)==0)
 assert(player:HasCollectible(20) and not player:HasCollectible(20,true))
@@ -119,6 +131,7 @@ player:AddInnateCollectible(20)
 assert(player:GetCollectibleNum(20)==1)
 _retire()
 assert(not pcall(function()player:AddInnateCollectible(20)end))
+assert(calls == 4)
 )lua";''' + source[end:]
         source = source.replace(
             "assert(calls==4);",

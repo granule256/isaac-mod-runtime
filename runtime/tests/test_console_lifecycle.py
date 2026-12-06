@@ -18,6 +18,13 @@ class ConsoleLifecycleTests(unittest.TestCase):
   for name,off in re.findall(r'k(\w+)Offset=0x([0-9A-F]+)',text):
    raw=re.search('k'+name+r'Bytes=\{(.*?)\}',text).group(1)
    self.assertEqual(bytes(int(x,16)for x in re.findall(r'0x([0-9A-F]{2})',raw)),d[int(off,16):int(off,16)+16],name)
+ def test_mod_name_draw_symbol_and_call_site(self):
+  sys.path.insert(0,str(ROOT/'tools'));from gen_engine_symbol_signatures import NRO
+  from nro_symbols import parse_dynamic_relocations
+  d=NRO.read_bytes();_,rows=parse_dynamic_relocations(d)
+  scaled='_ZNK4KAGE8Graphics4Font16DrawStringScaledEPKcffffNS0_5ColorEjb'
+  self.assertEqual([(x.offset,x.relocation_type)for x in rows[scaled]],[(0xaa2678,1026)])
+  self.assertEqual(d[0x410b3c:0x410b40],bytes.fromhex('b9 a0 09 94'))
  def test_grouped_slot_installer_and_pause_wrappers(self):
   driver=r'''
 #include "console_lifecycle_hook.hpp"
@@ -26,6 +33,7 @@ class ConsoleLifecycleTests(unittest.TestCase):
 #include "runtime_constants.hpp"
 #include <cassert>
 #include <cstring>
+#include <string>
 #include <vector>
 #include "infrastructure/gotslot/console_lifecycle_hook.cpp"
 using namespace isaac::runtime;
@@ -40,11 +48,14 @@ namespace isaac::runtime::console {void RenderConsoleAfterGame()noexcept{assert(
 unsigned fontLoads{},unicodeDraws{};
 const float color[4]={1,1,1,1};
 const char* candidate="help (\xe5\xb8\xae\xe5\x8a\xa9)";
+std::string modNameDrawn;
 namespace LuaRuntime {
 FontCtorFn FontCtorThunk() noexcept {return +[](void* font){assert(font);};}
 FontDestructorFn FontDestructorThunk() noexcept {return +[](void*){assert(false);};}
 FontLoadFn FontLoadThunk() noexcept {return +[](void*,const char* path,const char*){
- ++fontLoads;assert(std::strcmp(path,"font/cjk/lanapixel.fnt")==0);return true;
+ ++fontLoads;
+ assert(std::strcmp(path,fontLoads==1?"font/cjk/lanapixel.fnt":"font/teammeatfontextended12.fnt")==0);
+ return true;
 };}
 FontDrawStringUTF8Fn FontDrawStringUTF8Thunk() noexcept {
  return +[](void* font,const char* text,float x,float y,const void* rgba,int width,bool center){
@@ -54,6 +65,13 @@ FontDrawStringUTF8Fn FontDrawStringUTF8Thunk() noexcept {
 }
 FontDrawStringFn FontDrawStringThunk() noexcept {
  return +[](void*,const char*,float,float,const void*,int,bool){};
+}
+FontDrawStringScaledUTF8Fn FontDrawStringScaledUTF8Thunk() noexcept {
+ return +[](void* font,const char* text,float x,float y,float sx,float sy,
+            const void* rgba,int width,bool center){
+  assert(font&&x==10&&y==15&&sx==0.75f&&sy==0.8f&&rgba==color&&width==123&&center);
+  modNameDrawn=text;
+ };
 }
 }
 int main(){
@@ -67,6 +85,15 @@ int main(){
  assert(draw(0x4c200,candidate));
  assert(draw(0x4bdd0,candidate));
  assert(fontLoads==1&&unicodeDraws==2);
+ auto drawMod=[](const char* text) {
+  return TryDrawModNameUtf8(text,10,15,0.75f,0.8f,color,123,true);
+ };
+ assert(!drawMod("1. English"));
+ assert(!drawMod("1. \xe4\xb8"));
+ assert(drawMod(candidate)&&modNameDrawn==candidate);
+ const std::string prefix=std::string(58,'a')+"\xe4\xb8\xad";
+ const auto truncated=prefix+"\xe6\x96";
+ assert(drawMod(truncated.c_str())&&modNameDrawn==prefix&&fontLoads==2);
  console::RunConsoleGameInput(nullptr,Input);console::RunConsoleGameUpdate(nullptr,Update);
  console::g_ConsoleInputCaptured.store(1);console::g_ConsolePaused.store(1);
  console::RunConsoleGameInput(nullptr,Input);console::RunConsoleGameUpdate(nullptr,Update);
@@ -98,6 +125,18 @@ int main(){
  }
  assert(InstallConsoleFontDraw(t,original));
  assert(fontSlot()==reinterpret_cast<std::uintptr_t>(&IsaacModRuntime_ConsoleFontDraw));
+ const ModMenuFontDrawBinding nameBinding{0x100,0x200,0x300,0x400,{1},{2},{3}};
+ copy(nameBinding.callSite,nameBinding.callBytes);
+ copy(nameBinding.plt,nameBinding.pltBytes);
+ copy(nameBinding.original,nameBinding.originalBytes);
+ memcpy(image.data()+nameBinding.got,&resolver,8);
+ image[nameBinding.callSite]^=1;
+ assert(!InstallModMenuFontDraw(t,nameBinding));
+ image[nameBinding.callSite]^=1;
+ assert(InstallModMenuFontDraw(t,nameBinding)&&InstallModMenuFontDraw(t,nameBinding));
+ std::uintptr_t scaledDrawTarget{};
+ memcpy(&scaledDrawTarget,image.data()+nameBinding.got,8);
+ assert(scaledDrawTarget==reinterpret_cast<std::uintptr_t>(&IsaacModRuntime_ModMenuFontDraw));
  std::uintptr_t interpolationTarget{};memcpy(&interpolationTarget,image.data()+interpolationGot,8);
  assert(interpolationTarget!=base+kPltResolverOffset&&interpolationTarget!=base+interpolationOffset);
  assert(interpolationTarget==reinterpret_cast<std::uintptr_t>(&IsaacModRuntime_ConsoleGameInterpolate));

@@ -13,6 +13,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 
 extern "C" {
 #include <lauxlib.h>
@@ -27,6 +28,9 @@ constexpr std::uintptr_t kEntityMinecartHandleOffset=0x3c8;
 // AddFreeze sets this timer to 240 for bosses; Entity::Update decrements the same s32.
 constexpr std::uintptr_t kEntityBossStatusEffectCooldownOffset=0x2a0;
 constexpr std::uintptr_t kEntitySlotPrizeCollectibleOffset=0x570;
+// Slot::Init sets +0x400 to Idle; handle_collision increments +0x40c on payment.
+constexpr std::uintptr_t kEntitySlotStateOffset=0x400;
+constexpr std::uintptr_t kEntitySlotDonationValueOffset=0x40c;
 constexpr std::uintptr_t kEntityPickupCycleCountOffset=0x604;
 constexpr std::uintptr_t kEntityPickupCycleListOffset=0x5e4;
 constexpr std::uintptr_t kEntityPickupFlipStateOffset=0x610;
@@ -84,6 +88,17 @@ template<class T>T Read(lua_State* state,std::uintptr_t object,std::uintptr_t of
     return value;
 }
 
+int SetSlotInteger(lua_State* state,std::uintptr_t offset) {
+    const auto slot=Slot(state);
+    const auto value=luaL_checkinteger(state,2);
+    if(value<std::numeric_limits<std::int32_t>::min()||value>std::numeric_limits<std::int32_t>::max())
+        return luaL_argerror(state,2,"slot value is outside the signed 32-bit range");
+    if(!engine_memory::WriteField(slot,offset,static_cast<std::int32_t>(value),
+                                  engine_memory::EngineMemoryWritable))
+        return luaL_error(state,"EntitySlot field is not writable");
+    return 0;
+}
+
 void PushEntity(lua_State* state,std::uintptr_t entity) {
     if(!entity||!IsLiveEntityPointer(entity)){lua_pushnil(state);return;}
     PushEntityCallbackArgument(state,entity);
@@ -119,6 +134,126 @@ int RepentogonEntitySetBossStatusEffectCooldown(lua_State* state) {
         return luaL_error(state, "Entity boss status effect cooldown is not writable");
     return 0;
 }
+
+namespace {
+enum class StatusKind : std::uint8_t { Integer, Clamp, Float, Vector };
+struct StatusField { std::uintptr_t offset; StatusKind kind; };
+// Native AddFreeze through AddKnockback identify the countdown, damage, and
+// direction slots. DamageCountdown also participates in the existing damage hook.
+constexpr StatusField kStatusFields[] = {
+    {0x27c, StatusKind::Clamp}, // DamageCountdown
+    {0x280, StatusKind::Integer}, // FreezeCountdown
+    {0x284, StatusKind::Integer}, // PoisonCountdown
+    {0x288, StatusKind::Integer}, // SlowingCountdown
+    {0x28c, StatusKind::Integer}, // CharmedCountdown
+    {0x290, StatusKind::Integer}, // ConfusionCountdown
+    {0x294, StatusKind::Integer}, // MidasFreezeCountdown
+    {0x298, StatusKind::Integer}, // FearCountdown
+    {0x29c, StatusKind::Integer}, // BurnCountdown
+    {0x2a4, StatusKind::Integer}, // ShrinkCountdown
+    {0x2a8, StatusKind::Integer}, // PoisonDamageTimer
+    {0x2ac, StatusKind::Integer}, // BurnDamageTimer
+    {0x2b0, StatusKind::Integer}, // BleedingCountdown
+    {0x2b8, StatusKind::Integer}, // MagnetizedCountdown
+    {0x2bc, StatusKind::Integer}, // BaitedCountdown
+    {0x2c0, StatusKind::Integer}, // KnockbackCountdown
+    {0x2c4, StatusKind::Integer}, // WeaknessCountdown
+    {0x2c8, StatusKind::Integer}, // IceCountdown
+    {0x2cc, StatusKind::Integer}, // BrimstoneMarkCountdown
+    {0x2d0, StatusKind::Vector}, // KnockbackDirection
+    {0x2ec, StatusKind::Float}, // PoisonDamage
+    {0x2f0, StatusKind::Float}, // BurnDamage
+ };
+} // namespace
+
+template <EntityStatusField Field>
+int RepentogonEntityGetStatusField(lua_State* state) {
+    constexpr auto field = kStatusFields[static_cast<std::size_t>(Field)];
+    const auto entity = Entity(state);
+    if constexpr (field.kind == StatusKind::Vector) {
+        const auto value = Read<RepentogonEntityVector>(state, entity, field.offset, "Entity status vector");
+        PushLuaVector(state, value.x, value.y);
+    } else if constexpr (field.kind == StatusKind::Float) {
+        lua_pushnumber(state, Read<float>(state, entity, field.offset, "Entity status value"));
+    } else {
+        lua_pushinteger(state, Read<std::int32_t>(state, entity, field.offset, "Entity status timer"));
+    }
+    return 1;
+}
+
+template <EntityStatusField Field>
+int RepentogonEntitySetStatusField(lua_State* state) {
+    constexpr auto field = kStatusFields[static_cast<std::size_t>(Field)];
+    const auto entity = Entity(state);
+    const auto write = [&](const auto& value) {
+        return engine_memory::WriteField(entity, field.offset, value, engine_memory::EngineMemoryWritable);
+    };
+    bool written;
+    if constexpr (field.kind == StatusKind::Vector) {
+        const auto* value = RequireVectorArgument(state, 2);
+        written = write(RepentogonEntityVector{value->x, value->y});
+    } else if constexpr (field.kind == StatusKind::Float) {
+        written = write(static_cast<float>(luaL_checknumber(state, 2)));
+    } else {
+        auto value = static_cast<std::int32_t>(luaL_checkinteger(state, 2));
+        if constexpr (field.kind == StatusKind::Clamp) {
+            if (value < 0) value = 0;
+        }
+        written = write(value);
+    }
+    if (!written) return luaL_error(state, "Entity status field is not writable");
+    return 0;
+}
+
+int RepentogonEntityGetType(lua_State* state) {
+    lua_pushinteger(state, Read<std::uint32_t>(state, Entity(state), kEntityTypeOffset, "Entity type"));
+    return 1;
+}
+
+template int RepentogonEntityGetStatusField<EntityStatusField::DamageCountdown>(lua_State*);
+template int RepentogonEntitySetStatusField<EntityStatusField::DamageCountdown>(lua_State*);
+template int RepentogonEntityGetStatusField<EntityStatusField::FreezeCountdown>(lua_State*);
+template int RepentogonEntitySetStatusField<EntityStatusField::FreezeCountdown>(lua_State*);
+template int RepentogonEntityGetStatusField<EntityStatusField::PoisonCountdown>(lua_State*);
+template int RepentogonEntitySetStatusField<EntityStatusField::PoisonCountdown>(lua_State*);
+template int RepentogonEntityGetStatusField<EntityStatusField::SlowingCountdown>(lua_State*);
+template int RepentogonEntitySetStatusField<EntityStatusField::SlowingCountdown>(lua_State*);
+template int RepentogonEntityGetStatusField<EntityStatusField::CharmedCountdown>(lua_State*);
+template int RepentogonEntitySetStatusField<EntityStatusField::CharmedCountdown>(lua_State*);
+template int RepentogonEntityGetStatusField<EntityStatusField::ConfusionCountdown>(lua_State*);
+template int RepentogonEntitySetStatusField<EntityStatusField::ConfusionCountdown>(lua_State*);
+template int RepentogonEntityGetStatusField<EntityStatusField::MidasFreezeCountdown>(lua_State*);
+template int RepentogonEntitySetStatusField<EntityStatusField::MidasFreezeCountdown>(lua_State*);
+template int RepentogonEntityGetStatusField<EntityStatusField::FearCountdown>(lua_State*);
+template int RepentogonEntitySetStatusField<EntityStatusField::FearCountdown>(lua_State*);
+template int RepentogonEntityGetStatusField<EntityStatusField::BurnCountdown>(lua_State*);
+template int RepentogonEntitySetStatusField<EntityStatusField::BurnCountdown>(lua_State*);
+template int RepentogonEntityGetStatusField<EntityStatusField::ShrinkCountdown>(lua_State*);
+template int RepentogonEntitySetStatusField<EntityStatusField::ShrinkCountdown>(lua_State*);
+template int RepentogonEntityGetStatusField<EntityStatusField::PoisonDamageTimer>(lua_State*);
+template int RepentogonEntitySetStatusField<EntityStatusField::PoisonDamageTimer>(lua_State*);
+template int RepentogonEntityGetStatusField<EntityStatusField::BurnDamageTimer>(lua_State*);
+template int RepentogonEntitySetStatusField<EntityStatusField::BurnDamageTimer>(lua_State*);
+template int RepentogonEntityGetStatusField<EntityStatusField::BleedingCountdown>(lua_State*);
+template int RepentogonEntitySetStatusField<EntityStatusField::BleedingCountdown>(lua_State*);
+template int RepentogonEntityGetStatusField<EntityStatusField::MagnetizedCountdown>(lua_State*);
+template int RepentogonEntitySetStatusField<EntityStatusField::MagnetizedCountdown>(lua_State*);
+template int RepentogonEntityGetStatusField<EntityStatusField::BaitedCountdown>(lua_State*);
+template int RepentogonEntitySetStatusField<EntityStatusField::BaitedCountdown>(lua_State*);
+template int RepentogonEntityGetStatusField<EntityStatusField::KnockbackCountdown>(lua_State*);
+template int RepentogonEntitySetStatusField<EntityStatusField::KnockbackCountdown>(lua_State*);
+template int RepentogonEntityGetStatusField<EntityStatusField::WeaknessCountdown>(lua_State*);
+template int RepentogonEntitySetStatusField<EntityStatusField::WeaknessCountdown>(lua_State*);
+template int RepentogonEntityGetStatusField<EntityStatusField::IceCountdown>(lua_State*);
+template int RepentogonEntitySetStatusField<EntityStatusField::IceCountdown>(lua_State*);
+template int RepentogonEntityGetStatusField<EntityStatusField::BrimstoneMarkCountdown>(lua_State*);
+template int RepentogonEntitySetStatusField<EntityStatusField::BrimstoneMarkCountdown>(lua_State*);
+template int RepentogonEntityGetStatusField<EntityStatusField::KnockbackDirection>(lua_State*);
+template int RepentogonEntitySetStatusField<EntityStatusField::KnockbackDirection>(lua_State*);
+template int RepentogonEntityGetStatusField<EntityStatusField::PoisonDamage>(lua_State*);
+template int RepentogonEntitySetStatusField<EntityStatusField::PoisonDamage>(lua_State*);
+template int RepentogonEntityGetStatusField<EntityStatusField::BurnDamage>(lua_State*);
+template int RepentogonEntitySetStatusField<EntityStatusField::BurnDamage>(lua_State*);
 
 int RepentogonEntityGiveMinecart(lua_State* state) {
     const auto entity=Entity(state);
@@ -162,6 +297,24 @@ int RepentogonEntitySlotGetPrizeCollectible(lua_State* state) {
     if(lua_gettop(state)!=1)return luaL_error(state,"EntitySlot:GetPrizeCollectible accepts no arguments");
     lua_pushinteger(state,Read<std::int32_t>(state,slot,kEntitySlotPrizeCollectibleOffset,"EntitySlot prize collectible"));
     return 1;
+}
+
+int RepentogonEntitySlotGetState(lua_State* state) {
+    lua_pushinteger(state,Read<std::int32_t>(state,Slot(state),kEntitySlotStateOffset,"EntitySlot state"));
+    return 1;
+}
+
+int RepentogonEntitySlotSetState(lua_State* state) {
+    return SetSlotInteger(state,kEntitySlotStateOffset);
+}
+
+int RepentogonEntitySlotGetDonationValue(lua_State* state) {
+    lua_pushinteger(state,Read<std::int32_t>(state,Slot(state),kEntitySlotDonationValueOffset,"EntitySlot donation value"));
+    return 1;
+}
+
+int RepentogonEntitySlotSetDonationValue(lua_State* state) {
+    return SetSlotInteger(state,kEntitySlotDonationValueOffset);
 }
 
 int RepentogonEntityPickupGetPickupGhost(lua_State* state) {

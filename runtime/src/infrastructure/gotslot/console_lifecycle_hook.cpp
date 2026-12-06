@@ -15,6 +15,8 @@ namespace native = console::native_panel;
 using console::GameFrameFunction;
 std::atomic<std::uintptr_t> s_ConsoleBase{};
 std::atomic<LuaRuntime::FontDrawStringFn> s_OriginalFontDraw{};
+std::atomic<LuaRuntime::FontDrawStringScaledFn> s_OriginalScaledFontDraw{};
+std::atomic<std::uintptr_t> s_ModNameReturnAddress{};
 bool Window(const HookTarget& t,std::uintptr_t offset,std::size_t size) noexcept {
     const auto limit=t.imageSize?t.imageSize:t.codeSize;
     return t.base && offset<=limit && size<=limit-offset && t.base<=UINTPTR_MAX-offset-size &&
@@ -43,11 +45,12 @@ GameFrameFunction Original(std::uintptr_t offset) noexcept {
     return engine_call::AsFunction<GameFrameFunction>(base+offset);
 }
 
-bool HasMultibyteUtf8(const char* text) noexcept {
+bool HasMultibyteUtf8(const char* text, const char** truncatedTail = nullptr) noexcept {
     if (!text) return false;
     bool multibyte = false;
     const auto* bytes = reinterpret_cast<const unsigned char*>(text);
     while (*bytes) {
+        const auto* start = bytes;
         const auto lead = *bytes++;
         if (lead < 0x80) continue;
         if (lead < 0xC2 || lead > 0xF4) return false;
@@ -56,34 +59,59 @@ bool HasMultibyteUtf8(const char* text) noexcept {
         if ((lead == 0xE0 && first < 0xA0) || (lead == 0xED && first >= 0xA0) ||
             (lead == 0xF0 && first < 0x90) || (lead == 0xF4 && first >= 0x90))
             return false;
-        for (unsigned i = 0; i < length; ++i)
-            if ((*bytes++ & 0xC0) != 0x80) return false;
+        for (unsigned i = 0; i < length; ++i) {
+            if ((*bytes & 0xC0) != 0x80) {
+                // Menu_Mods formats the row into a 64-byte buffer with snprintf.
+                if (truncatedTail && *bytes == 0 &&
+                    bytes - reinterpret_cast<const unsigned char*>(text) == 63) {
+                    *truncatedTail = reinterpret_cast<const char*>(start);
+                    return true;
+                }
+                return false;
+            }
+            ++bytes;
+        }
         multibyte = true;
     }
     return multibyte;
 }
 
-void* ConsoleCjkFont() noexcept {
-    // The console and font belong to the single Repentance module in the process.
-    static void* font{};
-    static bool attempted{};
-    if (attempted) return font;
+bool LoadCjkFont(void*& font, const char* path) noexcept {
     const auto construct = LuaRuntime::FontCtorThunk();
     const auto destroy = LuaRuntime::FontDestructorThunk();
     const auto load = LuaRuntime::FontLoadThunk();
-    if (!construct || !destroy || !load) return nullptr;
-    attempted = true;
+    if (!construct || !destroy || !load) return false;
     void* allocation = std::malloc(kFontObjectSize + 15);
-    if (!allocation) return nullptr;
+    if (!allocation) return true;
     const auto address = (engine_memory::AddressOf(allocation) + 15) & ~std::uintptr_t{15};
     auto* object = engine_memory::AsObject(address);
     construct(object);
-    if (!load(object, "font/cjk/lanapixel.fnt", nullptr)) {
+    if (!load(object, path, nullptr)) {
         destroy(object);
         std::free(allocation);
-        return nullptr;
+        return true;
     }
     font = object;
+    return true;
+}
+
+void* ConsoleCjkFont() noexcept {
+    static void* font{};
+    static bool attempted{};
+    if (!attempted) attempted = LoadCjkFont(font, "font/cjk/lanapixel.fnt");
+    return font;
+}
+
+void* ModMenuCjkFont() noexcept {
+    static void* font{};
+    static bool attempted{};
+    if (!attempted) {
+        // TeamMeat has transparent glyph backgrounds for the menu's dark text.
+        attempted = LoadCjkFont(font, "font/teammeatfontextended12.fnt");
+        if (attempted && !font) {
+            (void)LoadCjkFont(font, "rom:/rp_patch/resources.zh/font/teammeatfontextended12.fnt");
+        }
+    }
     return font;
 }
 
@@ -98,6 +126,27 @@ bool TryDrawConsoleUtf8(std::uintptr_t returnOffset, const char* text, float x, 
     auto* font = ConsoleCjkFont();
     if (!font) return false;
     draw(font, text, x, y, color, width, center);
+    return true;
+}
+
+bool TryDrawModNameUtf8(const char* text, float x, float y,
+                        float scaleX, float scaleY, const void* color, int width,
+                        bool center) noexcept {
+    const char* truncatedTail = nullptr;
+    if (!HasMultibyteUtf8(text, &truncatedTail)) return false;
+    const auto draw = LuaRuntime::FontDrawStringScaledUTF8Thunk();
+    if (!draw) return false;
+    auto* font = ModMenuCjkFont();
+    if (!font) return false;
+
+    char repaired[64];
+    if (truncatedTail) {
+        const auto size = static_cast<std::size_t>(truncatedTail - text);
+        std::memcpy(repaired, text, size);
+        repaired[size] = '\0';
+        text = repaired;
+    }
+    draw(font, text, x, y, scaleX, scaleY, color, width, center);
     return true;
 }
 }
@@ -123,6 +172,40 @@ extern "C" void IsaacModRuntime_ConsoleFontDraw(void* font, const char* text, fl
     if (TryDrawConsoleUtf8(caller - base, text, x, y, color, width, center)) return;
     const auto draw = s_OriginalFontDraw.load(std::memory_order_acquire);
     draw(font, text, x, y, color, width, center);
+}
+
+extern "C" void IsaacModRuntime_ModMenuFontDraw(void* font, const char* text, float x, float y,
+                                                float scaleX, float scaleY, const void* color,
+                                                int width, bool center) {
+    const auto caller = engine_memory::AddressOf(__builtin_return_address(0));
+    const auto returnAddress = s_ModNameReturnAddress.load(std::memory_order_acquire);
+    if (caller == returnAddress &&
+        TryDrawModNameUtf8(text, x, y, scaleX, scaleY,
+                           color, width, center)) return;
+    const auto draw = s_OriginalScaledFontDraw.load(std::memory_order_acquire);
+    draw(font, text, x, y, scaleX, scaleY, color, width, center);
+}
+
+bool InstallModMenuFontDraw(const HookTarget& target,
+                            const ModMenuFontDrawBinding& binding) noexcept {
+    if (target.buildId != kTargetBuildId ||
+        !Guard(target, binding.callSite, binding.callBytes) ||
+        !Guard(target, binding.plt, binding.pltBytes) ||
+        !Guard(target, binding.original, binding.originalBytes) ||
+        !Window(target, binding.got, sizeof(std::uintptr_t))) return false;
+
+    const auto slot = target.base + binding.got;
+    const auto previous = __atomic_load_n(
+        static_cast<const std::uintptr_t*>(engine_memory::AsObject(slot)), __ATOMIC_ACQUIRE);
+    const auto original = target.base + binding.original;
+    const auto replacement = engine_call::AddressOfFunction(&IsaacModRuntime_ModMenuFontDraw);
+    if (previous == replacement) return true;
+    if (previous != original && previous != target.base + kPltResolverOffset) return false;
+    s_OriginalScaledFontDraw.store(
+        engine_call::AsFunction<LuaRuntime::FontDrawStringScaledFn>(original),
+        std::memory_order_release);
+    s_ModNameReturnAddress.store(target.base + binding.callSite + 4, std::memory_order_release);
+    return Exchange(slot, previous, replacement);
 }
 
 bool InstallConsoleFontDraw(const HookTarget& t, LuaRuntime::FontDrawStringFn original) noexcept {

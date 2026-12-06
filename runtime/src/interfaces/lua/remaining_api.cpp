@@ -4207,8 +4207,10 @@ int GridEntityIndex(lua_State* state) {
         }
         if(subclass){lua_getfield(state,-1,subclass);lua_getfield(state,-1,key);lua_remove(state,-2);lua_remove(state,-2);lua_remove(state,-2);return 1;}
         // ToRock/ToDoor return existing Grid views; expose subclass methods only for actual types.
-        const bool rockKey=entityPointer&&(std::strcmp(key,"GetRubbleAnim")==0||std::strcmp(key,"GetBigRockFrame")==0||std::strcmp(key,"SetBigRockFrame")==0||std::strcmp(key,"UpdateAnimFrame")==0);
-        const bool doorKey=entityPointer&&(std::strcmp(key,"IsBusted")==0||std::strcmp(key,"IsLocked")==0||std::strcmp(key,"IsKeyFamiliarTarget")==0||std::strcmp(key,"GetSpriteOffset")==0||std::strcmp(key,"CanBlowOpen")==0||std::strcmp(key,"SetLocked")==0||std::strcmp(key,"SetRoomTypes")==0||std::strcmp(key,"SpawnDust")==0||std::strcmp(key,"TryBlowOpen")==0||std::strcmp(key,"TryUnlock")==0);
+        const bool rockKey=entityPointer&&(std::strcmp(key,"GetRubbleAnim")==0||std::strcmp(key,"GetBigRockFrame")==0||std::strcmp(key,"SetBigRockFrame")==0||std::strcmp(key,"UpdateAnimFrame")==0||
+            (g_LuaApiExtension&&(std::strcmp(key,"RegisterRockDestroyed")==0||std::strcmp(key,"RenderTop")==0||std::strcmp(key,"TrySpawnLadder")==0||std::strcmp(key,"TrySpawnWorms")==0||std::strcmp(key,"UpdateCollision")==0||std::strcmp(key,"UpdateNeighbors")==0)));
+        const bool doorKey=entityPointer&&(std::strcmp(key,"IsBusted")==0||std::strcmp(key,"IsLocked")==0||std::strcmp(key,"IsKeyFamiliarTarget")==0||std::strcmp(key,"GetSpriteOffset")==0||std::strcmp(key,"CanBlowOpen")==0||std::strcmp(key,"SetLocked")==0||std::strcmp(key,"SetRoomTypes")==0||std::strcmp(key,"SpawnDust")==0||std::strcmp(key,"TryBlowOpen")==0||std::strcmp(key,"TryUnlock")==0||
+            (g_LuaApiExtension&&std::strcmp(key,"PlayAnimation")==0));
         std::uintptr_t vptr{};
         if(entityPointer&&(rockKey||doorKey)&&isaac::runtime::engine_memory::ReadField(isaac::runtime::engine_memory::AddressOf(entityPointer),0,&vptr,isaac::runtime::engine_memory::EngineMemoryReadable)&&
            vptr==LuaRuntime::EngineModuleBase()+(rockKey?kGridEntity_RockVtableOffset:kGridEntity_DoorVtableOffset)){
@@ -5215,8 +5217,8 @@ std::size_t AttachGridEntityMethods(lua_State* state) noexcept {
     lua_newtable(state);static_cast<void>(AttachApi200Methods(state,"GridEntityPit"));lua_setfield(state,-2,"__pitMethods");
     lua_newtable(state);static_cast<void>(AttachApi700Methods(state,"GridEntityPoop"));static_cast<void>(AttachApi200Methods(state,"GridEntityPoop"));lua_setfield(state,-2,"__poopMethods");
     lua_newtable(state);static_cast<void>(AttachApi200Methods(state,"GridEntityPressurePlate"));lua_setfield(state,-2,"__plateMethods");
-    lua_newtable(state);static_cast<void>(AttachApi600Methods(state,"GridEntityRock"));static_cast<void>(AttachApi100Methods(state,"GridEntityRock"));lua_setfield(state,-2,"__rockMethods");
-    lua_newtable(state);static_cast<void>(AttachApi600Methods(state,"GridEntityDoor"));static_cast<void>(AttachApi100Methods(state,"GridEntityDoor"));static_cast<void>(AttachApi200Methods(state,"GridEntityDoor"));lua_setfield(state,-2,"__doorMethods");
+    lua_newtable(state);static_cast<void>(AttachApi600Methods(state,"GridEntityRock"));static_cast<void>(AttachApi100Methods(state,"GridEntityRock"));if(g_LuaApiExtension)static_cast<void>(g_LuaApiExtension->attach(state,"GridEntityRock"));lua_setfield(state,-2,"__rockMethods");
+    lua_newtable(state);static_cast<void>(AttachApi600Methods(state,"GridEntityDoor"));static_cast<void>(AttachApi100Methods(state,"GridEntityDoor"));static_cast<void>(AttachApi200Methods(state,"GridEntityDoor"));if(g_LuaApiExtension)static_cast<void>(g_LuaApiExtension->attach(state,"GridEntityDoor"));lua_setfield(state,-2,"__doorMethods");
     return AttachApi700Methods(state,"GridEntity") + AttachApi100Methods(state,"GridEntity") + AttachRPlusMethods(state,"GridEntity") + AttachOwnerMethods(state, "GridEntity", kGridEntityHandlers,
                               RowCount(kGridEntityHandlers),
                               kGridEntityFieldApis, RowCount(kGridEntityFieldApis),

@@ -1,10 +1,15 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 
-namespace isaac::runtime { struct RepentogonBatch; struct ExtendedCallbackState; struct Api600MultiShotParams; }
+namespace isaac::runtime { struct EngineColorMod; struct RepentogonBatch; struct ExtendedCallbackState; struct Api600MultiShotParams; }
 
 namespace isaac::runtime::repentogon {
+constexpr bool UsesItemConfigCallbackFilter(std::uint32_t id) noexcept {
+    return id == 1268 || id == 1269 || id == 1273 || id == 1274 ||
+           (id >= 1281 && id <= 1284);
+}
 struct Vector { float x{}, y{}; };
 struct Sound {
     std::int32_t id{};
@@ -20,7 +25,59 @@ enum class EventKind {
     PlayerAddHearts, ShopItemPrice, ItemText, PlayerLifecycle, NpcTarget,
     UseCard, MusicPlay, PickupMorph, WeaponFired, CustomCache, PickupVoid,
     PlayerHudHearts, LegacyMultiShot, PlayerGridCollision, ActiveMaxCharge,
-    PlayerHeartLimit, PlayerHealthType, TrinketAdded, PickupLootList
+    PlayerHeartLimit, PlayerHealthType, TrinketAdded, PickupLootList, SlotPrize, BackdropColor,
+    NativeBatch2
+};
+enum class NativeCallbackArgumentKind : std::uint8_t {
+    Integer, Boolean, Float, Entity, Grid, ItemConfig, Color, Vector, EngineString
+};
+struct NativeCallbackArgument {
+    NativeCallbackArgumentKind kind{NativeCallbackArgumentKind::Integer};
+    std::uintptr_t object{};
+    std::int64_t integer{};
+    float number{};
+};
+struct NativeCallbackArguments {
+    static constexpr std::size_t kMaximum = 8;
+    std::array<NativeCallbackArgument, kMaximum> items{};
+    std::uint8_t count{};
+    bool filterByFirst{};
+    bool hasTextFilter{};
+    std::uintptr_t textFilterObject{};
+
+    void AddInteger(std::int64_t value) noexcept {
+        Push({NativeCallbackArgumentKind::Integer, 0, value, 0});
+    }
+    void AddBoolean(bool value) noexcept {
+        Push({NativeCallbackArgumentKind::Boolean, 0, value ? 1 : 0, 0});
+    }
+    void AddFloat(float value) noexcept {
+        Push({NativeCallbackArgumentKind::Float, 0, 0, value});
+    }
+    void AddEntity(std::uintptr_t value) noexcept {
+        Push({NativeCallbackArgumentKind::Entity, value, 0, 0});
+    }
+    void AddGrid(std::uintptr_t value) noexcept {
+        Push({NativeCallbackArgumentKind::Grid, value, 0, 0});
+    }
+    void AddItemConfig(std::uintptr_t value) noexcept {
+        Push({NativeCallbackArgumentKind::ItemConfig, value, 0, 0});
+    }
+    void AddColor(std::uintptr_t value) noexcept {
+        Push({NativeCallbackArgumentKind::Color, value, 0, 0});
+    }
+    void AddVector(const Vector* value) noexcept {
+        Push({NativeCallbackArgumentKind::Vector,
+              reinterpret_cast<std::uintptr_t>(value), 0, 0});
+    }
+    void AddEngineString(std::uintptr_t value) noexcept {
+        Push({NativeCallbackArgumentKind::EngineString, value, 0, 0});
+    }
+
+private:
+    void Push(NativeCallbackArgument value) noexcept {
+        if (count < kMaximum) items[count++] = value;
+    }
 };
 struct Event {
     std::uint32_t id{};
@@ -40,6 +97,8 @@ struct Event {
     const char* customCacheTag{};
     double customCacheValue{};
     std::uintptr_t lootList{}, lootRng{};
+    EngineColorMod* color{};
+    const NativeCallbackArguments* nativeArguments{};
 };
 struct Result {
     bool hasBoolean{}, boolean{}, hasOffset{}; Vector offset{};
@@ -52,6 +111,7 @@ struct Result {
     bool firstFlag{},secondFlag{},thirdFlag{};
     bool hasCustomCacheValue{};
     double customCacheValue{};
+    bool hasColor{};
 };
 Result Dispatch(const Event&) noexcept;
 const ExtendedCallbackState* FindCallbackState(std::uint32_t id) noexcept;

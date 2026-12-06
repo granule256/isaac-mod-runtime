@@ -32,13 +32,24 @@ static bool Ready() noexcept{return true;}
 static unsigned calls;
 static std::uint32_t lastSeed,lastShift;
 static void SetSeed(void* object,std::uint32_t seed,std::uint32_t shift){
- ++calls;lastSeed=seed;lastShift=shift;std::memcpy(object,&seed,sizeof(seed));
+ ++calls;lastSeed=seed;lastShift=shift;
+ const std::uint32_t fields[]{seed,5,9,7};
+ std::memcpy(object,fields,sizeof(fields));
 }
+static std::uint32_t Step(void* object){
+ std::uint32_t fields[4];std::memcpy(fields,object,sizeof(fields));
+ auto value=fields[0];value^=value>>fields[1];value^=value<<fields[2];value^=value>>fields[3];
+ std::memcpy(object,&value,sizeof(value));return value;
+}
+static void Next(void* object){Step(object);}
+static std::uint32_t RandomInt(void* object,std::uint32_t bound){const auto value=Step(object);return bound?value%bound:0;}
+static float RandomFloat(void* object){return static_cast<float>(Step(object))*0x1p-32f;}
 int main(int argc,char**argv){
  const bool enabled=argc>1&&!std::strcmp(argv[1],"enabled");
  Files files(enabled);SetSessionSaveFilePort(&files);LuaRuntime::ObserveGameThread();
  const repentogon::NativePort port{Ready,Ready};repentogon::SetNativePort(&port);
- LuaRuntime::SetRngBindings(reinterpret_cast<std::uintptr_t>(&SetSeed),0);
+ LuaRuntime::SetRngBindings(reinterpret_cast<std::uintptr_t>(&SetSeed),reinterpret_cast<std::uintptr_t>(&Next));
+ LuaRuntime::SetRngRandomBindings(reinterpret_cast<std::uintptr_t>(&RandomInt),reinterpret_cast<std::uintptr_t>(&RandomFloat));
  const char* script=enabled?R"lua(
 assert(REPENTOGON and REPENTOGON.FullCompatibility==false)
 local r=RNG()
@@ -51,8 +62,16 @@ for _,args in ipairs({{}, {0}, {4294967296}, {1.5}, {1,-1}, {1,81}, {1,0.5}, {'x
  assert(not pcall(function()r:SetSeed(table.unpack(args))end))
 end
 r:SetSeed(1,0);assert(r:GetSeed()==1)
+local expected=r:PhantomNext();assert(r:GetSeed()==1 and expected==r:Next())
+assert(r:PhantomPrevious()==1 and r:GetSeed()==expected)
+assert(r:Previous()==1 and r:GetSeed()==1)
+local f=r:PhantomFloat();assert(r:GetSeed()==1 and f==r:RandomFloat())
+local seed=r:GetSeed()
+local i=r:PhantomInt(-5,5);assert(r:GetSeed()==seed and i==r:RandomInt(-5,5))
+seed=r:GetSeed();assert(not pcall(function()r:PhantomInt(4,3)end) and r:GetSeed()==seed)
 )lua":R"lua(
 local r=RNG()
+assert(r.PhantomNext==nil and r.Previous==nil and r.PhantomInt==nil)
 assert(not pcall(function()r:SetSeed(123)end))
 assert(not pcall(function()r:SetSeed(123,nil)end))
 r:SetSeed(456,7);assert(r:GetSeed()==456)
@@ -62,7 +81,7 @@ r:SetSeed(456,7);assert(r:GetSeed()==456)
   char error[2048]{};static_cast<void>(LuaRuntime::CopyLastLuaErrorText(error,sizeof(error)));
   std::fprintf(stderr,"%s\n",error);return 1;
  }
- assert(calls==(enabled?6u:1u));assert(lastSeed==(enabled?1u:456u));
+ assert(calls==(enabled?7u:1u));assert(lastSeed==(enabled?1u:456u));
  assert(lastShift==(enabled?0u:7u));
  assert(LuaRuntime::ShutdownForModReload());
  repentogon::SetNativePort(nullptr);SetSessionSaveFilePort(nullptr);

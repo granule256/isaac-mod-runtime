@@ -35,8 +35,8 @@ template<std::size_t N> void CheckGuard(lua_State* state,Cache& cache,
     std::uintptr_t offset,const std::array<std::uint8_t,N>& bytes) {
     const auto base=LuaRuntime::EngineModuleBase();
     if(cache.base!=base||!cache.valid){cache.base=base;
-        cache.valid=base&&base<=UINTPTR_MAX-offset-N&&engine_memory::EngineMemoryReadable(base+offset,N)&&
-            !std::memcmp(engine_memory::AsObject(base+offset),bytes.data(),N);}
+        cache.valid=base&&base<=UINTPTR_MAX-offset-N&&engine_call::VerifyEntryBytes(
+            base+offset,bytes.data(),N,engine_memory::EngineMemoryReadable);}
     if(!cache.valid)luaL_error(state,"native method guard mismatch");
 }
 template<class Function,std::size_t N> Function Native(lua_State* state,RPlusMethodsNative id,

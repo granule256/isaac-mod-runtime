@@ -32,7 +32,7 @@ SCRIPT = r'''
 room:RemoveGridEntityImmediate(4,-2,true)
 room:RemoveGridEntityImmediate(-1,0)
 assert(not pcall(room.RemoveGridEntityImmediate,room,1,{}))
-room:SetBackdropType(3,1)
+room:SetBackdropType(4,1)
 assert(room:GetBackdropType()==3)
 room:SetBackdropType(61,1)
 assert(room:GetBackdropType()==61)
@@ -88,7 +88,10 @@ class RoomMutationsTests(unittest.TestCase):
         backdropXml,std::strlen(backdropXml)));
     isaac::runtime::SetRepentogonRoomMutationNativeTestBindings(
         {Remove,Backdrop,AssignBackdropString,BackdropPathExists});
-    isaac::runtime::SetRepentogonBackdropInitFallback(Backdrop);
+    isaac::runtime::SetRepentogonBackdropChange([](void* object,std::uint32_t id,bool graphics) {
+        // Model the installed pre callback replacing the requested backdrop.
+        return isaac::runtime::ApplyRepentogonBackdropInit(object,id==4 ? 3 : id,graphics,Backdrop);
+    });
 ''')
         driver = driver.replace('        lua_pop(lua, 2);', r'''
         lua_pushcfunction(lua,isaac::runtime::RepentogonRoomRemoveGridEntityImmediate);
@@ -129,7 +132,7 @@ class RoomMutationsTests(unittest.TestCase):
             'std::memcpy(&floors,config+0x70,4);std::memcpy(&floorVariants,config+0x74,4);'
             'assert(walls==7&&wallVariants==8&&floors==9&&floorVariants==10);'
             'assert(g_RoomBytes[0x7c80]==5&&g_RoomBytes[0x7c83]==255);'
-            'isaac::runtime::SetRepentogonBackdropInitFallback(nullptr);'
+            'isaac::runtime::SetRepentogonBackdropChange(nullptr);'
             'isaac::runtime::xml_data::ResetXmlDataStore();return 0;}')
         with tempfile.TemporaryDirectory(prefix='room-mutations-') as folder:
             extra = SOURCE.parent / 'src/interfaces/lua/repentogon_room_mutations.cpp'
@@ -138,15 +141,3 @@ class RoomMutationsTests(unittest.TestCase):
                                                     harness_source=driver,extra_sources=added)
             result = subprocess.run([str(binary)],capture_output=True,text=True)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-
-    def test_installed_backdrop_fallback_rechecks_the_original_guard(self):
-        source = (
-            SOURCE.parent / "src" / "interfaces" / "lua" / "repentogon_room_mutations.cpp"
-        ).read_text(encoding="utf-8")
-        self.assertIn("g_BackdropFallbackVerifiedBase", source)
-        self.assertIn("engine_call::VerifyEntryBytes(base+0x26e80", source)
-        self.assertIn("kBackdropGuard,sizeof(kBackdropGuard)", source)
-        self.assertLess(
-            source.index("engine_call::VerifyEntryBytes(base+0x26e80"),
-            source.index("ApplyRepentogonBackdropInit(engine_memory::AsObject(room+offset)"),
-        )

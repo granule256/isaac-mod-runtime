@@ -21,7 +21,13 @@ extern "C" {
 #include "lua.h"
 #include "lauxlib.h"
 #include "lualib.h"
+#include "lgc.h"
+#include "lstate.h"
+#include "ltable.h"
 }
+unsigned methodTableCalls{};
+int CountMethodTableCall(lua_State* L,int index){++methodTableCalls;return lua_gettable(L,index);}
+#define lua_gettable CountMethodTableCall
 struct EntityHandle {bool valid;};
 enum class EntityView {Base,Player,Pickup,Projectile,Tear,Laser,Npc,Familiar,Bomb,Knife};
 constexpr const char* kEntityMetatable="Entity";
@@ -76,6 +82,7 @@ int main(){auto*L=luaL_newstate();luaL_requiref(L,"_G",luaopen_base,1);lua_pop(L
  if(luaL_loadstring(L,script)||lua_pcall(L,0,0,0)){std::fprintf(stderr,"%s",lua_tostring(L,-1));return 2;}
  if(probes){std::fprintf(stderr,"method-only lookup entered field probes %d times",probes);return 1;}
  if(validations){std::fprintf(stderr,"method-only lookup performed %u unused native validations",validations);return 10;}
+ if(methodTableCalls){std::fprintf(stderr,"plain method lookup used %u generic Lua lookups",methodTableCalls);return 21;}
  if(luaL_loadstring(L,"assert(p.HitPoints==7);base.__index=function(o,k)return (k=='GetData' or k=='ToNPC') and 99 or nil end;assert(p.GetData==99 and p.ToNPC==99)")||lua_pcall(L,0,0,0)){std::fprintf(stderr,"%s",lua_tostring(L,-1));return 3;}
  fieldValue=8;if(luaL_loadstring(L,"assert(p.HitPoints==8)")||lua_pcall(L,0,0,0))return 4;
  h->valid=false;probes=0;if(luaL_loadstring(L,"assert(p.HitPoints==nil);assert(p.GetData==99 and p.ToNPC==99)")||lua_pcall(L,0,0,0)||probes)return 5;
@@ -104,8 +111,12 @@ int main(){auto*L=luaL_newstate();luaL_requiref(L,"_G",luaopen_base,1);lua_pop(L
  local f=sub.__index
  assert(not pcall(f,{},'GetData'))
  assert(f(p,'GetData','extra')==123)
+ sub.__methods.GetData=false
+ assert(p.GetData==false and #keys==2)
+ sub.__methods.GetData=nil
  )lua";
  if(luaL_dostring(L,fallback))return 17;
+ if(methodTableCalls!=1)return 22;
  g_EntityStringFieldReads=0;g_LastEntityStringFieldHead=0;
  if(luaL_dostring(L,"assert(p.GetData==123)"))return 18;
 #if EXL_DIAGNOSTIC_PROBES

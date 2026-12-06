@@ -29,6 +29,7 @@ namespace {
 // Layouts below are taken from consumers and writers in the pinned Switch NRO;
 // PC declarations are used only to name the fields those instructions address.
 constexpr std::uintptr_t kAnim2MainStateOffset = 0x30;
+constexpr std::uintptr_t kAnim2OverlayStateOffset = 0x60;
 constexpr std::uintptr_t kAnimationStateDataOffset = 0x08;
 constexpr std::uintptr_t kAnimationStateLayerFramesOffset = 0x10;
 constexpr std::uintptr_t kAnim2LayerStatesOffset = 0xa8;
@@ -44,31 +45,45 @@ constexpr std::uintptr_t kAnimationDataLayersOffset = 0x18;
 constexpr std::uintptr_t kAnimationDataLayerCountOffset = 0x20;
 constexpr std::uintptr_t kAnimationDataNullLayersOffset = 0x28;
 constexpr std::uintptr_t kAnimationDataNullLayerCountOffset = 0x30;
+constexpr std::uintptr_t kAnimationDataNameOffset = 0x00;
 constexpr std::uintptr_t kAnimationDataLengthOffset = 0x44;
+constexpr std::uintptr_t kAnimationDataLoopingOffset = 0x48;
 constexpr std::uintptr_t kAnimationDataLayerMapOffset = 0x4c;
 constexpr std::uintptr_t kAnimationDataReadableSize = 0x14c;
 constexpr std::int32_t kAnimationLayerMapCount = 64;
+// Guard against corrupted native array counts before allocating Lua results.
+constexpr std::int32_t kMaxAnimationCollectionSize = 0x10000;
+// AnimationData's copy constructor @0xCC8C copies the libc++ string at +0.
 // AnimationState::SetLayerPosition @0x8388 reads layer count +0x20 and layer
-// array +0x18. AnimationState::Update @0x8504 reads the end position +0x44.
+// array +0x18. AnimationState::Update @0x8504 reads the end position +0x44
+// and the looping byte at +0x48 from the current AnimationData.
 
 constexpr std::size_t kAnimationLayerStride = 0x18;
+constexpr std::uintptr_t kAnimationLayerIdOffset = 0x00;
 constexpr std::uintptr_t kAnimationLayerFramesOffset = 0x08;
 constexpr std::uintptr_t kAnimationLayerFrameCountOffset = 0x10;
-// SetLayerPosition walks +0x18-byte layers, reads frame count at layer+0x10,
-// then dereferences the frame array pointer at layer+0x8.
+constexpr std::uintptr_t kAnimationLayerVisibleOffset = 0x14;
+// AnimationLayer::AnimationLayer @0xD6A4 writes id +0, frames +8, frame count
+// +0x10, and visible +0x14. SetLayerPosition walks the same +0x18-byte records.
 
 constexpr std::size_t kAnimationFrameStride = 0x6c;
+constexpr std::uintptr_t kAnimationFrameCropOffset = 0x00;
 constexpr std::uintptr_t kAnimationFrameWidthOffset = 0x08;
+constexpr std::uintptr_t kAnimationFrameHeightOffset = 0x0c;
 constexpr std::uintptr_t kAnimationFramePosOffset = 0x10;
+constexpr std::uintptr_t kAnimationFrameScaleOffset = 0x18;
 constexpr std::uintptr_t kAnimationFramePivotOffset = 0x20;
 constexpr std::uintptr_t kAnimationFrameVisibleOffset = 0x2c;
 constexpr std::uintptr_t kAnimationFrameColorOffset = 0x30;
+constexpr std::uintptr_t kAnimationFrameRotationOffset = 0x5c;
+constexpr std::uintptr_t kAnimationFrameInterpolatedOffset = 0x60;
 constexpr std::uintptr_t kAnimationFrameStartOffset = 0x64;
 constexpr std::uintptr_t kAnimationFrameEndOffset = 0x68;
-// AnmCache::read_frames_binary @0x15E40 uses a 0x6c stride and writes the
-// duration-derived start/end at +0x64/+0x68. AnimationLayer::GetDestQuad
-// @0x9790 reads width/height from frame+0x8/+0xc, position from frame+0x10,
-// and pivot from frame+0x20.
+// AnmCache::read_frames_binary @0x15E40 uses a 0x6c stride and reads seven
+// Vector2/scalar pairs through +0x28, one visible byte at +0x2c, ColorMod at
+// +0x30, rotation at +0x5c, interpolated at +0x60, then start/end at +0x64/+0x68.
+// AnimationLayer::GetDestQuad @0x9790 reads width/height from +0x8/+0xc,
+// position from +0x10, scale from +0x18, and pivot from +0x20.
 // AnimationLayer::RenderFrame @0x87DC rejects frame+0x2c == 0 and consumes the
 // frame ColorMod at +0x30 in the same 0x6c-byte record.
 
@@ -76,13 +91,16 @@ constexpr std::size_t kNullFrameReadableSize = 0x54;
 constexpr std::size_t kNullFrameStride = 0x54;
 constexpr std::uintptr_t kNullFramePosOffset = 0x00;
 constexpr std::uintptr_t kNullFrameScaleOffset = 0x10;
+constexpr std::uintptr_t kNullFrameColorOffset = 0x18;
+constexpr std::uintptr_t kNullFrameRotationOffset = 0x44;
+constexpr std::uintptr_t kNullFrameVisibleOffset = 0x48;
 constexpr std::size_t kNullLayerStride = 0x18;
 constexpr std::uintptr_t kNullLayerFramesOffset = 0x08;
 constexpr std::uintptr_t kNullLayerCountOffset = 0x10;
-// AnmCache::read_nullframes_binary @0x15C04 uses a 0x54 stride and writes the
-// first vector at +0 and scale at +0x10. Entity::get_null_offset @0x65FE4
-// passes the null-frame base as Vector2; get_null_capsule @0x66094 multiplies
-// the vector at null-frame+0x10. AnimationState::GetNullFrame(int) @0xB008
+// AnmCache::read_nullframes_binary @0x15C04 uses a 0x54 stride and writes pos
+// +0, scale +0x10, ColorMod +0x18, rotation +0x44, and visible +0x48.
+// Entity::get_null_offset @0x65FE4 and get_null_capsule @0x66094 consume the
+// same vectors. AnimationState::GetNullFrame(int) @0xB008
 // walks AnimationData's 0x18-byte null-layer records at +0x28/+0x30; each
 // record stores its frame array/count at +0x8/+0x10. Creation performs one
 // bounded record scan to capture that inner array; later getters validate it O(1).
@@ -91,6 +109,9 @@ constexpr std::size_t kLayerStateReadableSize = 0xb0;
 constexpr std::uintptr_t kLayerDataDefaultSpritesheetPathOffset = 0x20;
 constexpr std::uintptr_t kLayerStateSpritesheetPathOffset = 0x10;
 constexpr std::uintptr_t kLayerStateSizeOffset = 0x3c;
+constexpr std::uintptr_t kLayerStateFlipXOffset = 0x3a;
+constexpr std::uintptr_t kLayerStateFlipYOffset = 0x3b;
+constexpr std::uintptr_t kLayerStateRotationOffset = 0x44;
 constexpr std::uintptr_t kLayerStatePosOffset = 0x48;
 constexpr std::uintptr_t kLayerStateColorOffset = 0x50;
 constexpr std::uintptr_t kLayerStateVisibleOffset = 0x7c;
@@ -106,6 +127,9 @@ constexpr std::uintptr_t kLayerStateCropOffsetOffset = 0x94;
 // ReplaceSpritesheet writes the replacement path into the same string.
 // The same constructor builds crop offset at +0x94. Reset @0x7284 copies the
 // LayerData default spritesheet string from LayerData+0x20.
+// LayerState::GetDestQuad @0x9790 negates X/Y using bytes +0x3a/+0x3b and
+// reads rotation +0x44. GetSourceQuad @0x94C4 reads render flags +0x90 and
+// adds crop offset at +0x94.
 
 // Switch BlendMode constructors/copy/equality operate on exactly four words
 // (0x10 bytes). BlendMode(eBlendMode 0) writes {1,0,1,0} and mode 1 writes
@@ -413,14 +437,20 @@ const void* GetNullFrameNative(lua_State* state, const void* sprite, const char*
 #endif
 }
 
-void* AnimationDataCurrent(lua_State* state, void* sprite) {
-    const auto stateAddress = engine_memory::AddressOf(sprite) + kAnim2MainStateOffset;
+void* AnimationDataAtState(lua_State* state, void* sprite, std::uintptr_t stateOffset,
+                           const char* name) {
+    const auto stateAddress = engine_memory::AddressOf(sprite) + stateOffset;
     std::uintptr_t data{};
     if (!TryReadPointer(stateAddress + kAnimationStateDataOffset, &data)) {
-        luaL_error(state, "Sprite animation state is not readable");
+        luaL_error(state, "%s is not readable", name);
         return nullptr;
     }
     return engine_memory::AsObject(data);
+}
+
+void* AnimationDataCurrent(lua_State* state, void* sprite) {
+    return AnimationDataAtState(state, sprite, kAnim2MainStateOffset,
+                                "Sprite animation state");
 }
 
 void* AnimationLayerById(lua_State* state, void* data, std::int32_t layerId,
@@ -820,19 +850,19 @@ int BlendModeNewIndex(lua_State* state) {
     RequireGameThread(state);
     CheckView<BlendModeView>(state, 1, kBlendModeMetatable, "BlendMode");
     const char* field = luaL_checkstring(state, 2);
-    if (std::strcmp(field, "Flag1") == 0) {
+    if (std::strcmp(field, "Flag1") == 0 || std::strcmp(field, "RGBSourceFactor") == 0) {
         SetBlendFlag(state, kBlendModeFlag1Offset);
         return 0;
     }
-    if (std::strcmp(field, "Flag2") == 0) {
+    if (std::strcmp(field, "Flag2") == 0 || std::strcmp(field, "RGBDestinationFactor") == 0) {
         SetBlendFlag(state, kBlendModeFlag2Offset);
         return 0;
     }
-    if (std::strcmp(field, "Flag3") == 0) {
+    if (std::strcmp(field, "Flag3") == 0 || std::strcmp(field, "AlphaSourceFactor") == 0) {
         SetBlendFlag(state, kBlendModeFlag3Offset);
         return 0;
     }
-    if (std::strcmp(field, "Flag4") == 0) {
+    if (std::strcmp(field, "Flag4") == 0 || std::strcmp(field, "AlphaDestinationFactor") == 0) {
         SetBlendFlag(state, kBlendModeFlag4Offset);
         return 0;
     }
@@ -990,6 +1020,61 @@ void PromoteSpriteClassTable(lua_State* state) {
     lua_settop(state, top);
 }
 
+int PushLayerFrameDataView(lua_State* state, void* sprite,
+                           std::uintptr_t stateOffset) {
+    const auto layerId = static_cast<std::int32_t>(luaL_checkinteger(state, 2));
+    void* data = AnimationDataAtState(state, sprite, stateOffset,
+                                      "Sprite animation state");
+    if (data == nullptr) {
+        lua_pushnil(state);
+        return 1;
+    }
+    if (!Readable(engine_memory::AddressOf(data), kAnimationDataReadableSize)) {
+        return luaL_error(state, "Sprite current AnimationData is not readable");
+    }
+    if (layerId < 0 || layerId >= kAnimationLayerMapCount) {
+        lua_pushnil(state);
+        return 1;
+    }
+    std::int32_t layerOrder = -1;
+    void* layer = AnimationLayerById(state, data, layerId, &layerOrder);
+    if (layerOrder < 0 || layer == nullptr) {
+        lua_pushnil(state);
+        return 1;
+    }
+    const auto frameCount = ReadOrError<std::int32_t>(
+        state, engine_memory::AddressOf(layer) + kAnimationLayerFrameCountOffset,
+        "AnimationLayer frame count");
+    if (frameCount <= 0) {
+        lua_pushnil(state);
+        return 1;
+    }
+    const auto stateAddress = engine_memory::AddressOf(sprite) + stateOffset;
+    const auto layerFrames = ReadOrError<std::uintptr_t>(
+        state, stateAddress + kAnimationStateLayerFramesOffset,
+        "AnimationState layer frames");
+    if (layerFrames == 0) {
+        lua_pushnil(state);
+        return 1;
+    }
+    auto frameIndex = ReadOrError<std::int32_t>(
+        state, layerFrames +
+                   static_cast<std::uintptr_t>(layerOrder) * sizeof(std::int32_t),
+        "AnimationState layer frame");
+    if (frameIndex < 0) frameIndex = 0;
+    if (frameIndex >= frameCount) frameIndex = frameCount - 1;
+    void* frame = AnimationFrameByIndex(state, layer, frameIndex);
+    if (frame == nullptr) {
+        lua_pushnil(state);
+        return 1;
+    }
+    static_cast<void>(PushAnimationDataView(state, 1, data));
+    const int dataViewIndex = lua_gettop(state);
+    static_cast<void>(PushAnimationLayerView(state, dataViewIndex, layer, layerId));
+    const int layerViewIndex = lua_gettop(state);
+    return PushAnimationFrameView(state, layerViewIndex, frame, frameIndex);
+}
+
 } // namespace
 
 bool HasLoadedSpriteSheet(const void* sprite, int layerId,
@@ -1041,57 +1126,33 @@ int RepentogonSpriteSetRenderFlags(lua_State* state) {
 int RepentogonSpriteGetLayerFrameData(lua_State* state) {
     RequireGameThread(state);
     void* sprite = ResolveSpriteAt(state, 1, "Sprite:GetLayerFrameData");
-    const auto layerId = static_cast<std::int32_t>(luaL_checkinteger(state, 2));
-    void* data = AnimationDataCurrent(state, sprite);
-    if (data == nullptr) {
-        lua_pushnil(state);
-        return 1;
+    return PushLayerFrameDataView(state, sprite, kAnim2MainStateOffset);
+}
+
+int RepentogonSpriteGetAllAnimationData(lua_State* state) {
+    RequireGameThread(state);
+    void* sprite = ResolveSpriteAt(state, 1, "Sprite:GetAllAnimationData");
+    const auto address = engine_memory::AddressOf(sprite);
+    const auto animations = ReadOrError<std::uintptr_t>(
+        state, address + kAnim2AnimationArrayOffset, "Sprite animation array");
+    const auto count = ReadOrError<std::int32_t>(
+        state, address + kAnim2AnimationCountOffset, "Sprite animation count");
+    if (count < 0 || count > kMaxAnimationCollectionSize) {
+        return luaL_error(state, "Sprite animation count is invalid");
     }
-    if (!Readable(engine_memory::AddressOf(data), kAnimationDataReadableSize)) {
-        return luaL_error(state, "Sprite current AnimationData is not readable");
+    if (count && !Readable(animations, static_cast<std::size_t>(count) * kAnim2AnimationStride)) {
+        return luaL_error(state, "Sprite animation array is unavailable");
     }
-    if (layerId < 0 || layerId >= kAnimationLayerMapCount) {
-        lua_pushnil(state);
-        return 1;
+    lua_createtable(state, count, 0);
+    for (std::int32_t index = 0; index < count; ++index) {
+        lua_pushinteger(state, static_cast<lua_Integer>(index + 1));
+        static_cast<void>(PushAnimationDataView(
+            state, 1, engine_memory::AsObject(
+                          animations + static_cast<std::uintptr_t>(index) *
+                                           kAnim2AnimationStride)));
+        lua_rawset(state, -3);
     }
-    std::int32_t layerOrder = -1;
-    void* layer = AnimationLayerById(state, data, layerId, &layerOrder);
-    if (layerOrder < 0 || layer == nullptr) {
-        lua_pushnil(state);
-        return 1;
-    }
-    const auto frameCount = ReadOrError<std::int32_t>(
-        state, engine_memory::AddressOf(layer) + kAnimationLayerFrameCountOffset,
-        "AnimationLayer frame count");
-    if (frameCount <= 0) {
-        lua_pushnil(state);
-        return 1;
-    }
-    const auto stateAddress = engine_memory::AddressOf(sprite) + kAnim2MainStateOffset;
-    const auto layerFrames = ReadOrError<std::uintptr_t>(
-        state, stateAddress + kAnimationStateLayerFramesOffset,
-        "AnimationState layer frames");
-    if (layerFrames == 0) {
-        lua_pushnil(state);
-        return 1;
-    }
-    auto frameIndex = ReadOrError<std::int32_t>(
-        state, layerFrames + static_cast<std::uintptr_t>(layerOrder) * sizeof(std::int32_t),
-        "AnimationState layer frame");
-    if (frameIndex < 0) frameIndex = 0;
-    if (frameIndex >= frameCount) frameIndex = frameCount - 1;
-    void* frame = AnimationFrameByIndex(state, layer, frameIndex);
-    if (frame == nullptr) {
-        lua_pushnil(state);
-        return 1;
-    }
-    const int dataView = PushAnimationDataView(state, 1, data);
-    const int dataViewIndex = lua_gettop(state);
-    static_cast<void>(dataView);
-    const int layerView = PushAnimationLayerView(state, dataViewIndex, layer, layerId);
-    const int layerViewIndex = lua_gettop(state);
-    static_cast<void>(layerView);
-    return PushAnimationFrameView(state, layerViewIndex, frame, frameIndex);
+    return 1;
 }
 
 int RepentogonSpriteGetNullFrame(lua_State* state) {
@@ -1148,6 +1209,27 @@ int RepentogonSpriteGetAnimationData(lua_State* state) {
     return PushAnimationDataView(state, 1, data);
 }
 
+int RepentogonSpriteGetOverlayAnimationData(lua_State* state) {
+    RequireGameThread(state);
+    void* sprite = ResolveSpriteAt(state, 1, "Sprite:GetOverlayAnimationData");
+    void* data = AnimationDataAtState(state, sprite, kAnim2OverlayStateOffset,
+                                      "Sprite overlay animation state");
+    if (data == nullptr) {
+        lua_pushnil(state);
+        return 1;
+    }
+    if (!Readable(engine_memory::AddressOf(data), kAnimationDataReadableSize)) {
+        return luaL_error(state, "Sprite overlay AnimationData is not readable");
+    }
+    return PushAnimationDataView(state, 1, data);
+}
+
+int RepentogonSpriteGetOverlayLayerFrameData(lua_State* state) {
+    RequireGameThread(state);
+    void* sprite = ResolveSpriteAt(state, 1, "Sprite:GetOverlayLayerFrameData");
+    return PushLayerFrameDataView(state, sprite, kAnim2OverlayStateOffset);
+}
+
 int RepentogonSpriteGetLayer(lua_State* state) {
     RequireGameThread(state);
     void* sprite = ResolveSpriteAt(state, 1, "Sprite:GetLayer");
@@ -1171,6 +1253,32 @@ int RepentogonSpriteGetLayer(lua_State* state) {
         return luaL_error(state, "Sprite LayerState is not readable");
     }
     return PushLayerStateView(state, layer);
+}
+
+int RepentogonSpriteGetAllLayers(lua_State* state) {
+    RequireGameThread(state);
+    void* sprite = ResolveSpriteAt(state, 1, "Sprite:GetAllLayers");
+    const auto address = engine_memory::AddressOf(sprite);
+    const auto layers = ReadOrError<std::uintptr_t>(
+        state, address + kAnim2LayerStatesOffset, "Sprite layer-state array");
+    const auto count = ReadOrError<std::int32_t>(
+        state, address + kAnim2LayerCountOffset, "Sprite layer count");
+    if (count < 0 || count > kMaxAnimationCollectionSize) {
+        return luaL_error(state, "Sprite layer count is invalid");
+    }
+    if (count && !Readable(layers, static_cast<std::size_t>(count) * kLayerStateReadableSize)) {
+        return luaL_error(state, "Sprite layer-state array is unavailable");
+    }
+    lua_createtable(state, count, 0);
+    for (std::int32_t index = 0; index < count; ++index) {
+        lua_pushinteger(state, static_cast<lua_Integer>(index + 1));
+        static_cast<void>(PushLayerStateView(
+            state, engine_memory::AsObject(
+                       layers + static_cast<std::uintptr_t>(index) *
+                                    kLayerStateReadableSize)));
+        lua_rawset(state, -3);
+    }
+    return 1;
 }
 
 void ApplyRepentogonXmlLayerTints(lua_State* state,int spriteIndex,
@@ -1215,6 +1323,25 @@ int RepentogonAnimationFrameGetStartFrame(lua_State* state) {
     return 1;
 }
 
+int RepentogonAnimationFrameGetEndFrame(lua_State* state) {
+    RequireGameThread(state);
+    void* frame = ResolveAnimationFrameView(state, 1);
+    lua_pushinteger(state, ReadOrError<std::int32_t>(
+        state, engine_memory::AddressOf(frame) + kAnimationFrameEndOffset,
+        "AnimationFrame end frame"));
+    return 1;
+}
+
+int RepentogonAnimationFrameGetCrop(lua_State* state) {
+    RequireGameThread(state);
+    void* frame = ResolveAnimationFrameView(state, 1);
+    const auto crop = ReadOrError<LuaRuntime::VectorHandle>(
+        state, engine_memory::AddressOf(frame) + kAnimationFrameCropOffset,
+        "AnimationFrame crop");
+    PushLuaVector(state, crop.x, crop.y);
+    return 1;
+}
+
 int RepentogonAnimationFrameGetPivot(lua_State* state) {
     RequireGameThread(state);
     void* frame = ResolveAnimationFrameView(state, 1);
@@ -1242,6 +1369,34 @@ int RepentogonAnimationFrameGetWidth(lua_State* state) {
     return 1;
 }
 
+int RepentogonAnimationFrameGetHeight(lua_State* state) {
+    RequireGameThread(state);
+    void* frame = ResolveAnimationFrameView(state, 1);
+    lua_pushnumber(state, ReadOrError<float>(
+        state, engine_memory::AddressOf(frame) + kAnimationFrameHeightOffset,
+        "AnimationFrame height"));
+    return 1;
+}
+
+int RepentogonAnimationFrameGetScale(lua_State* state) {
+    RequireGameThread(state);
+    void* frame = ResolveAnimationFrameView(state, 1);
+    const auto scale = ReadOrError<LuaRuntime::VectorHandle>(
+        state, engine_memory::AddressOf(frame) + kAnimationFrameScaleOffset,
+        "AnimationFrame scale");
+    PushLuaVector(state, scale.x, scale.y);
+    return 1;
+}
+
+int RepentogonAnimationFrameGetRotation(lua_State* state) {
+    RequireGameThread(state);
+    void* frame = ResolveAnimationFrameView(state, 1);
+    lua_pushnumber(state, ReadOrError<float>(
+        state, engine_memory::AddressOf(frame) + kAnimationFrameRotationOffset,
+        "AnimationFrame rotation"));
+    return 1;
+}
+
 int RepentogonAnimationFrameIsVisible(lua_State* state) {
     RequireGameThread(state);
     void* frame = ResolveAnimationFrameView(state, 1);
@@ -1249,6 +1404,16 @@ int RepentogonAnimationFrameIsVisible(lua_State* state) {
         state, engine_memory::AddressOf(frame) + kAnimationFrameVisibleOffset,
         "AnimationFrame visibility");
     lua_pushboolean(state, visible != 0);
+    return 1;
+}
+
+int RepentogonAnimationFrameIsInterpolated(lua_State* state) {
+    RequireGameThread(state);
+    void* frame = ResolveAnimationFrameView(state, 1);
+    const auto interpolated = ReadOrError<std::uint8_t>(
+        state, engine_memory::AddressOf(frame) + kAnimationFrameInterpolatedOffset,
+        "AnimationFrame interpolation");
+    lua_pushboolean(state, interpolated != 0);
     return 1;
 }
 
@@ -1282,6 +1447,35 @@ int RepentogonNullFrameGetScale(lua_State* state) {
     return 1;
 }
 
+int RepentogonNullFrameGetColor(lua_State* state) {
+    RequireGameThread(state);
+    void* frame = ResolveNullFrameView(state, 1);
+    const auto color = ReadOrError<EngineColorMod>(
+        state, engine_memory::AddressOf(frame) + kNullFrameColorOffset,
+        "NullFrame color");
+    PushLuaColorFromEngineColorMod(state, color);
+    return 1;
+}
+
+int RepentogonNullFrameGetRotation(lua_State* state) {
+    RequireGameThread(state);
+    void* frame = ResolveNullFrameView(state, 1);
+    lua_pushnumber(state, ReadOrError<float>(
+        state, engine_memory::AddressOf(frame) + kNullFrameRotationOffset,
+        "NullFrame rotation"));
+    return 1;
+}
+
+int RepentogonNullFrameIsVisible(lua_State* state) {
+    RequireGameThread(state);
+    void* frame = ResolveNullFrameView(state, 1);
+    const auto visible = ReadOrError<std::uint8_t>(
+        state, engine_memory::AddressOf(frame) + kNullFrameVisibleOffset,
+        "NullFrame visibility");
+    lua_pushboolean(state, visible != 0);
+    return 1;
+}
+
 int RepentogonAnimationDataGetLength(lua_State* state) {
     RequireGameThread(state);
     void* data = ResolveAnimationDataView(state, 1);
@@ -1305,6 +1499,63 @@ int RepentogonAnimationDataGetLayer(lua_State* state) {
         return 1;
     }
     return PushAnimationLayerView(state, 1, layer, id);
+}
+
+int RepentogonAnimationDataGetAllLayers(lua_State* state) {
+    RequireGameThread(state);
+    void* data = ResolveAnimationDataView(state, 1);
+    const auto address = engine_memory::AddressOf(data);
+    const auto layers = ReadOrError<std::uintptr_t>(
+        state, address + kAnimationDataLayersOffset, "AnimationData layer array");
+    const auto count = ReadOrError<std::int32_t>(
+        state, address + kAnimationDataLayerCountOffset,
+        "AnimationData layer count");
+    if (count < 0 || count > kMaxAnimationCollectionSize) {
+        return luaL_error(state, "AnimationData layer count is invalid");
+    }
+    if (count && !Readable(layers, static_cast<std::size_t>(count) * kAnimationLayerStride)) {
+        return luaL_error(state, "AnimationData layer array is unavailable");
+    }
+    lua_createtable(state, count, 0);
+    for (std::int32_t order = 0; order < count; ++order) {
+        const auto layer = layers + static_cast<std::uintptr_t>(order) *
+                                      kAnimationLayerStride;
+        const auto layerId = ReadOrError<std::int32_t>(
+            state, layer + kAnimationLayerIdOffset, "AnimationLayer id");
+        lua_pushinteger(state, static_cast<lua_Integer>(order + 1));
+        static_cast<void>(PushAnimationLayerView(
+            state, 1, engine_memory::AsObject(layer), layerId));
+        lua_rawset(state, -3);
+    }
+    return 1;
+}
+
+int RepentogonAnimationDataGetName(lua_State* state) {
+    RequireGameThread(state);
+    void* data = ResolveAnimationDataView(state, 1);
+    EngineStringView view{};
+    if (!ResolveEngineStringView(
+            engine_memory::AddressOf(data) + kAnimationDataNameOffset, &view)) {
+        return luaL_error(state, "AnimationData name is unavailable");
+    }
+    if (view.size == 0) {
+        lua_pushliteral(state, "");
+        return 1;
+    }
+    lua_pushlstring(state,
+                    static_cast<const char*>(engine_memory::AsObject(view.data)),
+                    view.size);
+    return 1;
+}
+
+int RepentogonAnimationDataIsLoopingAnimation(lua_State* state) {
+    RequireGameThread(state);
+    void* data = ResolveAnimationDataView(state, 1);
+    const auto looping = ReadOrError<std::uint8_t>(
+        state, engine_memory::AddressOf(data) + kAnimationDataLoopingOffset,
+        "AnimationData looping flag");
+    lua_pushboolean(state, looping != 0);
+    return 1;
 }
 
 int RepentogonAnimationLayerGetFrame(lua_State* state) {
@@ -1348,6 +1599,94 @@ int RepentogonAnimationLayerGetFrame(lua_State* state) {
         return luaL_error(state, "AnimationLayer selected frame is not readable");
     }
     return PushAnimationFrameView(state, 1, selectedFrame, selected);
+}
+
+int RepentogonAnimationLayerGetLayerID(lua_State* state) {
+    RequireGameThread(state);
+    void* layer = ResolveAnimationLayerView(state, 1);
+    lua_pushinteger(state, ReadOrError<std::int32_t>(
+        state, engine_memory::AddressOf(layer) + kAnimationLayerIdOffset,
+        "AnimationLayer id"));
+    return 1;
+}
+
+int RepentogonAnimationLayerIsVisible(lua_State* state) {
+    RequireGameThread(state);
+    void* layer = ResolveAnimationLayerView(state, 1);
+    const auto visible = ReadOrError<std::uint8_t>(
+        state, engine_memory::AddressOf(layer) + kAnimationLayerVisibleOffset,
+        "AnimationLayer visibility");
+    lua_pushboolean(state, visible != 0);
+    return 1;
+}
+
+int RepentogonLayerStateGetPos(lua_State* state) {
+    RequireGameThread(state);
+    void* layer = ResolveLayerStateView(state, 1);
+    const auto pos = ReadOrError<LuaRuntime::VectorHandle>(
+        state, engine_memory::AddressOf(layer) + kLayerStatePosOffset,
+        "LayerState position");
+    PushLuaVector(state, pos.x, pos.y);
+    return 1;
+}
+
+int RepentogonLayerStateGetRotation(lua_State* state) {
+    RequireGameThread(state);
+    void* layer = ResolveLayerStateView(state, 1);
+    lua_pushnumber(state, ReadOrError<float>(
+        state, engine_memory::AddressOf(layer) + kLayerStateRotationOffset,
+        "LayerState rotation"));
+    return 1;
+}
+
+int RepentogonLayerStateGetColor(lua_State* state) {
+    RequireGameThread(state);
+    void* layer = ResolveLayerStateView(state, 1);
+    const auto color = ReadOrError<EngineColorMod>(
+        state, engine_memory::AddressOf(layer) + kLayerStateColorOffset,
+        "LayerState color");
+    PushLuaColorFromEngineColorMod(state, color);
+    return 1;
+}
+
+int RepentogonLayerStateGetCropOffset(lua_State* state) {
+    RequireGameThread(state);
+    void* layer = ResolveLayerStateView(state, 1);
+    const auto offset = ReadOrError<LuaRuntime::VectorHandle>(
+        state, engine_memory::AddressOf(layer) + kLayerStateCropOffsetOffset,
+        "LayerState crop offset");
+    PushLuaVector(state, offset.x, offset.y);
+    return 1;
+}
+
+int RepentogonLayerStateGetFlipX(lua_State* state) {
+    RequireGameThread(state);
+    void* layer = ResolveLayerStateView(state, 1);
+    const auto flip = ReadOrError<std::uint8_t>(
+        state, engine_memory::AddressOf(layer) + kLayerStateFlipXOffset,
+        "LayerState flip X");
+    lua_pushboolean(state, flip != 0);
+    return 1;
+}
+
+int RepentogonLayerStateGetFlipY(lua_State* state) {
+    RequireGameThread(state);
+    void* layer = ResolveLayerStateView(state, 1);
+    const auto flip = ReadOrError<std::uint8_t>(
+        state, engine_memory::AddressOf(layer) + kLayerStateFlipYOffset,
+        "LayerState flip Y");
+    lua_pushboolean(state, flip != 0);
+    return 1;
+}
+
+int RepentogonLayerStateIsVisible(lua_State* state) {
+    RequireGameThread(state);
+    void* layer = ResolveLayerStateView(state, 1);
+    const auto visible = ReadOrError<std::uint8_t>(
+        state, engine_memory::AddressOf(layer) + kLayerStateVisibleOffset,
+        "LayerState visibility");
+    lua_pushboolean(state, visible != 0);
+    return 1;
 }
 
 int RepentogonLayerStateSetVisible(lua_State* state) {

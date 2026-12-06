@@ -1,4 +1,4 @@
-"""ColorModifier is a typed 24-byte native value, not an opaque placeholder."""
+"""Color value classes expose REPENTOGON contracts without opaque placeholders."""
 import subprocess
 import tempfile
 import unittest
@@ -14,7 +14,9 @@ COLOR_MODIFIER_API = (
 )
 
 DRIVER = r'''
+#include "interfaces/lua/color_api.hpp"
 #include "interfaces/lua/repentogon_color_modifier_api.hpp"
+#include "interfaces/lua/repentogon_environment.hpp"
 
 extern "C" {
 #include <lauxlib.h>
@@ -22,6 +24,7 @@ extern "C" {
 }
 
 #include <cassert>
+#include <array>
 #include <cstdio>
 #include <cstring>
 
@@ -35,6 +38,35 @@ static_assert(offsetof(RepentogonColorModifierValue, a) == 0x0c);
 static_assert(offsetof(RepentogonColorModifierValue, brightness) == 0x10);
 static_assert(offsetof(RepentogonColorModifierValue, contrast) == 0x14);
 
+struct ExpectedApi {
+    std::uint32_t id;
+    const char* owner;
+    const char* name;
+};
+
+static constexpr std::array<ExpectedApi, 20> kExpectedApis{{
+    {0x0E02F050, "Color", "GetTint"},
+    {0x0E02F051, "Color", "GetColorize"},
+    {0x0E02F052, "Color", "GetOffset"},
+    {0x0E02F060, "ColorModifier", "__eq"},
+    {0x0E02F061, "ColorModifier", "__add"},
+    {0x0E02F062, "ColorModifier", "__sub"},
+    {0x0E02F063, "ColorModifier", "__mul"},
+    {0x0E02F064, "ColorModifier", "__div"},
+    {0x0E02F070, "ColorParams", "GetColor"},
+    {0x0E02F071, "ColorParams", "SetColor"},
+    {0x0E02F072, "ColorParams", "GetPriority"},
+    {0x0E02F073, "ColorParams", "SetPriority"},
+    {0x0E02F074, "ColorParams", "GetDuration"},
+    {0x0E02F075, "ColorParams", "SetDuration"},
+    {0x0E02F076, "ColorParams", "GetLifespan"},
+    {0x0E02F077, "ColorParams", "SetLifespan"},
+    {0x0E02F078, "ColorParams", "GetFadeout"},
+    {0x0E02F079, "ColorParams", "SetFadeout"},
+    {0x0E02F07A, "ColorParams", "GetShared"},
+    {0x0E02F07B, "ColorParams", "SetShared"},
+}};
+
 static int Address(lua_State* state) {
     auto* value = RequireRepentogonColorModifierArgument(state, 1);
     lua_pushlightuserdata(state, value);
@@ -46,14 +78,52 @@ static void OpenLibraries(lua_State* state) {
     lua_pop(state, 1);
     luaL_requiref(state, LUA_TABLIBNAME, luaopen_table, 1);
     lua_pop(state, 1);
+    luaL_requiref(state, LUA_MATHLIBNAME, luaopen_math, 1);
+    lua_pop(state, 1);
+}
+
+static void OpenColorClass(lua_State* state) {
+    luaL_newmetatable(state, LuaRuntime::kColorMetatable);
+    lua_newtable(state);
+    lua_setfield(state, -2, "__methods");
+    lua_pushcfunction(state, ColorIndex);
+    lua_setfield(state, -2, "__index");
+    lua_pushcfunction(state, ColorNewIndex);
+    lua_setfield(state, -2, "__newindex");
+    lua_pushcfunction(state, ColorMultiply);
+    lua_setfield(state, -2, "__mul");
+    lua_pop(state, 1);
+
+    lua_newtable(state);
+    lua_newtable(state);
+    lua_pushcfunction(state, CreateColorHandle);
+    lua_setfield(state, -2, "__call");
+    lua_pushcfunction(state, KColorClassIndex);
+    lua_setfield(state, -2, "__index");
+    lua_setmetatable(state, -2);
+    lua_pushvalue(state, -1);
+    lua_setglobal(state, "KColor");
+    lua_setglobal(state, "Color");
 }
 
 int main() {
     auto* state = luaL_newstate();
     assert(state);
     OpenLibraries(state);
+    OpenColorClass(state);
     assert(RegisterRepentogonColorModifierApi(state) == 0);
     assert(RegisterRepentogonColorModifierApi(state) == 0);
+    assert(ColorBatch().initialize != nullptr);
+    assert(ColorBatch().initialize(state) == 0);
+    assert(ColorBatch().initialize(state) == 0);
+    assert(ColorBatch().apiCount == kExpectedApis.size());
+    for (std::size_t index = 0; index < kExpectedApis.size(); ++index) {
+        const auto& descriptor = ColorBatch().apis[index].descriptor;
+        assert(descriptor.id == kExpectedApis[index].id);
+        assert(std::strcmp(descriptor.owner, kExpectedApis[index].owner) == 0);
+        assert(std::strcmp(descriptor.name, kExpectedApis[index].name) == 0);
+        assert(ColorBatch().apis[index].handler != nullptr);
+    }
 
     lua_pushcfunction(state, Address);
     lua_setglobal(state, "_address");
@@ -79,6 +149,67 @@ assert(defaults.R == 1 and defaults.G == 1 and defaults.B == 1 and defaults.A ==
 assert(defaults.Brightness == 0 and defaults.Contrast == 1)
 assert(not pcall(function() ColorModifier('bad') end))
 assert(ColorModifier(1, 1, 1, 0)._address == nil)
+
+local defaultColor = Color()
+local tint = defaultColor:GetTint()
+local colorize = defaultColor:GetColorize()
+local offset = defaultColor:GetOffset()
+assert(tint.R == 1 and tint.G == 1 and tint.B == 1 and tint.A == 1)
+assert(colorize.R == 0 and colorize.G == 0 and colorize.B == 0 and colorize.A == 0)
+assert(offset.R == 0 and offset.G == 0 and offset.B == 0)
+
+local full = Color(0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1.0,1.1)
+tint, colorize, offset = full:GetTint(), full:GetColorize(), full:GetOffset()
+assert(math.abs(tint.R-.1) < 1e-6 and math.abs(tint.A-.4) < 1e-6)
+assert(math.abs(colorize.R-.8) < 1e-6 and math.abs(colorize.A-1.1) < 1e-6)
+assert(math.abs(offset.R-.5) < 1e-6 and math.abs(offset.B-.7) < 1e-6)
+tint.R = -10
+assert(math.abs(full:GetTint().R-.1) < 1e-6)
+
+local left = ColorModifier(1,2,3,4,5,6)
+local right = ColorModifier(.5,.25,.125,.0625,.03125,.015625)
+assert(left == ColorModifier(1,2,3,4,5,6))
+local sum = left + right
+local difference = left - right
+local doubled = left * 2
+local halved = left / 2
+assert(sum.R == 1.5 and sum.Contrast == 6.015625)
+assert(difference.R == .5 and difference.Contrast == 5.984375)
+assert(doubled.R == 2 and doubled.Contrast == 12)
+assert(halved.R == .5 and halved.Contrast == 3)
+assert(left.R == 1 and left.Contrast == 6)
+assert(not pcall(function() return 2 * left end))
+assert(not pcall(function() return 2 / left end))
+assert(not pcall(function() return left * right end))
+assert(not pcall(function() return left / 0 end))
+assert(not pcall(function() return left + 1 end))
+
+local original = Color(.1,.2,.3,.4,.5,.6,.7,.8,.9,1,1.1)
+local params = ColorParams(original, 7, 30, 12, true, false)
+local copied = params:GetColor()
+assert(math.abs(copied.R-.1) < 1e-6 and math.abs(copied.A-.4) < 1e-6 and math.abs(copied.BO-.7) < 1e-6)
+assert(math.abs(copied:GetColorize().A-1.1) < 1e-6)
+original.R = 9
+assert(math.abs(params:GetColor().R-.1) < 1e-6)
+copied.R = 8
+assert(math.abs(params:GetColor().R-.1) < 1e-6)
+assert(params:GetPriority() == 7 and params:GetDuration() == 30 and params:GetLifespan() == 12)
+assert(params:GetFadeout() == true and params:GetShared() == false)
+params:SetColor(Color(2,3,4,5,6,7,8,9,10,11,12))
+params:SetPriority(9)
+params:SetDuration(44)
+params:SetLifespan(13)
+params:SetFadeout(false)
+params:SetShared(true)
+copied = params:GetColor()
+assert(copied.R == 2 and copied.GO == 7 and copied:GetColorize().A == 12)
+assert(params:GetPriority() == 9 and params:GetDuration() == 44 and params:GetLifespan() == 13)
+assert(params:GetFadeout() == false and params:GetShared() == true)
+local shortForm = ColorParams(Color(), 3, 9, false, true)
+assert(shortForm:GetLifespan() == 9 and shortForm:GetFadeout() == false and shortForm:GetShared())
+assert(not pcall(function() ColorParams({}, 1, 2, 3, false, false) end))
+assert(not pcall(function() params:SetFadeout(1) end))
+assert(not pcall(function() params:SetPriority(1.5) end))
 )lua";
 
     if (luaL_loadbuffer(state, script, std::strlen(script),

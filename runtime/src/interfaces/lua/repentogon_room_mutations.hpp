@@ -11,8 +11,8 @@ using RepentogonBackdropInitNative = void (*)(void*,std::uint32_t,bool);
 // Returns false when a matching XML record is invalid or a referenced ANM2
 // path does not exist.
 bool ApplyRepentogonBackdropInit(void*,std::uint32_t,bool,RepentogonBackdropInitNative) noexcept;
-void SetRepentogonBackdropInitFallback(RepentogonBackdropInitNative) noexcept;
-RepentogonBackdropInitNative RepentogonBackdropInitFallback() noexcept;
+using RepentogonBackdropChange = bool (*)(void*,std::uint32_t,bool);
+void SetRepentogonBackdropChange(RepentogonBackdropChange) noexcept;
 #if !defined(__SWITCH__)
 struct RepentogonRoomMutationNativeTestBindings {
     void (*removeGrid)(void*,std::int32_t,std::int32_t,bool){};

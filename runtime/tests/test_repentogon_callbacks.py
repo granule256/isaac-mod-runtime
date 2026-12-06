@@ -89,6 +89,7 @@ RUNTIME_DRIVER = r'''
 
 #include "lua_runtime.hpp"
 #include "interfaces/lua/repentogon_environment.hpp"
+#include "interfaces/lua/engine_color_mod.hpp"
 #include "application/callback/extended_callback_runtime.hpp"
 #include "ports/save_file_port.hpp"
 #include "runtime_constants.hpp"
@@ -139,7 +140,30 @@ static int Reenter(lua_State* state){
     assert(LuaRuntime::InManagedCallbackScope()&&EngineGuardDispatchActive().load()&&EngineGuardDispatchEpoch().load()==epoch);
     lua_pushboolean(state,1);return 1;
 }
+static int HasMethod(lua_State* state){
+    const char* owner=luaL_checkstring(state,1);
+    const char* name=luaL_checkstring(state,2);
+    if(std::strcmp(owner,"GridEntityRock")==0){
+        luaL_getmetatable(state,"IsaacRuntime.GridEntity");
+        lua_getfield(state,-1,"__methods");lua_getfield(state,-1,"__rockMethods");
+        lua_getfield(state,-1,name);lua_pushboolean(state,lua_isfunction(state,-1));return 1;
+    }
+    lua_pushfstring(state,"IsaacRuntime.%s",owner);
+    lua_rawget(state,LUA_REGISTRYINDEX);
+    if(!lua_istable(state,-1)){lua_pushboolean(state,0);return 1;}
+    if(std::strcmp(owner,"Game")==0 || std::strcmp(owner,"Level")==0){
+        std::memset(lua_newuserdata(state,64),0,64);
+        lua_pushvalue(state,-2);lua_setmetatable(state,-2);
+    }else if(std::strcmp(owner,"Room")==0){
+        lua_getfield(state,-1,"__index");
+    }else{
+        lua_getfield(state,-1,"__methods");
+        if(!lua_istable(state,-1)){lua_pop(state,1);}
+    }
+    lua_getfield(state,-1,name);lua_pushboolean(state,lua_isfunction(state,-1));return 1;
+}
 static void Extensions(lua_State* state) noexcept {
+    lua_pushcfunction(state,HasMethod);lua_setglobal(state,"_hasMethod");
     lua_pushcfunction(state,SpriteAlive);lua_setglobal(state,"_spriteAlive");
     lua_pushcfunction(state,Reenter);lua_setglobal(state,"_reenter");
 }
@@ -329,6 +353,82 @@ static const RepentogonCallbackBinding expected[]={
 {1039,"MC_PRE_RENDER_PLAYER_BODY"},
 {1045,"MC_POST_RENDER_PLAYER_HEAD"},
 {1046,"MC_POST_RENDER_PLAYER_BODY"},
+{1070,"MC_PRE_RESTOCK_SHOP"},
+{1071,"MC_POST_RESTOCK_SHOP"},
+{1125,"MC_PRE_SLOT_SET_PRIZE_COLLECTIBLE"},
+{1126,"MC_POST_SLOT_SET_PRIZE_COLLECTIBLE"},
+{1138,"MC_POST_PLAYER_TRIGGER_ROOM_CLEAR"},
+{1143,"MC_POST_ROOM_TRIGGER_CLEAR"},
+{1215,"MC_POST_PICKUP_MORPH"},
+{1245,"MC_POST_PROJECTILE_COLLISION"},
+{1247,"MC_POST_NPC_COLLISION"},
+{1253,"MC_POST_FIRE_BOMB"},
+{1254,"MC_POST_FIRE_BONE_CLUB"},
+{1272,"MC_POST_ROOM_TRANSITION_RENDER"},
+{1477,"MC_PRE_MINIMAP_UPDATE"},
+{1478,"MC_POST_MINIMAP_UPDATE"},
+{1479,"MC_PRE_MINIMAP_RENDER"},
+{1480,"MC_POST_MINIMAP_RENDER"},
+{1036,"MC_PRE_BRIMSTONE_SNEEZE"},
+{1037,"MC_POST_BRIMSTONE_SNEEZE"},
+{1043,"MC_PRE_ROOM_EXIT"},
+{1044,"MC_POST_ROOM_RENDER_ENTITIES"},
+{1105,"MC_POST_WEAPON_FIRE"},
+    {1075,"MC_POST_ITEM_OVERLAY_UPDATE"},
+    {1139,"MC_POST_ITEM_OVERLAY_RENDER"},
+    {1150,"MC_PRE_GET_LIGHTING_ALPHA"},
+    {1151,"MC_PRE_RENDER_GRID_LIGHTING"},
+    {1152,"MC_PRE_RENDER_ENTITY_LIGHTING"},
+    {1304,"MC_POST_ROOM_SAVE_STATE"},
+    {1097,"MC_POST_TRIGGER_TRINKET_REMOVED"},
+    {1106,"MC_PRE_BACKDROP_RENDER_WALLS"},
+    {1107,"MC_PRE_BACKDROP_RENDER_FLOOR"},
+    {1108,"MC_PRE_BACKDROP_RENDER_WATER"},
+    {1109,"MC_POST_BACKDROP_PRE_RENDER_WALLS"},
+    {1488,"MC_POST_START_AMBUSH_WAVE"},
+    {1489,"MC_POST_START_GREED_WAVE"},
+{1127,"MC_PLAYER_INIT_PRE_LEVEL_INIT_STATS"},
+{1042,"MC_PLAYER_INIT_POST_LEVEL_INIT_STATS"},
+{1013,"MC_POST_GRID_HURT_DAMAGE"},
+{1040,"MC_PRE_ENTITY_THROW"},
+{1041,"MC_POST_ENTITY_THROW"},
+{1053,"MC_POST_TRIGGER_COLLECTIBLE_ADDED"},
+{1062,"MC_POST_PICKUP_SHOP_PURCHASE"},
+{1117,"MC_POST_REPLACE_SPRITESHEET"},
+{1141,"MC_PRE_BACKDROP_CHANGE"},
+{1142,"MC_POST_BACKDROP_CHANGE"},
+{1144,"MC_POST_PLAYER_DROP_TRINKET"},
+{1172,"MC_PLAYER_GRID_COLLISION"},
+{1212,"MC_PRE_NPC_MORPH"},
+{1214,"MC_POST_NPC_MORPH"},
+{1240,"MC_PRE_SLOT_COLLISION"},
+{1256,"MC_POST_FIRE_BRIMSTONE_BALL"},
+{1257,"MC_POST_FIRE_KNIFE"},
+{1268,"MC_POST_PLAYER_TRIGGER_EFFECT_REMOVED"},
+{1269,"MC_POST_ROOM_TRIGGER_EFFECT_REMOVED"},
+{1273,"MC_POST_PLAYER_ADD_EFFECT"},
+{1274,"MC_POST_ROOM_ADD_EFFECT"},
+{1281,"MC_PRE_PLAYER_ADD_COSTUME"},
+{1282,"MC_PRE_PLAYER_REMOVE_COSTUME"},
+{1283,"MC_POST_PLAYER_ADD_COSTUME"},
+{1284,"MC_POST_PLAYER_REMOVE_COSTUME"},
+{1293,"MC_PRE_PLAYERHUD_RENDER_INVENTORY"},
+{1294,"MC_POST_PLAYERHUD_RENDER_INVENTORY"},
+{1295,"MC_PRE_PLAYERHUD_RENDER_POOP_SPELL_QUEUE"},
+{1296,"MC_POST_PLAYERHUD_RENDER_POOP_SPELL_QUEUE"},
+{1297,"MC_PRE_PLAYERHUD_RENDER_CRAFTING_TABLE"},
+{1298,"MC_POST_PLAYERHUD_RENDER_CRAFTING_TABLE"},
+{1336,"MC_POST_PICKUP_GET_LOOT_LIST"},
+{1350,"MC_PRE_PLAYER_ADD_CARD"},
+{1351,"MC_POST_PLAYER_ADD_CARD"},
+{1352,"MC_PRE_PLAYER_ADD_PILL"},
+{1353,"MC_POST_PLAYER_ADD_PILL"},
+{1486,"MC_PRE_ENTITY_SET_COLOR"},
+{1487,"MC_POST_ENTITY_SET_COLOR"},
+{1491,"MC_PRE_OPEN_CHEST"},
+{1492,"MC_POST_OPEN_CHEST"},
+{1494,"MC_PRE_SHUFFLE_COSTUMES"},
+{1495,"MC_POST_SHUFFLE_COSTUMES"},
 
 };
 int main(int argc,char** argv){
@@ -347,8 +447,40 @@ int main(int argc,char** argv){
     ready=mode!="ready_fail";install=mode!="install_fail";
     const char* detection=(mode=="off"||mode=="none")?"assert(REPENTOGON==nil)":"assert(REPENTOGON and REPENTOGON.FullCompatibility==false)";
     std::string script=std::string(detection)+";local m=RegisterMod('callback102',1);calls=0;order=''\n";
-    if(mode=="off"||mode=="none"){
-        script+="assert(ModCallbacks.MC_PRE_GRID_ENTITY_DECORATION_UPDATE==nil);assert(EntityConfig==nil and MenuManager==nil and RoomTransition==nil and BlendMode==nil and StbType==nil and MainMenuType==nil and Dimension==nil)";
+    std::vector<unsigned char> manager(kManagerItemConfigOffset + 0x100);
+    alignas(8) unsigned char firstItem[0x200]{}, otherItem[0x200]{};
+    std::uintptr_t items[]{0, Address(firstItem), Address(otherItem)};
+    std::uintptr_t managerPointer = Address(manager.data());
+    if (mode == "item_filter") {
+        const auto writePointer = [](void* dest, std::uintptr_t value) {
+            std::memcpy(dest, &value, sizeof(value));
+        };
+        writePointer(module.data() + kGameManagerGlobalSlotOffset, Address(&managerPointer));
+        auto* config = manager.data() + kManagerItemConfigOffset;
+        writePointer(config + kItemConfigCollectibleBeginOffset, Address(items));
+        writePointer(config + kItemConfigCollectibleEndOffset, Address(items + 3));
+        const std::uint32_t itemType = kItemTypePassive, firstId = 1, otherId = 2;
+        std::memcpy(firstItem + kItemConfigItemTypeOffset, &itemType, 4);
+        std::memcpy(otherItem + kItemConfigItemTypeOffset, &itemType, 4);
+        std::memcpy(firstItem + kItemConfigItemIdOffset, &firstId, 4);
+        std::memcpy(otherItem + kItemConfigItemIdOffset, &otherId, 4);
+        script += R"lua(
+local config=Isaac.GetItemConfig()
+local first, other=config:GetCollectible(1), config:GetCollectible(2)
+local id=ModCallbacks.MC_POST_ROOM_ADD_EFFECT
+assert(type(first)=='userdata' and type(other)=='userdata')
+m:AddCallback(id,function(_,item)
+    assert(GetPtrHash(item)==GetPtrHash(first))
+    calls=calls+1
+end,first)
+m:AddCallback(id,function() error('wrong item') end,other)
+m:AddCallback(id,function() error('item id must not match pointer filter') end,1)
+m:AddCallback(id,function() calls=calls+10 end)
+Isaac.RunCallbackWithParam(id,first,first)
+assert(calls==11)
+)lua";
+    } else if(mode=="off"||mode=="none"){
+        script+="assert(ModCallbacks.MC_PRE_GRID_ENTITY_DECORATION_UPDATE==nil);assert(EntityConfig==nil and MenuManager==nil and RoomTransition==nil and BlendMode==nil and StbType==nil and MainMenuType==nil and Dimension==nil and Point==nil and DestinationQuad==nil)";
         script+=";assert(ModCallbacks.MC_EVALUATE_CUSTOM_CACHE==nil)";
     }else if(mode=="custom_cache"){
         script+=R"lua(
@@ -375,6 +507,97 @@ m:AddCallback(id,function(_,p,tag,value)
  calls=calls+1
  return value+0.25
 end)
+)lua";
+    }else if(mode=="backdrop_batch"){
+        script+=R"lua(
+for _,id in ipairs({1106,1107}) do
+ m:AddCallback(id,function(_,c) assert(c.R==1 and c.GO==0.5); c.R=0.25; kept=c; calls=calls+1 end)
+ m:AddCallback(id,function(_,c) assert(c==kept and c.R==0.25); c.GO=0.75; calls=calls+1 end)
+end
+for _,id in ipairs({1108,1109,1489}) do
+ m:AddCallback(id,function(_,...) assert(select('#',...)==0); calls=calls+1 end)
+end
+m:AddCallback(1488,function(_,boss) assert(type(boss)=='boolean'); waves=(waves or 0)+(boss and 10 or 1); calls=calls+1 end)
+m:AddCallback(1097,function(_,p,id,innate) assert(type(p)=='userdata' and id==42 and innate==false); calls=calls+1 end,42)
+m:AddCallback(1097,function() error('wrong trinket filter') end,43)
+)lua";
+    }else if(mode=="lighting_batch"){
+        script+=R"lua(
+assert(ModCallbacks.MC_POST_ITEM_OVERLAY_UPDATE==1075)
+assert(ModCallbacks.MC_POST_ITEM_OVERLAY_RENDER==1139)
+assert(ModCallbacks.MC_PRE_GET_LIGHTING_ALPHA==1150)
+assert(ModCallbacks.MC_PRE_RENDER_GRID_LIGHTING==1151)
+assert(ModCallbacks.MC_PRE_RENDER_ENTITY_LIGHTING==1152)
+assert(ModCallbacks.MC_POST_ROOM_SAVE_STATE==1304)
+for _,id in ipairs({1075,1139}) do
+ m:AddCallback(id,function(_,...) error('wrong overlay filter') end,99)
+ m:AddCallback(id,function(_,overlay,...)
+  assert(overlay==45)
+  if id==1075 then assert(select('#',...)==1 and (...)==true)
+  else assert(select('#',...)==0) end
+  calls=calls+1
+ end,45)
+end
+m:AddCallback(1150,function(_,alpha) assert(alpha==0.25);calls=calls+1;return 2 end)
+m:AddCallback(1151,function(_,grid,offset)
+ assert(type(grid)=='userdata' and offset.X==10 and offset.Y==20)
+ calls=calls+1;return Vector(3,4)
+end,4)
+m:AddCallback(1152,function(_,ent,offset)
+ assert(type(ent)=='userdata' and offset.X==10 and offset.Y==20)
+ calls=calls+1;return false
+end,20)
+m:AddCallback(1304,function(_,room,desc)
+ assert(type(room)=='userdata' and type(desc)=='userdata' and desc.GridIndex==77)
+ calls=calls+1
+end)
+)lua";
+    }else if(mode=="next_batch"){
+        script+=R"lua(
+for owner, methods in pairs({
+ Game={'AchievementUnlocksDisallowed','IsHardMode'},
+ Level={'HasAbandonedMineshaft','HasMirrorDimension','HasPhotoDoor'},
+ Room={'CanPickupGridEntity','CanSpawnObstacleAtPosition','GetBossVictoryJingle','IsPersistentRoomEntity','SetPauseTimer','TryGetShopDiscount'},
+ Entity={'CanDevolve','AddBaited','AddBleeding','AddBrimstoneMark','AddIce','AddMagnetized','AddWeakness','GetHitListIndex','AddKnockback','ComputeStatusEffectDuration','TeleportToRandomPosition'},
+ EntityFamiliar={'CanCharm','CanBlockProjectiles','RemoveFromPlayer','UpdateDirtColor','TriggerRoomClear'},
+ Sprite={'StopOverlay'},GridEntity={'IsBreakableRock','GetRenderPosition','HurtSurroundings'},
+ EntityTear={'MakeMultidimensionalCopy'},
+ EntityPickup={'SetForceBlind','TryRemoveCollectible','GetAlternatePedestal','SetAlternatePedestal','MakeShopItem','ReloadGraphics','SetNewOptionsPickupIndex','TriggerTheresOptionsPickup','TryFlip','TryInitOptionCycle'},
+ EntityLaser={'ResetSpriteScale','RotateToAngle'},
+ EntityPlayer={'IsFootstepFrame','GetWeaponModifiers'},
+ EntityBomb={'UpdateDirtColor'},
+ EntityNPC={'SpawnBloodSplash','TryForceTarget','UpdateDirtColor','TryThrow','TrySplit','UpdatePickupGhosts'},
+ GridEntityDoor={'PlayAnimation'},
+ GridEntityRock={'RenderTop','TrySpawnLadder','TrySpawnWorms','UpdateCollision','UpdateNeighbors','RegisterRockDestroyed'},
+}) do
+ for _,name in ipairs(methods) do assert(_hasMethod(owner,name),owner..'.'..name) end
+end
+assert(ModCallbacks.MC_PRE_BRIMSTONE_SNEEZE==1036)
+assert(ModCallbacks.MC_POST_BRIMSTONE_SNEEZE==1037)
+assert(ModCallbacks.MC_PRE_ROOM_EXIT==1043)
+assert(ModCallbacks.MC_POST_ROOM_RENDER_ENTITIES==1044)
+assert(ModCallbacks.MC_POST_WEAPON_FIRE==1105)
+for _,id in ipairs({1036,1037}) do
+ m:AddCallback(id,function(_,ent,dir,scale)
+  assert(type(ent)=='userdata' and dir.X==10 and dir.Y==20 and scale==1.25)
+  calls=calls+1
+ end)
+end
+m:AddCallback(1043,function(_,p,newLevel)
+ assert(type(p)=='userdata' and newLevel==true);calls=calls+1
+end)
+m:AddCallback(1044,function(_,...) assert(select('#',...)==0);calls=calls+1 end)
+m:AddCallback(1105,function(_,weapon,dir,shooting,interpolated)
+ assert(weapon:GetCharge()==4.5 and dir.X==10 and dir.Y==20)
+ assert(shooting==true and interpolated==false);calls=calls+1
+end,2)
+m:AddCallback(1105,function()error('wrong weapon type filter')end,7)
+assert(ModCallbacks.MC_PLAYER_INIT_PRE_LEVEL_INIT_STATS==1127)
+assert(ModCallbacks.MC_PLAYER_INIT_POST_LEVEL_INIT_STATS==1042)
+for _,id in ipairs({1127,1042}) do
+ m:AddCallback(id,function(_,p)assert(type(p)=='userdata');calls=calls+1 end,7)
+ m:AddCallback(id,function()error('wrong player filter')end,8)
+end
 )lua";
     }else if(mode=="catalog"){
         script+="assert(type(EntityConfig.GetEntity)=='function' and type(MenuManager.GetActiveMenu)=='function' and type(RoomTransition.GetVersusScreenSprite)=='function');assert(type(Isaac.GetGiantBookIdByName)=='function' and type(Isaac.GetEntitySubTypeByName)=='function')\n";
@@ -599,7 +822,17 @@ local f;f=function()m:RemoveCallback(1400,f);calls=calls+1 end;m:AddCallback(140
         std::memcpy(entity+kEntitySubTypeOffset,&subtype,4);std::memcpy(grid+kGridEntityTypeOffset,&gridType,4);
         Vector offset{10,20};Sound sound{5,0.5f,2,false,1,0};
         auto send=[&](unsigned id,EventKind kind=EventKind::Global){return Dispatch(Event{id,kind,kind==EventKind::Grid||kind==EventKind::GridRender?Address(grid):Address(entity),Address(collider),&offset,true,&sound});};
-        if(mode=="custom_cache"){
+        if(mode=="item_filter"){
+            NativeCallbackArguments arguments;
+            arguments.AddItemConfig(Address(firstItem));
+            arguments.filterByFirst = true;
+            Event event{1274, EventKind::NativeBatch2};
+            event.first = 1;
+            event.nativeArguments = &arguments;
+            Dispatch(event);
+            Check();
+            assert(Number("calls") == 22);
+        } else if(mode=="custom_cache"){
             Event cache{};
             cache.id=1224;cache.kind=EventKind::CustomCache;
             cache.object=Address(entity);cache.customCacheTag="maxcoins";
@@ -610,6 +843,50 @@ local f;f=function()m:RemoveCallback(1400,f);calls=calls+1 end;m:AddCallback(140
             LuaRuntime::LuaErrorHistoryEntryView errors[8]{};
             const auto count=LuaRuntime::CopyLuaErrorHistory(errors,8);
             assert(count==1&&errors[0].callbackId==1224);
+        }else if(mode=="backdrop_batch"){
+            for (const auto id : {1106U,1107U}) {
+                auto color=DefaultEngineColorMod();color.shift[1]=0.5F;
+                Event event{id,EventKind::BackdropColor}; event.color=&color;Dispatch(event);
+                assert(color.tint[0]==0.25F&&color.shift[1]==0.75F);
+            }
+            for(const auto id : {1108U,1109U,1489U}) Dispatch({id});
+            Event wave{1488,EventKind::Boolean};Dispatch(wave);wave.low=true;Dispatch(wave);
+            Event removed{1097,EventKind::Global,Address(entity)};removed.first=42;Dispatch(removed);
+            Check();assert(Number("waves")==11&&Number("calls")==10);
+        }else if(mode=="lighting_batch"){
+            Event overlay{};overlay.id=1075;overlay.first=45;overlay.low=true;Dispatch(overlay);
+            overlay.id=1139;Dispatch(overlay);
+            Event alpha{};alpha.id=1150;alpha.kind=EventKind::Number;alpha.number=0.25F;
+            const auto result=Dispatch(alpha);assert(result.hasNumber&&result.number==2);
+            const auto renderGrid=send(1151,EventKind::GridRender);
+            assert(renderGrid.hasOffset&&renderGrid.offset.x==3&&renderGrid.offset.y==4);
+            const auto renderEntity=send(1152,EventKind::EntityRender);
+            assert(renderEntity.hasBoolean&&!renderEntity.boolean);
+            static std::uintptr_t gameOwner=Address(game);
+            LuaRuntime::SetGameBindings(Address(&gameOwner),0x2222);
+            const auto gameAddress=Address(game), roomAddress=Address(room);
+            std::memcpy(game,&gameAddress,sizeof(gameAddress));
+            std::memcpy(game+kGameRoomPointerOffset,&roomAddress,sizeof(roomAddress));
+            const std::int32_t gridIndex=77;
+            std::memcpy(descriptor,&gridIndex,sizeof(gridIndex));
+            Dispatch({1304,EventKind::RoomDescriptor,Address(room),Address(descriptor)});
+            Check();assert(Number("calls")==6);
+        }else if(mode=="next_batch"){
+            int playerType=7;
+            std::memcpy(entity+kEntityPlayerTypeOffset,&playerType,4);
+            send(1127,EventKind::PlayerLifecycle);send(1042,EventKind::PlayerLifecycle);
+            for (const auto id : {1036U,1037U}) {
+                Event e{id,EventKind::Global,Address(entity),0,&offset};
+                e.number=1.25F;Dispatch(e);
+            }
+            send(1043,EventKind::PlayerLifecycle);Dispatch({1044});
+            alignas(8) unsigned char weapon[0x40]{};
+            auto owner=Address(entity);float charge=4.5F;int weaponType=2;
+            std::memcpy(weapon+0x8,&owner,8);
+            std::memcpy(weapon+0x20,&charge,4);
+            std::memcpy(weapon+0x38,&weaponType,4);
+            Dispatch({1105,EventKind::WeaponFired,Address(weapon),owner,&offset,true,nullptr,2,0});
+            Check();assert(Number("calls")==7);
         }else if(mode=="catalog"){
             assert(std::size(expected)>0);
             for(const auto& c:expected){
@@ -880,7 +1157,7 @@ ipairs=originalIpairs
     def test_native_catalog_delivery_and_lifecycle(self):
         with tempfile.TemporaryDirectory(prefix='repentogon-native-') as tmp:
             binary=test_support.build_lua_harness(source_root=SOURCE,workdir=Path(tmp),harness_source=RUNTIME_DRIVER)
-            for mode in ('sprite_cleanup','off','none','ready_fail','install_fail','catalog','custom_cache','reverie','render','booleans','filter','post_fire','trinket_added','sound','sound_error','level_boss','bulk_callbacks','remaining_phases','change_room_invalid','change_room_non_integer','nested','error','pause','pause_error','bad_vector','remove_all','reset','empty'):
+            for mode in ('sprite_cleanup','off','none','ready_fail','install_fail','catalog','next_batch','lighting_batch','backdrop_batch','item_filter','custom_cache','reverie','render','booleans','filter','post_fire','trinket_added','sound','sound_error','level_boss','bulk_callbacks','remaining_phases','change_room_invalid','change_room_non_integer','nested','error','pause','pause_error','bad_vector','remove_all','reset','empty'):
                 with self.subTest(mode=mode):
                     result=subprocess.run([str(binary),mode],capture_output=True,text=True)
                     self.assertEqual(result.returncode,0,result.stdout+result.stderr)

@@ -10,7 +10,7 @@ extern "C" {
 
 namespace isaac::runtime {
 namespace {
-constexpr auto kMetatable = "IsaacRuntime.Weapon";
+constexpr auto kMetatable = "IsaacRuntime.CallbackWeapon";
 constexpr std::uintptr_t kOwnerOffset = 0x8;
 // Weapon::GetChargeBarAmount @ 0x4a89cc loads this raw charge before dividing
 // it by the native max-charge result (0x4a8a04, ldr s2,[x19,#0x20]).

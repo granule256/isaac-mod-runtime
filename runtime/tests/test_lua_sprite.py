@@ -658,6 +658,11 @@ mod:AddCallback(ModCallbacks.MC_POST_UPDATE, function()
   if not sprite:IsPlaying('Idle') then error('IsPlaying(Idle)') end
   if sprite:IsPlaying('Walk') then error('IsPlaying(Walk) must be false') end
   if not sprite:IsFinished('Done') then error('IsFinished(Done)') end
+  -- Reverie+ nazrin_beggar.lua:237 calls IsFinished("Escape", true). The PC wrapper reads the
+  -- animation name and ignores the trailing compatibility value.
+  if not sprite:IsFinished('Done', true) then
+    error('IsFinished(Done, true) must ignore the trailing value')
+  end
   -- PC 文档形参是 [0, 1]：省掉动画名也必须可用，且传下去的是**空串**（引擎的"只看当前动画"语义）
   if not sprite:IsPlaying() then error('IsPlaying() must ask for the current animation') end
   if sprite:IsFinished() then error('IsFinished() must be false in the fake') end

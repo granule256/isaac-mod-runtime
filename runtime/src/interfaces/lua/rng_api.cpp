@@ -164,7 +164,19 @@ int RngGetSeed(lua_State* state) {
 // 参数口径：PC 的签名是 `int RandomInt(int Max)`；引擎收的是 `unsigned`。只要求"是一个整数、
 // 且能放进 uint32"，**不做别的范围校验**（与 `SetSeed` 同一口径）；绑定没发布时报错而不是
 // 编一个随机数（假随机数比报错更难查，而且会导致模组偷偷走进错误分支）。
-int RngRandomInt(lua_State* state) {
+template <bool Phantom>
+void* RandomState(lua_State* state, RngHandle* rng,
+                  std::array<std::uint32_t, 4>& snapshot) {
+    void* object = ResolveRngObject(state, rng, !Phantom);
+    if constexpr (Phantom) {
+        std::memcpy(snapshot.data(), object, kRngObjectSize);
+        return snapshot.data();
+    }
+    return object;
+}
+
+template <bool Phantom>
+int RngRandomIntImpl(lua_State* state) {
     auto* rng = static_cast<RngHandle*>(luaL_checkudata(state, 1, kRngMetatable));
     lua_Integer minimum = 0;
     lua_Integer bound = 0;
@@ -185,14 +197,16 @@ int RngRandomInt(lua_State* state) {
         return luaL_error(state, "RNG:RandomInt native bindings are unavailable");
     }
     using RandomUintFn = std::uint32_t (*)(void*, std::uint32_t);
+    std::array<std::uint32_t, 4> snapshot;
     const std::uint32_t value =
-        engine_call::AsFunction<RandomUintFn>(method)(ResolveRngObject(state, rng, true),
+        engine_call::AsFunction<RandomUintFn>(method)(RandomState<Phantom>(state, rng, snapshot),
                                                       static_cast<std::uint32_t>(bound));
     lua_pushinteger(state, minimum + static_cast<lua_Integer>(value));
     return 1;
 }
 
-int RngRandomFloat(lua_State* state) {
+template <bool Phantom>
+int RngRandomFloatImpl(lua_State* state) {
     auto* rng = static_cast<RngHandle*>(luaL_checkudata(state, 1, kRngMetatable));
     if (lua_gettop(state) != 1) {
         return luaL_error(state, "RNG:RandomFloat accepts no arguments");
@@ -202,12 +216,61 @@ int RngRandomFloat(lua_State* state) {
         return luaL_error(state, "RNG:RandomFloat native bindings are unavailable");
     }
     using RandomFn = float (*)(void*);
-    const float value = engine_call::AsFunction<RandomFn>(method)(ResolveRngObject(state, rng, true));
+    std::array<std::uint32_t, 4> snapshot;
+    const float value = engine_call::AsFunction<RandomFn>(method)(RandomState<Phantom>(state, rng, snapshot));
     lua_pushnumber(state, static_cast<lua_Number>(value));
     return 1;
 }
 
+int RngRandomInt(lua_State* state) { return RngRandomIntImpl<false>(state); }
+int RngRandomFloat(lua_State* state) { return RngRandomFloatImpl<false>(state); }
+
+// Undo x ^= x >> shift (or its left-shift counterpart) by summing the
+// successive shifted terms over GF(2). Only the seed is written back.
+template <bool Left>
+std::uint32_t UndoXorShift(std::uint32_t value, unsigned shift) noexcept {
+    std::uint32_t result = value;
+    for (unsigned distance = shift; distance < 32; distance += shift) {
+        result ^= Left ? value << distance : value >> distance;
+    }
+    return result;
+}
+
+template <bool Phantom>
+int RngPreviousImpl(lua_State* state) {
+    auto* rng = static_cast<RngHandle*>(luaL_checkudata(state, 1, kRngMetatable));
+    luaL_argcheck(state, lua_gettop(state) == 1, 1, "Previous accepts no arguments");
+    auto* object = ResolveRngObject(state, rng, !Phantom);
+    std::array<std::uint32_t, 4> fields;
+    std::memcpy(fields.data(), object, kRngObjectSize);
+    const auto [seed, first, second, third] = fields;
+    if (!first || first >= 32 || !second || second >= 32 || !third || third >= 32) {
+        return luaL_error(state, "RNG has invalid shifts");
+    }
+    const auto previous = UndoXorShift<false>(UndoXorShift<true>(
+        UndoXorShift<false>(seed, third), second), first);
+    if constexpr (!Phantom) std::memcpy(object, &previous, sizeof(previous));
+    lua_pushinteger(state, previous);
+    return 1;
+}
+
 } // namespace
+
+int RepentogonRngPhantomNext(lua_State* state) {
+    auto* rng = static_cast<RngHandle*>(luaL_checkudata(state, 1, kRngMetatable));
+    luaL_argcheck(state, lua_gettop(state) == 1, 1, "PhantomNext accepts no arguments");
+    const auto method = RngNextThunk();
+    if (!ValidateRngNextBinding(method)) return luaL_error(state, "RNG:Next native binding is unavailable");
+    std::array<std::uint32_t, 4> snapshot;
+    engine_call::AsFunction<void (*)(void*)>(method)(RandomState<true>(state, rng, snapshot));
+    lua_pushinteger(state, snapshot[0]);
+    return 1;
+}
+
+int RepentogonRngPrevious(lua_State* state) { return RngPreviousImpl<false>(state); }
+int RepentogonRngPhantomPrevious(lua_State* state) { return RngPreviousImpl<true>(state); }
+int RepentogonRngPhantomInt(lua_State* state) { return RngRandomIntImpl<true>(state); }
+int RepentogonRngPhantomFloat(lua_State* state) { return RngRandomFloatImpl<true>(state); }
 
 int RepentogonRngSetSeed(lua_State* state) {
     if (!LuaRuntime::IsOnGameThread()) return luaL_error(state, "RNG:SetSeed requires the game thread");

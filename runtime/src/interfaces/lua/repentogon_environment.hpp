@@ -47,6 +47,11 @@ struct RepentogonCatalog {
     // Optional mod detection, published only after successful initialization.
     // Use 0.0.0 when no released upstream minimum is guaranteed; null omits it.
     const char* identityVersion{};
+    // Allows split translation units to compose without dynamic initialization.
+    const RepentogonBatch* const* batchRefs{};
+    [[nodiscard]] const RepentogonBatch& At(std::size_t index) const noexcept {
+        return batchRefs ? *batchRefs[index] : batches[index];
+    }
 };
 
 [[nodiscard]] const RepentogonCatalog& DefaultRepentogonCatalog() noexcept;

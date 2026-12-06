@@ -18,7 +18,13 @@ using LuaRuntime::ColorHandle;
 using LuaRuntime::kColorMetatable;
 
 constexpr char kColorOwner[] = "Color";
-constexpr LuaHandlerBinding kColorMethods[] = {{0x0E011020, &ColorSetColorize},{0x0E011021, &ColorLerp}};
+constexpr LuaHandlerBinding kColorMethods[] = {
+    {0x0E011020, &ColorSetColorize},
+    {0x0E011021, &ColorLerp},
+    {0x0E02F050, &ColorGetTint},
+    {0x0E02F051, &ColorGetColorize},
+    {0x0E02F052, &ColorGetOffset},
+};
 
 // The colour fields a Mod reads back. PC exposes the four components as floats in 0..1.
 struct ColorField {
@@ -70,6 +76,45 @@ constexpr ColorConstant kColorConstants[] = {
     {"Transparent", 0.0f, 0.0f, 0.0f, 0.0f},
 };
 
+int ColorFirstArgument(lua_State* state) noexcept {
+    if (lua_gettop(state) < 1 || !lua_istable(state, 1)) return 1;
+    const int candidate = lua_absindex(state, 1);
+    bool classCall = false;
+    constexpr const char* kClassNames[] = {"Color", "KColor"};
+    for (const char* name : kClassNames) {
+        lua_getglobal(state, name);
+        classCall = lua_istable(state, -1) && lua_rawequal(state, candidate, -1);
+        lua_pop(state, 1);
+        if (classCall) break;
+    }
+    return classCall ? 2 : 1;
+}
+
+float OptionalColorNumber(lua_State* state, int index, float fallback,
+                          bool zeroMeansDefault) {
+    if (lua_isnoneornil(state, index)) return fallback;
+    if (zeroMeansDefault && lua_isboolean(state, index) &&
+        lua_toboolean(state, index) == 0) {
+        return fallback;
+    }
+    return static_cast<float>(luaL_checknumber(state, index));
+}
+
+void PushColorComponentTable(lua_State* state, const ColorHandle& color,
+                             bool includeAlpha) {
+    lua_createtable(state, 0, includeAlpha ? 4 : 3);
+    lua_pushnumber(state, color.red);
+    lua_setfield(state, -2, "R");
+    lua_pushnumber(state, color.green);
+    lua_setfield(state, -2, "G");
+    lua_pushnumber(state, color.blue);
+    lua_setfield(state, -2, "B");
+    if (includeAlpha) {
+        lua_pushnumber(state, color.alpha);
+        lua_setfield(state, -2, "A");
+    }
+}
+
 }  // namespace
 
 int ColorIndex(lua_State* state) {
@@ -113,44 +158,36 @@ int ColorNewIndex(lua_State* state) {
     return luaL_error(state, "KColor has no writable field named %s", field);
 }
 
-// 构造器。全局 `KColor` 与 `Color` 都是可调用的**类表**（同一个表，见
-// `lua_runtime.cpp` 的 `RegisterColorApi`），所以本函数要应付两种栈形状：
-// 经 `__call` 时是 (类表, R, G, B[, A[, RO, GO, BO]])，直接调用时是 (R, G, B[, …])。
-//
-// 接受 3..7 个数字：PC 的签名是
-// `Color(R, G, B, A = 1, RO = 0, GO = 0, BO = 0)`
-// （`analysis/isaacdocs-snapshot/docs/Color.md:27`），而 `KColor` 只有前四个
-// （`KColor.md:16`）。EID 两种都在用：`KColor(0,0.67,0.93,1)`（`eid_api.lua:199`）与
-// `Color(1,1,1,1,r/repDiv,g/repDiv,b/repDiv)`（`eid_api.lua:1369`、`main.lua:960`）。
+// REPENTOGON extends Color to eleven optional arguments:
+// Color(R=1, G=1, B=1, A=1, RO=0, GO=0, BO=0,
+//       RC=0, GC=0, BC=0, AC=0).
 int CreateColorHandle(lua_State* state) {
     const int arguments = lua_gettop(state);
-    const int first = (arguments >= 4 && arguments <= 8 && lua_istable(state, 1)) ? 2 : 1;
+    const int first = ColorFirstArgument(state);
     const int given = arguments - (first - 1);
-    if (given < 3 || given > 7) {
+    if (given < 0 || given > 11) {
         return luaL_error(
-            state, "Color accepts red, green, blue and an optional alpha and three offsets");
-    }
-    for (int index = 0; index < given; ++index) {
-        // PC main.lua 的构造包装对每个可选参数分别用 `value or default`。
-        if (index >= 3 && !lua_toboolean(state, first + index)) {
-            continue;
-        }
-        if (!lua_isnumber(state, first + index)) {
-            return luaL_error(
-                state, "Color accepts red, green, blue and an optional alpha and three offsets");
-        }
+            state, "Color accepts at most eleven numeric components");
     }
     auto* color = static_cast<ColorHandle*>(lua_newuserdata(state, sizeof(ColorHandle)));
     *color = {};
-    color->red = static_cast<float>(lua_tonumber(state, first));
-    color->green = static_cast<float>(lua_tonumber(state, first + 1));
-    color->blue = static_cast<float>(lua_tonumber(state, first + 2));
-    color->alpha = given >= 4 && lua_toboolean(state, first + 3)
-                       ? static_cast<float>(lua_tonumber(state, first + 3)) : 1.0f;
-    // 后三个（颜色偏移）只在句柄里保存：`font_api` 送给引擎的仍然是起头的 16 字节 RGBA。
-    color->offsetRed = given >= 5 ? static_cast<float>(lua_tonumber(state, first + 4)) : 0.0f;
-    color->offsetGreen = given >= 6 ? static_cast<float>(lua_tonumber(state, first + 5)) : 0.0f;
-    color->offsetBlue = given >= 7 ? static_cast<float>(lua_tonumber(state, first + 6)) : 0.0f;
+    const auto value = [&](int offset, float fallback, bool zeroMeansDefault) {
+        return offset < given
+                   ? OptionalColorNumber(state, first + offset, fallback,
+                                         zeroMeansDefault)
+                   : fallback;
+    };
+    color->red = value(0, 1.0F, false);
+    color->green = value(1, 1.0F, false);
+    color->blue = value(2, 1.0F, false);
+    color->alpha = value(3, 1.0F, true);
+    color->offsetRed = value(4, 0.0F, true);
+    color->offsetGreen = value(5, 0.0F, true);
+    color->offsetBlue = value(6, 0.0F, true);
+    color->colorizeRed = value(7, 0.0F, true);
+    color->colorizeGreen = value(8, 0.0F, true);
+    color->colorizeBlue = value(9, 0.0F, true);
+    color->colorizeAmount = value(10, 0.0F, true);
     luaL_getmetatable(state, kColorMetatable);
     lua_setmetatable(state, -2);
     return 1;
@@ -213,6 +250,37 @@ int ColorLerp(lua_State* state) {
     float inputA[11],inputB[11],result[11];std::memcpy(inputA,a,sizeof(inputA));std::memcpy(inputB,b,sizeof(inputB));
     for(unsigned i=0;i<11;++i){const float first=(1.0f-t)*inputA[i];const float second=t*inputB[i];result[i]=first+second;}
     std::memcpy(out,result,sizeof(result));luaL_getmetatable(state,kColorMetatable);lua_setmetatable(state,-2);return 1;
+}
+
+int ColorGetTint(lua_State* state) {
+    PushColorComponentTable(state, *RequireColorArgument(state, 1), true);
+    return 1;
+}
+
+int ColorGetColorize(lua_State* state) {
+    const auto* color = RequireColorArgument(state, 1);
+    lua_createtable(state, 0, 4);
+    lua_pushnumber(state, color->colorizeRed);
+    lua_setfield(state, -2, "R");
+    lua_pushnumber(state, color->colorizeGreen);
+    lua_setfield(state, -2, "G");
+    lua_pushnumber(state, color->colorizeBlue);
+    lua_setfield(state, -2, "B");
+    lua_pushnumber(state, color->colorizeAmount);
+    lua_setfield(state, -2, "A");
+    return 1;
+}
+
+int ColorGetOffset(lua_State* state) {
+    const auto* color = RequireColorArgument(state, 1);
+    lua_createtable(state, 0, 3);
+    lua_pushnumber(state, color->offsetRed);
+    lua_setfield(state, -2, "R");
+    lua_pushnumber(state, color->offsetGreen);
+    lua_setfield(state, -2, "G");
+    lua_pushnumber(state, color->offsetBlue);
+    lua_setfield(state, -2, "B");
+    return 1;
 }
 
 int ColorMultiply(lua_State* state) {

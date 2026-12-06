@@ -121,6 +121,10 @@ static constexpr RepentogonApiBinding kSpriteApis[] = {
     Api(0x013, "BlendMode", "Flag2", RepentogonBlendModeGetFlag2),
     Api(0x014, "BlendMode", "Flag3", RepentogonBlendModeGetFlag3),
     Api(0x015, "BlendMode", "Flag4", RepentogonBlendModeGetFlag4),
+    Api(0x016, "BlendMode", "RGBSourceFactor", RepentogonBlendModeGetFlag1),
+    Api(0x017, "BlendMode", "RGBDestinationFactor", RepentogonBlendModeGetFlag2),
+    Api(0x018, "BlendMode", "AlphaSourceFactor", RepentogonBlendModeGetFlag3),
+    Api(0x019, "BlendMode", "AlphaDestinationFactor", RepentogonBlendModeGetFlag4),
 };
 
 static constexpr RepentogonBatch kSpriteBatch{
@@ -581,15 +585,22 @@ assert(_f32(0, 0x70) == 2.0 and _f32(0, 0x74) == -2.0 and _f32(0, 0x78) == 4.0)
 local blend = byName:GetBlendMode()
 assert(type(blend) == 'userdata')
 assert(blend.Flag1 == 1 and blend.Flag2 == 7 and blend.Flag3 == 2 and blend.Flag4 == 6)
-blend.Flag1 = 4
-blend.Flag2 = 5
-blend.Flag3 = 3
-blend.Flag4 = 2
+assert(blend.RGBSourceFactor == 1 and blend.RGBDestinationFactor == 7)
+assert(blend.AlphaSourceFactor == 2 and blend.AlphaDestinationFactor == 6)
+blend.RGBSourceFactor = 4
+blend.RGBDestinationFactor = 5
+blend.AlphaSourceFactor = 3
+blend.AlphaDestinationFactor = 2
 assert(_u8(0, 0x80) == 4 and _u8(0, 0x84) == 5)
 assert(_u8(0, 0x88) == 3 and _u8(0, 0x8c) == 2)
 assert(_u8(0, 0x90) == 0x5a)
 local blendAgain = byName:GetBlendMode()
 assert(blendAgain.Flag1 == 4 and blendAgain.Flag4 == 2)
+blendAgain.Flag1 = 8
+assert(blend.RGBSourceFactor == 8)
+blend.Flag1 = 4
+assert(not pcall(function() blend.AlphaSourceFactor = -1 end))
+assert(not pcall(function() blend.RGBDestinationFactor = 15 end))
 assert(not pcall(function() blend.Flag1 = 15 end))
 assert(not pcall(function() blend.Flag1 = true end))
 

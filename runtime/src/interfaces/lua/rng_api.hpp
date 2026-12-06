@@ -20,6 +20,11 @@ void SeedRngObject(lua_State* state, LuaRuntime::RngHandle* handle,
 
 // Installed only by the REPENTOGON extension; ordinary SetSeed keeps its contract.
 int RepentogonRngSetSeed(lua_State* state);
+int RepentogonRngPhantomNext(lua_State* state);
+int RepentogonRngPrevious(lua_State* state);
+int RepentogonRngPhantomPrevious(lua_State* state);
+int RepentogonRngPhantomInt(lua_State* state);
+int RepentogonRngPhantomFloat(lua_State* state);
 
 // Registers the `RNG` owner methods (SetSeed / Next) from the API catalog.
 //

@@ -69,6 +69,9 @@ int main(){
  const std::uint32_t playerType=kEntityTypePlayer;std::memcpy(player.data()+kEntityTypeOffset,&playerType,4);
  const std::int32_t pocketId=41,pocketType=2;std::memcpy(player.data()+0x1c10,&pocketId,4);std::memcpy(player.data()+0x1c14,&pocketType,4);
  std::memcpy(moduleBytes.data()+api600_player::kMultiGuardOffset,api600_player::kMultiGuard.data(),16);
+ std::memcpy(moduleBytes.data()+api600_player::kConstructorGuardOffset,api600_player::kConstructorGuard.data(),16);
+ std::memcpy(moduleBytes.data()+api600_player::kInitGuardOffset,api600_player::kInitGuard.data(),16);
+ std::memcpy(moduleBytes.data()+api600_player::kShootGuardOffset,api600_player::kShootGuard.data(),16);
  std::memcpy(moduleBytes.data()+api700_player::kPocketEntry.offset,api700_player::kPocketEntry.guard,16);
  const std::uint32_t deadEye=0xf0000001U;const std::int32_t purity=3;
  std::memcpy(player.data()+0x1d28,&deadEye,4);std::memcpy(player.data()+0x1da4,&purity,4);
@@ -104,6 +107,28 @@ assert(params:GetMultiEyeAngle(WeaponType.WEAPON_TEARS)==17.5)
 assert(params:GetNumRandomDirTears()==3)
 assert(params:GetSpreadAngle(WeaponType.WEAPON_TEARS)==2.5)
 assert(params:IsCrossEyed()==true)
+params:SetNumLanesPerEye(41);assert(params:GetNumLanesPerEye()==41)
+params:SetNumLanesPerEye(37)
+params:SetNumEyesActive(3);assert(params:GetNumEyesActive()==3)
+params:SetMultiEyeAngle(22.5);assert(params:GetMultiEyeAngle()==22.5)
+params:SetNumRandomDirTears(7);assert(params:GetNumRandomDirTears()==7)
+params:SetIsCrossEyed(false);assert(params:IsCrossEyed()==false)
+params:SetIsShootingBackwards(true);assert(params:IsShootingBackwards())
+params:SetIsShootingSideways(true);assert(params:IsShootingSideways())
+assert(not pcall(params.SetIsShootingSideways,params,1))
+local desc=EntityDesc(20,4,3,2,12.5,15.5,true)
+assert(desc:GetType()==20 and desc:GetVariant()==4 and desc:GetSubtype()==3)
+assert(desc:GetChampionId()==2 and desc:GetHealth()==12.5 and desc:GetMaxHealth()==15.5)
+assert(desc:IsPlayerControlled())
+desc:SetType(21);desc:SetVariant(8);desc:SetSubtype(9);desc:SetChampionId(-1)
+desc:SetHealth(7.25);desc:SetMaxHealth(10.75);desc:SetPlayerControlled(false)
+player.FriendBallEnemy=desc
+local borrowed=player.FriendBallEnemy
+assert(borrowed:GetType()==21 and borrowed:GetVariant()==8 and borrowed:GetSubtype()==9)
+assert(borrowed:GetChampionId()==-1 and borrowed:GetHealth()==7.25 and borrowed:GetMaxHealth()==10.75)
+assert(not borrowed:IsPlayerControlled())
+borrowed:SetHealth(8.5);assert(player.FriendBallEnemy:GetHealth()==8.5 and desc:GetHealth()==7.25)
+assert(not pcall(EntityDesc,1) and not pcall(desc.SetChampionId,desc,26))
 params:SetSpreadAngle(WeaponType.WEAPON_TEARS, 40)
 assert(params:GetSpreadAngle(WeaponType.WEAPON_TEARS)==40)
 params:SetNumTears(0x100000001)
@@ -120,6 +145,7 @@ assert(not pcall(function()player:GetMarkedTarget(1)end))
 assert(not pcall(function()player:IsLocalPlayer(1)end))
 local getSlot=pocket.GetSlot
 _retire();assert(not pcall(getSlot,pocket))
+assert(not pcall(function() borrowed:GetHealth() end) and desc:GetHealth()==7.25)
 assert(not pcall(function()player:GetDeadEyeCharge()end))
 assert(not pcall(function()player:GetPurityState()end))
 assert(not pcall(function()player:SetDead(true)end))

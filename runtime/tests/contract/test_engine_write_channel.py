@@ -262,6 +262,7 @@ class EngineWriteChannelContractTests(unittest.TestCase):
                 ("MoveSpeed", "kEntityPlayerMoveSpeedOffset"),
                 ("Luck", "kEntityPlayerLuckOffset"),
                 ("TearRange", "kEntityPlayerTearRangeOffset"),
+                ("Player", "kEntityFamiliarPlayerOffset"),
         ):
             with self.subTest(field=field):
                 self.assertIn(f'"{field}"', body, f"{field} 必须有自己的分支")
@@ -278,7 +279,8 @@ class EngineWriteChannelContractTests(unittest.TestCase):
         self.assertIn('"EntityPlayer fields are read-only except "', body,
                       "未知字段名必须报错，不能静默吞掉（拼错的字段名会因此查不出来）")
         for field in ("Velocity", "Position", "ControlsEnabled", "ControlsCooldown",
-                      "Damage", "MoveSpeed", "MaxFireDelay", "ShotSpeed", "Luck", "TearRange"):
+                      "Damage", "MoveSpeed", "MaxFireDelay", "ShotSpeed", "Luck", "TearRange",
+                      "Player"):
             self.assertIn(field, body, f"报错文案里要列出放行的字段（{field} 缺了会让读者以为它不可写）")
         # PC基类非const字段可写，所有实体视图必须接到有守卫的共享入口。
         registration = self.isaac[self.isaac.find("void RegisterViewMetatables("):]
