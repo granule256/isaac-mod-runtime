@@ -7,6 +7,11 @@ namespace isaac::runtime {
 LuaRuntime::EntityLifetimeToken* PushEntityLifetimeToken(lua_State*, std::uintptr_t entity);
 std::uint64_t EntityLifetimeRevision() noexcept;
 bool EntityLifetimeAlive(const LuaRuntime::EntityLifetimeToken*) noexcept;
+// Controller identity is metadata held by the Lua reference, not permission to
+// access a destroyed native entity. Only observed native values are retained.
+void CaptureEntityPlayerController(LuaRuntime::EntityLifetimeToken*) noexcept;
+void RememberEntityPlayerController(LuaRuntime::EntityLifetimeToken*, std::int32_t) noexcept;
+bool RetiredEntityPlayerController(const LuaRuntime::EntityLifetimeToken*, std::int32_t*) noexcept;
 int PushEntityLifetimeData(lua_State*, std::uintptr_t entity);
 // Native清理不分配、不扩栈、不调用Lua代码；Remove清data，D2使token失效。
 void ClearEntityLifetimeData(std::uintptr_t entity) noexcept;

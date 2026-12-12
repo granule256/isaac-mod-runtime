@@ -46,13 +46,11 @@ bool HasTrinket(lua_State* state,std::uintptr_t player,std::uint32_t id,bool ign
 #if defined(__SWITCH__)
         const auto base=LuaRuntime::EngineModuleBase();
         if (!base || base>UINTPTR_MAX-kEntityPlayerGetTrinketMultiplierOffset ||
-            !engine_memory::EngineMemoryReadable(
+            !engine_call::VerifyEntryBytes(
                 base+kEntityPlayerGetTrinketMultiplierOffset,
-                kEntityPlayerGetTrinketMultiplierExpectedBytes.size()) ||
-            std::memcmp(engine_memory::AsObject(
-                            base+kEntityPlayerGetTrinketMultiplierOffset),
-                        kEntityPlayerGetTrinketMultiplierExpectedBytes.data(),
-                        kEntityPlayerGetTrinketMultiplierExpectedBytes.size())!=0)
+                kEntityPlayerGetTrinketMultiplierExpectedBytes.data(),
+                kEntityPlayerGetTrinketMultiplierExpectedBytes.size(),
+                engine_memory::EngineMemoryReadable))
             luaL_error(state,"PlayerManager trinket multiplier binding is unavailable");
         using Fn=std::int32_t (*)(void*,std::uint32_t);
         return engine_call::AsFunction<Fn>(
@@ -67,9 +65,9 @@ bool HasTrinket(lua_State* state,std::uintptr_t player,std::uint32_t id,bool ign
 #if defined(__SWITCH__)
     const auto base=LuaRuntime::EngineModuleBase();
     if (!base || base>UINTPTR_MAX-kEntityPlayerHasTrinketOffset ||
-        !engine_memory::EngineMemoryReadable(base+kEntityPlayerHasTrinketOffset,kHasTrinketGuard.size()) ||
-        std::memcmp(engine_memory::AsObject(base+kEntityPlayerHasTrinketOffset),
-                    kHasTrinketGuard.data(),kHasTrinketGuard.size())!=0)
+        !engine_call::VerifyEntryBytes(base+kEntityPlayerHasTrinketOffset,
+            kHasTrinketGuard.data(),kHasTrinketGuard.size(),
+            engine_memory::EngineMemoryReadable))
         luaL_error(state,"PlayerManager trinket native binding is unavailable");
     using Fn=bool (*)(void*,std::uint32_t,bool);
     return engine_call::AsFunction<Fn>(base+kEntityPlayerHasTrinketOffset)(

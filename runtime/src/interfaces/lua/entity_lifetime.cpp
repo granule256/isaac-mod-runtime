@@ -2,8 +2,10 @@
 #include "application/player/innate_collectibles.hpp"
 #include "application/player/familiar_multiplier_cache.hpp"
 #include "lua_object_handles.hpp"
+#include "runtime_constants.hpp"
 #include "infrastructure/memory/engine_field_access.hpp"
 #include <atomic>
+#include <bit>
 
 extern "C" {
 #include "lua.h"
@@ -69,7 +71,8 @@ void ClearRerollOverride(Udata* userdata) noexcept {
     auto* token = static_cast<LuaRuntime::EntityLifetimeToken*>(
         static_cast<void*>(getudatamem(userdata)));
     if (token->pickupRerollOverride) {
-        if (token->pickupRerollEpoch==s_RerollEpoch) --s_RerollOverrideCount;
+        if (token->payloadKind==LuaRuntime::EntityLifetimePayload::PickupReroll &&
+            token->payload==s_RerollEpoch) --s_RerollOverrideCount;
         token->pickupRerollOverride = 0;
     }
 }
@@ -115,6 +118,31 @@ bool EntityLifetimeAlive(const LuaRuntime::EntityLifetimeToken* token) noexcept 
     // 兼容宿主直接构造的旧句柄；所有生产PushEntityHandle均附加token。
     return token == nullptr || token->alive;
 }
+void RememberEntityPlayerController(LuaRuntime::EntityLifetimeToken* token,
+                                    std::int32_t controller) noexcept {
+    if (!token || !token->alive) return;
+    if (token->pickupRerollOverride) {
+        if (token->payloadKind == LuaRuntime::EntityLifetimePayload::PickupReroll &&
+            token->payload == s_RerollEpoch) --s_RerollOverrideCount;
+        token->pickupRerollOverride = 0;
+    }
+    token->payloadKind = LuaRuntime::EntityLifetimePayload::PlayerController;
+    token->payload = std::bit_cast<std::uint32_t>(controller);
+}
+void CaptureEntityPlayerController(LuaRuntime::EntityLifetimeToken* token) noexcept {
+    if (!token || !token->alive) return;
+    std::int32_t controller{};
+    if (engine_memory::ReadField(token->entity, kEntityPlayerControllerIndexOffset,
+                                &controller, engine_memory::EngineMemoryReadable))
+        RememberEntityPlayerController(token, controller);
+}
+bool RetiredEntityPlayerController(const LuaRuntime::EntityLifetimeToken* token,
+                                   std::int32_t* controller) noexcept {
+    if (!token || token->alive || !controller ||
+        token->payloadKind != LuaRuntime::EntityLifetimePayload::PlayerController) return false;
+    *controller = std::bit_cast<std::int32_t>(token->payload);
+    return true;
+}
 
 int PushEntityLifetimeData(lua_State* state, std::uintptr_t entity) {
     static_cast<void>(PushEntityLifetimeToken(state, entity));
@@ -143,6 +171,10 @@ void ReinitializeEntityLifetime(std::uintptr_t entity) noexcept {
     if (auto* userdata = ExistingToken(entity)) {
         ClearUservalue(userdata);
         ClearRerollOverride(userdata);
+        auto* token = static_cast<LuaRuntime::EntityLifetimeToken*>(
+            static_cast<void*>(getudatamem(userdata)));
+        token->payloadKind = LuaRuntime::EntityLifetimePayload::None;
+        token->payload = 0;
     }
 }
 void RetireEntityLifetime(std::uintptr_t entity) noexcept {
@@ -152,6 +184,10 @@ void RetireEntityLifetime(std::uintptr_t entity) noexcept {
     const TValue* slot{};
     if (auto* userdata = ExistingToken(entity, &slot)) {
         auto* token = static_cast<LuaRuntime::EntityLifetimeToken*>(static_cast<void*>(getudatamem(userdata)));
+        // The D2 boundary still owns the allocation. Refresh a known player's
+        // identity before retirement, including reassignment since its last read.
+        if (token->payloadKind == LuaRuntime::EntityLifetimePayload::PlayerController)
+            CaptureEntityPlayerController(token);
         token->alive = false;
         ClearRerollOverride(userdata);
         ClearUservalue(userdata);
@@ -173,9 +209,11 @@ void ResetEntityLifetimeState() noexcept {
 
 void SetPickupRerollOverride(lua_State* state, std::uintptr_t entity, std::int8_t value) {
     auto* token = PushEntityLifetimeToken(state, entity);
-    if (token->pickupRerollEpoch!=s_RerollEpoch) {
+    if (token->payloadKind!=LuaRuntime::EntityLifetimePayload::PickupReroll ||
+        token->payload!=s_RerollEpoch) {
         token->pickupRerollOverride=0;
-        token->pickupRerollEpoch=s_RerollEpoch;
+        token->payloadKind=LuaRuntime::EntityLifetimePayload::PickupReroll;
+        token->payload=s_RerollEpoch;
     }
     if (!token->pickupRerollOverride && value) ++s_RerollOverrideCount;
     else if (token->pickupRerollOverride && !value) --s_RerollOverrideCount;
@@ -189,7 +227,8 @@ bool TryPickupRerollOverride(std::uintptr_t entity, bool* result) noexcept {
     if (!userdata) return false;
     const auto* token = static_cast<const LuaRuntime::EntityLifetimeToken*>(
         static_cast<const void*>(getudatamem(userdata)));
-    if (!token->alive || token->pickupRerollEpoch!=s_RerollEpoch ||
+    if (!token->alive || token->payloadKind!=LuaRuntime::EntityLifetimePayload::PickupReroll ||
+        token->payload!=s_RerollEpoch ||
         !token->pickupRerollOverride) return false;
     *result = token->pickupRerollOverride == 2;
     return true;

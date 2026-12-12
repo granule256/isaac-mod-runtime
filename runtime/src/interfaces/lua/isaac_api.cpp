@@ -1680,6 +1680,9 @@ std::uintptr_t ResolveEntityPlayer(std::size_t index, bool fallbackFirst = false
 
 void PushEntityHandle(lua_State* state, std::uintptr_t entity, const char* metatable) {
     auto* token = isaac::runtime::PushEntityLifetimeToken(state, entity);
+    if (std::strcmp(metatable, kEntityPlayerMetatable) == 0 &&
+        token->payloadKind != LuaRuntime::EntityLifetimePayload::PlayerController && IsEntityPlayer(entity))
+        isaac::runtime::CaptureEntityPlayerController(token);
     const int tokenIndex = lua_gettop(state);
     auto* handle = static_cast<EntityHandle*>(lua_newuserdata(state, sizeof(EntityHandle)));
     handle->entity = engine_memory::AsObject(entity);
@@ -3145,6 +3148,15 @@ int IndexEntity(lua_State* state, EntityView view) {
     if (havePlayerMetatable && !methodOnly) lua_pop(state, 1);
     const std::uintptr_t entity = methodOnly ? 0 :
         (view == EntityView::Player ? ValidatedEntityPlayer(handle) : ValidatedEntity(handle));
+    const bool controllerField = view == EntityView::Player && field[0] == 'C' &&
+        std::strcmp(field, "ControllerIndex") == 0;
+    if (!entity && controllerField) {
+        std::int32_t controller{};
+        if (isaac::runtime::RetiredEntityPlayerController(handle->lifetime, &controller)) {
+            lua_pushinteger(state, controller);
+            return 1;
+        }
+    }
     if (entity != 0) {
         // 三个身份字段无子类覆盖；复用原读取和计数，省去扩展字段的逐组探测。
         if (((field[0] == 'T' && std::strcmp(field, "Type") == 0) ||
@@ -3157,6 +3169,9 @@ int IndexEntity(lua_State* state, EntityView view) {
              std::strcmp(field, "Position") == 0 ||
              std::strcmp(field, "Velocity") == 0) &&
             PushEntityField(state, entity, field, true)) {
+            if (controllerField)
+                isaac::runtime::RememberEntityPlayerController(
+                    handle->lifetime, static_cast<std::int32_t>(lua_tointeger(state, -1)));
             return 1;
         }
         if(const int pushed=TryPushApi400EffectMethod(state,entity,field))return pushed;

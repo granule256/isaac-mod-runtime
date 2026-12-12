@@ -394,11 +394,13 @@ inline constexpr std::uint8_t kSpriteSourceEnginePlayerHeld = 6;
 // 不同，玩家 1 与玩家 2 只有指针能区分，而且 `EntityPlayer` 的方法（`HasCollectible`）本来
 // 就要以 `this` 调用引擎方法。代价是句柄可能持有过期指针，所以每一次字段/方法访问都重新做
 // 可读性 + vptr 校验，校验失败一律返回安全值而不是解引用（见 `interfaces/lua/isaac_api.cpp`）。
+enum class EntityLifetimePayload : std::uint8_t { None, PickupReroll, PlayerController };
 struct EntityLifetimeToken {
     std::uintptr_t entity{};
     bool alive{};
     std::int8_t pickupRerollOverride{}; // 0 unset, 1 false, 2 true.
-    std::uint32_t pickupRerollEpoch{};
+    EntityLifetimePayload payloadKind{};
+    std::uint32_t payload{}; // Pickup epoch or the observed signed player controller bits.
 };
 static_assert(sizeof(EntityLifetimeToken)==16);
 struct EntityHandle {
