@@ -30,7 +30,17 @@ struct Backend : tcp::SocketBackend {
     int SetSockOpt(int, int, int, const void*, std::uint32_t) noexcept override { return 0; }
     int Connect(int, const tcp::SockAddr*, std::uint32_t) noexcept override { return 0; }
     int GetPeerName(int, tcp::SockAddr*, std::uint32_t*) noexcept override { return 0; }
-    int Poll(tcp::PollDescriptor*, std::size_t, int) noexcept override { return 0; }
+    std::string lateInput;
+    unsigned waits{};
+    int Poll(tcp::PollDescriptor* fds, std::size_t count, int timeout) noexcept override {
+        if (!timeout) return 0;
+        assert(timeout == 2 && count > 0);
+        ++waits;
+        if (lateInput.empty()) return 0;
+        streams[fds[0].fd].incoming.swap(lateInput);
+        fds[0].returned_events = tcp::kPollIn;
+        return 1;
+    }
     std::intptr_t Send(int fd, const void* bytes, std::size_t size, int) noexcept override {
         streams[fd].sent.append(static_cast<const char*>(bytes), size);
         return static_cast<std::intptr_t>(size);
@@ -272,15 +282,37 @@ int main() {
             frame, &result, input::detail::g_source_context);
     };
 
-    // The bootstrap inputs cover frames 0..2. Frame 3 needs the peer.
-    for (unsigned frame = 0; frame < 3; ++frame) {
-        assert(read_frame(frame));
-    }
+    using Tick = input::detail::GameTick;
+    auto& tick = input::detail::g_game_tick;
+    auto& wire = backend.streams[0];
+    tick = Tick::Update;
+    local.buttons = 2;
+    assert(read_frame(0));
+    // A steady interpolation sample leaves room for a newer edge at Update.
+    const auto first = wire.sent;
+    tick = Tick::Interpolate;
+    assert(read_frame(1) && wire.sent == first);
+    tick = Tick::Update;
+    local.buttons = 0;
+    assert(read_frame(1) && wire.sent.ends_with("FRAME 7 4 0000000000000000\n"));
+    // Idle pads keep their full lead, including the first tick after release.
+    tick = Tick::Interpolate;
+    assert(read_frame(2) && wire.sent.ends_with("FRAME 7 5 0000000000000000\n"));
+    tick = Tick::Update;
+    assert(read_frame(2));
+    // A short tap at interpolation is retained even when released by Update.
+    local.buttons = 1;
+    tick = Tick::Interpolate;
     client.Poll(30);
     assert(!read_frame(3));
+    assert(wire.sent.ends_with("FRAME 7 6 0000000000000001\n") && backend.waits == 0);
     const auto sent = backend.streams[0].sent;
+    local.buttons = 0;
     local.left_x = 10000;
+    tick = Tick::Update;
     assert(!read_frame(3));
+    assert(backend.waits == 1);
+    assert(!read_frame(3) && backend.waits == 1);
     assert(client.LocalController().left_x == 10000);
     assert(backend.streams[0].sent == sent);
 
@@ -289,12 +321,16 @@ int main() {
     assert(read_frame(3));
     assert(backend.streams[0].sent == sent);
     assert(client.Room().Status().current_frame == 3);
-    assert(client.Room().Pads()[0] == 0);
+    assert(client.Room().Pads()[0] == 2);
     assert(client.Room().Status().state == online::Session::State::Playing);
 
+    // A peer that arrives just after the regular drain can still make this tick.
+    backend.lateInput = "INPUT 7 4 1 0000000000000002\n";
+    assert(read_frame(4) && backend.waits == 2);
+    assert(client.Room().Pads()[0] == 0 && client.Room().Pads()[1] == 2);
     // A disconnect received at this boundary must keep the world waiting.
     backend.streams[0].disconnected = true;
-    assert(!read_frame(4));
+    assert(!read_frame(5));
     assert(client.Room().Status().state == online::Session::State::Failed);
     client.Close();
     input::SetLocalControllerTransform(nullptr, nullptr);

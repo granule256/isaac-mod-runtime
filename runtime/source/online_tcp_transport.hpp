@@ -477,6 +477,10 @@ public:
         return state_;
     }
 
+    [[nodiscard]] PollDescriptor ReadDescriptor() const noexcept {
+        return {state_ == ConnectionState::Connected ? fd_ : -1, kPollIn, 0};
+    }
+
     [[nodiscard]] int LastError() const noexcept {
         return last_error_;
     }

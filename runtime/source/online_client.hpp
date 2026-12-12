@@ -282,6 +282,9 @@ public:
         attached_ = false;
         clusteredRun_ = false;
         sourceFrame_ = online_engine_input::kNoFrame;
+        lastSentPad_ = {};
+        samplePending_ = false;
+        waitedForInput_ = false;
         session_.Close();
         for (auto& node : nodes_) node.reset();
         nodeCount_ = 0;
@@ -953,6 +956,21 @@ private:
         }
     }
 
+    // All live routes share one small deadline. Only spend it on a logic
+    // update that would otherwise lose a full 30 Hz tick.
+    void ReceiveLateInput() noexcept {
+        std::array<online_tcp::PollDescriptor, kMaxNodes> descriptors{};
+        const auto active = ActiveRunNodeMask();
+        std::size_t count{};
+        for (std::size_t i = 0; i < nodeCount_; ++i) {
+            if (!(active & (1U << i))) continue;
+            const auto descriptor = nodes_[i]->pipe.ReadDescriptor();
+            if (descriptor.fd >= 0) descriptors[count++] = descriptor;
+        }
+        if (count && backend_.Poll(descriptors.data(), count, 2) > 0)
+            ReceiveFrameInputs();
+    }
+
     static bool Frame(std::uint32_t expected, online_engine_input::InputFrame* result,
                       void* context) noexcept {
         auto& client = *static_cast<Client*>(context);
@@ -966,15 +984,37 @@ private:
                 return false;
             }
             client.sourceFrame_ = expected;
+            client.waitedForInput_ = false;
         }
-        // Local menus keep sampling while the synchronized world waits.
-        // Only the first sample for this frame is submitted to the simulation.
+        // The 30 Hz world polls twice per tick. Preserve any early edge, but
+        // leave a held input open for a release or turn just before Update.
+        // Idle pads, tight buffers and late peers keep their full send lead.
+        using Tick = online_engine_input::detail::GameTick;
+        const auto tick = online_engine_input::CurrentGameTick();
         client.localController_ = online_engine_input::ReadLocalController();
-        if (new_frame && !session.SubmitPad(EncodeController(client.localController_)))
-            return false;
+        if (new_frame || client.samplePending_) {
+            const auto pad = EncodeController(client.localController_);
+            client.samplePending_ = new_frame && expected != 0 &&
+                tick == Tick::Interpolate && !session.InputCadence60Protocol() &&
+                session.Config().input_delay >= 2 && pad && pad == client.lastSentPad_ &&
+                session.CanAdvance();
+            if (!client.samplePending_) {
+                if (!session.SubmitPad(pad)) return false;
+                client.lastSentPad_ = pad;
+            }
+        }
         // A packet can arrive between the menu poll and this readiness check.
         // Drain established routes without advancing retry or timeout timers.
-        if (!session.CanAdvance()) client.ReceiveFrameInputs();
+        if (!session.CanAdvance()) {
+            client.ReceiveFrameInputs();
+            if (tick == Tick::Update && !client.waitedForInput_ &&
+                !session.InputCadence60Protocol() &&
+                session.Status().state == Session::State::Playing &&
+                !session.CanAdvance()) {
+                client.waitedForInput_ = true;
+                client.ReceiveLateInput();
+            }
+        }
         if (session.Status().state != Session::State::Playing ||
             !session.CanAdvance()) return false;
         const auto pads = session.Pads();
@@ -1062,6 +1102,9 @@ private:
     std::size_t nextRecent_{};
     std::int64_t lastInput_{};
     std::uint32_t sourceFrame_{online_engine_input::kNoFrame};
+    online_frame_sync::Pad lastSentPad_{};
+    bool samplePending_{};
+    bool waitedForInput_{};
     bool attached_{};
     bool clusteredRun_{};
     bool daily_{};

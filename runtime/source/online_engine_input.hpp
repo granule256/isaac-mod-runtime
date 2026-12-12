@@ -1582,6 +1582,10 @@ inline void EndGameInterpolate() noexcept {
     return detail::g_expected_simulation_phase;
 }
 
+[[nodiscard]] inline detail::GameTick CurrentGameTick() noexcept {
+    return detail::g_game_tick;
+}
+
 [[nodiscard]] inline std::uint32_t ExpectedFrame() noexcept {
     return detail::g_expected_frame;
 }
