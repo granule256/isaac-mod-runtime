@@ -52,6 +52,8 @@
 #include "game_observer.hpp"
 #include "interfaces/lua/input_api.hpp"
 #include "interfaces/lua/isaac_api.hpp"
+#include "interfaces/lua/repentogon_item_custom_tags.hpp"
+#include "program/item_custom_tags.hpp"
 #include "interfaces/lua/repentogon_innate_collectible_api.hpp"
 #include "application/player/innate_collectibles.hpp"
 #include "infrastructure/call/engine_call_access.hpp"  // 引擎调用层（111：调引擎只在这里转换签名）
@@ -13918,6 +13920,31 @@ int IsaacGetPoolIdByName(lua_State* state) {
 
 int Api500PushConfigString(lua_State*state,std::uintptr_t address) {
     if(!PushLibcxxString(state,address,true))lua_pushnil(state);
+    return 1;
+}
+
+int RepentogonItemConfigItemGetCustomTags(lua_State* state) {
+    CheckItemConfigItemHandle(state,1);
+    const auto item=ItemConfigPointerArgument(state,1);
+    if(!item)return luaL_error(state,"ItemConfigItem is no longer available");
+    if(!item_custom_tags::Ready())return luaL_error(state,"ItemConfig custom tag metadata is unavailable");
+    const auto* tags=item_custom_tags::Find(item);
+    lua_createtable(state,tags?static_cast<int>(tags->size()):0,0);
+    if(tags)for(std::size_t i=0;i<tags->size();++i) {
+        lua_pushlstring(state,(*tags)[i].data(),(*tags)[i].size());
+        lua_rawseti(state,-2,static_cast<lua_Integer>(i+1));
+    }
+    return 1;
+}
+int RepentogonItemConfigItemHasCustomTag(lua_State* state) {
+    CheckItemConfigItemHandle(state,1);
+    const auto item=ItemConfigPointerArgument(state,1);
+    const auto* text=luaL_checkstring(state,2);
+    if(!item)return luaL_error(state,"ItemConfigItem is no longer available");
+    if(!item_custom_tags::Ready())return luaL_error(state,"ItemConfig custom tag metadata is unavailable");
+    const auto* tags=item_custom_tags::Find(item);
+    const auto value=std::string_view(text);
+    lua_pushboolean(state,tags&&std::binary_search(tags->begin(),tags->end(),value));
     return 1;
 }
 

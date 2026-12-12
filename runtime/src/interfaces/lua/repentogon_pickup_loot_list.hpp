@@ -45,6 +45,11 @@ void RegisterRepentogonPickupLootList(lua_State* state);
 [[nodiscard]] bool MoveRepentogonPickupLootListToNative(
     lua_State* state, int index, std::uintptr_t destination) noexcept;
 
+// Allocates Lua ownership before invoking the native producer, so Lua errors
+// cannot leak a returned native deque between allocation and move.
+int QueryRepentogonLootList(lua_State* state,std::uintptr_t entity,bool advance,
+    bool (*query)(std::uintptr_t,bool,std::uintptr_t) noexcept);
+
 #if !defined(__SWITCH__)
 struct RepentogonPickupLootListTestBindings {
     std::uintptr_t moduleBase{};

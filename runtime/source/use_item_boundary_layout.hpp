@@ -25,8 +25,13 @@ inline bool ImageMatches(const std::uint8_t* image,std::size_t size)noexcept{
  if(!image||size<kFunction+kLength||size<0x68CF00||std::memcmp(image+0x40,kBuildId.data(),kBuildId.size()))return false;
  UseItemImageOverlay overlay{};
  if(const auto verifier=UseItemImageVerifierSlot();verifier&&!verifier(image,size,&overlay))return false;
- if(overlay.source && ((overlay.source&3U)||overlay.source<kFunction||
-    overlay.source>kFunction+kLength-4))return false;
+ const std::array words{UseItemImageWord{overlay.source,overlay.original},overlay.additional[0],overlay.additional[1]};
+ for(std::size_t i=0;i<words.size();++i)if(words[i].source) {
+  const auto source=words[i].source;
+  if((source&3U)||source<kFunction||source>kFunction+kLength-4)return false;
+  for(std::size_t j=0;j<i;++j)if(words[j].source==source)return false;
+  for(const auto& site:kSites)if(site.source==source)return false;
+ }
  for(const auto& site:kSites){
   std::uint32_t actual{};std::memcpy(&actual,image+site.source,4);
   const std::array<std::uint32_t,6> gate={0x100000D0U,0xC8DFFE10U,0xB4000050U,0xD61F0200U,
@@ -45,10 +50,14 @@ inline bool ImageMatches(const std::uint8_t* image,std::size_t size)noexcept{
    const auto word=kSites[next++].original;
    for(unsigned i=0;i<4;++i)hash=(hash^static_cast<std::uint8_t>(word>>(i*8)))*1099511628211ULL;
    at+=4;
-  }else if(overlay.source&&at==overlay.source){
-   for(unsigned i=0;i<4;++i)hash=(hash^static_cast<std::uint8_t>(overlay.original>>(i*8)))*1099511628211ULL;
-   at+=4;
-  }else hash=(hash^image[at++])*1099511628211ULL;
+  }else {
+   bool replaced=false;
+   for(const auto& word:words)if(word.source&&at==word.source) {
+    for(unsigned i=0;i<4;++i)hash=(hash^static_cast<std::uint8_t>(word.original>>(i*8)))*1099511628211ULL;
+    at+=4;replaced=true;break;
+   }
+   if(!replaced)hash=(hash^image[at++])*1099511628211ULL;
+  }
  }
  return hash==kFunctionHash;
 }

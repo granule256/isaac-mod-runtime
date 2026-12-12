@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include "ports/player_damage_image_port.hpp"
 
 namespace isaac::runtime::player_damage_boundary {
 
@@ -29,9 +30,16 @@ inline bool ImageMatches(const std::uint8_t* image, std::size_t size) noexcept {
         return false;
     const std::array<std::uint8_t, 16> empty{};
     if (std::memcmp(image + kVeneer, empty.data(), empty.size()) != 0) return false;
+    PlayerDamageImageOverlay overlay{};
+    if(const auto verifier=PlayerDamageImageVerifierSlot();verifier&&!verifier(image,size,&overlay))return false;
+    if(overlay.source&&((overlay.source&3U)||overlay.source<kFunction||overlay.source>kFunction+kLength-4))return false;
     std::uint64_t hash = 14695981039346656037ULL;
-    for (std::size_t i = 0; i < kLength; ++i)
-        hash = (hash ^ image[kFunction + i]) * 1099511628211ULL;
+    for (std::size_t i=0;i<kLength;) {
+        if(overlay.source&&kFunction+i==overlay.source) {
+            for(unsigned n=0;n<4;++n)hash=(hash^static_cast<std::uint8_t>(overlay.original>>(8*n)))*1099511628211ULL;
+            i+=4;
+        }else hash=(hash^image[kFunction+i++])*1099511628211ULL;
+    }
     return hash == kFunctionHash;
 }
 

@@ -34,7 +34,7 @@ enum class EventKind {
     NativeBatch2, PostUseItem, RoomDescriptorPair, BackwardsRoom, TearHitParams, BombDamage, BombTearflagEffects, TearflagEffects
 };
 enum class NativeCallbackArgumentKind : std::uint8_t {
-    Integer, Boolean, Float, Entity, Grid, ItemConfig, Color, Vector, EngineString
+    Integer, Boolean, Float, Entity, Grid, ItemConfig, Color, Vector, EngineString, RoomConfig, GridDesc
 };
 struct NativeCallbackArgument {
     NativeCallbackArgumentKind kind{NativeCallbackArgumentKind::Integer};
@@ -77,6 +77,12 @@ struct NativeCallbackArguments {
     }
     void AddEngineString(std::uintptr_t value) noexcept {
         Push({NativeCallbackArgumentKind::EngineString, value, 0, 0});
+    }
+    void AddRoomConfig(std::uintptr_t value) noexcept {
+        Push({NativeCallbackArgumentKind::RoomConfig, value, 0, 0});
+    }
+    void AddGridDesc(std::uintptr_t value) noexcept {
+        Push({NativeCallbackArgumentKind::GridDesc, value, 0, 0});
     }
 
 private:
@@ -144,7 +150,10 @@ struct NativePort {
     bool (*updatePaused)() noexcept{};
     void (*resetCustomCacheRun)() noexcept{};
     std::uintptr_t (*achievementTryUnlockOriginal)() noexcept{};
+    bool (*queryEntityLootList)(std::uintptr_t,bool,std::uintptr_t) noexcept{};
+    void (*entityRemoved)() noexcept{};
 };
+void NotifyEntityRemoved() noexcept;
 std::uintptr_t OriginalAchievementTryUnlockEntry() noexcept;
 bool UpdatePaused() noexcept;
 bool HasSpriteValidator() noexcept;

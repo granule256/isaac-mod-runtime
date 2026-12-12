@@ -83,6 +83,8 @@ bool IsAllowedDoors(const char* name) {
  return name && name[0]=='A' && name[1]=='l' && !std::strcmp(name,"AllowedDoors");
 }
 struct View {std::uintptr_t object,base,owner;};
+GridDescBorrowScope* g_GridDescBorrow{};
+std::uintptr_t g_GridDescBorrowSerial{};
 void Guard(lua_State* L,Group group) {
     unsigned i=static_cast<unsigned>(group);
     if(group==Group::GridDesc)i=0;
@@ -330,14 +332,19 @@ std::uintptr_t TryDesc(lua_State* L,int index) noexcept {
     if(lua_rawlen(L,index)!=sizeof(View))return 0;
     const auto* view=static_cast<const View*>(luaL_testudata(L,index,kDescMeta));
     if(!view||!view->base||view->base!=LuaRuntime::EngineModuleBase())return 0;
+    if(view->owner) {
+        for(auto* scope=g_GridDescBorrow;scope;scope=scope->previous)
+            if(scope->serial==view->owner&&scope->address==view->object&&
+               engine_memory::EngineMemoryReadable(view->object,32))return view->object;
+        return 0;
+    }
     lua_getuservalue(L,index);const auto p=engine_memory::AddressOf(GridEntityHandleArgument(L,-1));lua_pop(L,1);
     if(!p||p!=view->object||!IsLiveGridEntityPointer(p))return 0;
-    return p;
+    return p<=UINTPTR_MAX-8?p+8:0;
 }
 std::uintptr_t DescIdentity(lua_State*L,int index) noexcept {
     const auto p=TryDesc(L,index);
-    // PC返回this+4的32B借用描述符；NS的完整描述符位于Grid+8。
-    return p&&p<=UINTPTR_MAX-8&&engine_memory::EngineMemoryReadable(p+8,32)?p+8:0;
+    return p&&engine_memory::EngineMemoryReadable(p,32)?p:0;
 }
 std::uintptr_t LiveDesc(lua_State* L) {
     luaL_checkudata(L,1,kDescMeta);const auto p=TryDesc(L,1);
@@ -347,12 +354,14 @@ std::uintptr_t LiveDesc(lua_State* L) {
 int DescIndex(lua_State* L) {
     const auto* name=lua_tostring(L,2);const auto* field=Find(name,Group::GridDesc);
     if(!field){lua_pushnil(L);return 1;}
-    return Push(L,LiveDesc(L),*field);
+    auto relative=*field;relative.offset-=8;
+    return Push(L,LiveDesc(L),relative);
 }
 int DescWrite(lua_State* L) {
     const auto* field=Find(luaL_checkstring(L,2),Group::GridDesc);
     if(!field)return luaL_error(L,"unknown GridEntityDesc field");
-    Store(L,LiveDesc(L),*field);return 0;
+    auto relative=*field;relative.offset-=8;
+    Store(L,LiveDesc(L),relative);return 0;
 }
 constexpr std::uintptr_t kRoomSetOwnerTag=1;
 // 两个低位只区分原生RoomSet与描述符的Data/OverrideData借用来源，不改变对象所有权。
@@ -469,6 +478,31 @@ void PushGridDescCache(lua_State* L) {
     lua_pushlightuserdata(L, engine_memory::AsObject(base));
     lua_rawsetp(L, LUA_REGISTRYINDEX, &kGridDescCacheBaseKey);
 }
+}
+GridDescBorrowScope::GridDescBorrowScope(std::uintptr_t pointer) noexcept {
+    if(!pointer)return;
+    address=pointer;previous=g_GridDescBorrow;
+    serial=++g_GridDescBorrowSerial;
+    if(!serial)serial=++g_GridDescBorrowSerial;
+    g_GridDescBorrow=this;
+}
+GridDescBorrowScope::~GridDescBorrowScope() {
+    if(serial)g_GridDescBorrow=previous;
+}
+void PushApi500BorrowedGridDesc(lua_State* L,std::uintptr_t pointer) {
+    if(!pointer){lua_pushnil(L);return;}
+    const auto* scope=g_GridDescBorrow;
+    if(!scope||scope->address!=pointer||!engine_memory::EngineMemoryReadable(pointer,32))
+        luaL_error(L,"GridEntityDesc borrow is unavailable");
+    auto* view=static_cast<View*>(lua_newuserdata(L,sizeof(View)));
+    *view={pointer,LuaRuntime::EngineModuleBase(),scope->serial};
+    Metatable(L,kDescMeta,"GridEntityDesc",DescIndex,DescWrite);
+}
+bool ResolveApi500GridDesc(lua_State* L,int index,std::uintptr_t* pointer) noexcept {
+    if(!L||!pointer)return false;
+    const auto address=TryDesc(L,lua_absindex(L,index));
+    if(!address||!engine_memory::EngineMemoryReadable(address,32))return false;
+    *pointer=address;return true;
 }
 bool PushApi500GridDesc(lua_State* L,std::uintptr_t p) {
     if(!p)return false;

@@ -636,6 +636,16 @@ bool MoveRepentogonPickupLootListToNative(lua_State* state, int index,
     return true;
 }
 
+int QueryRepentogonLootList(lua_State* state,std::uintptr_t entity,bool advance,
+    bool (*query)(std::uintptr_t,bool,std::uintptr_t) noexcept) {
+    LootListConstructor(state);
+    auto* list=CheckList(state,-1);
+    list->dropRng=entity+0x3d8;
+    if(!query||!query(entity,advance,engine_memory::AddressOf(list->storage.data())))
+        return luaL_error(state,"GetLootList native query unavailable");
+    return 1;
+}
+
 #if !defined(__SWITCH__)
 void SetRepentogonPickupLootListTestBindings(
     RepentogonPickupLootListTestBindings bindings) noexcept {

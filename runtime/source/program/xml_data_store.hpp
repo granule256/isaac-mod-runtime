@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace isaac::runtime::xml_data {
@@ -103,6 +104,11 @@ struct XmlRecord {
         return nullptr;
     }
 };
+
+using XmlElementVisitor = void (*)(void*,std::string_view,const XmlRecord&);
+// Validate the complete document before visiting any direct child of its root.
+[[nodiscard]] bool VisitRootXmlElements(const char* xml,std::size_t length,
+    const char* root,void* context,XmlElementVisitor visitor);
 
 // Optional game-side translation hook. `category` is the StringTable category
 // ("Entities" or "Players"). Returning false leaves the raw value in place.

@@ -1,4 +1,5 @@
 #include "interfaces/lua/repentogon_callbacks.hpp"
+#include "interfaces/lua/repentogon_item_custom_tags.hpp"
 #include "interfaces/lua/repentogon_pickup_loot_list.hpp"
 #include "interfaces/lua/repentogon_batch_challenge.hpp"
 #include "interfaces/lua/repentogon_batch_room.hpp"
@@ -39,6 +40,8 @@
 #include "interfaces/lua/repentogon_minimap_api.hpp"
 #include "interfaces/lua/repentogon_playerhud_hearts_api.hpp"
 #include "interfaces/lua/custom_cache_api.hpp"
+#include "interfaces/lua/isaac_api.hpp"
+#include "infrastructure/memory/engine_field_access.hpp"
 #include "application/callback/extended_callback_runtime.hpp"
 #include "lua_runtime.hpp"
 #include <array>
@@ -84,6 +87,8 @@ constexpr RepentogonCallbackBinding kCallbacks[]={
     {1016,"MC_POST_ADD_TO_BAG_OF_CRAFTING"},
     {1290,"MC_PRE_GET_RANDOM_ROOM_INDEX"},
     {1473,"MC_PRE_FAMILIAR_CAN_CHARM"},
+    {1474,"MC_PRE_PLAYER_GIVE_BIRTH_CAMBION"},
+    {1475,"MC_PRE_PLAYER_GIVE_BIRTH_IMMACULATE"},
     {1050,"MC_PRE_TRIGGER_PLAYER_DEATH"},
     {1051,"MC_TRIGGER_PLAYER_DEATH_POST_CHECK_REVIVES"},
     {1060,"MC_PRE_LEVEL_INIT"},
@@ -120,6 +125,13 @@ constexpr RepentogonCallbackBinding kCallbacks[]={
     {1101,"MC_POST_GRID_ENTITY_SPAWN"},
     {1102,"MC_POST_NIGHTMARE_SCENE_RENDER"},
     {1104,"MC_PRE_LEVEL_SELECT"},
+    {1191,"MC_PRE_NPC_SPLIT"},
+    {1220,"MC_PRE_PLAYER_USE_BOMB"},
+    {1221,"MC_POST_PLAYER_USE_BOMB"},
+    {1190,"MC_PRE_M_MORPH_ACTIVE"},
+    {1223,"MC_POST_NPC_DARK_RED_CHAMPION_REGEN"},
+    {1032,"MC_POST_PROJECTILE_DEATH"},
+    {1287,"MC_PRE_PLAYER_POCKET_ITEMS_SWAP"},
     {1110,"MC_PRE_PLANETARIUM_APPLY_STAGE_PENALTY"},
     {1111,"MC_PRE_PLANETARIUM_APPLY_PLANETARIUM_PENALTY"},
     {1112,"MC_PRE_PLANETARIUM_APPLY_TREASURE_PENALTY"},
@@ -246,6 +258,8 @@ constexpr RepentogonCallbackBinding kCallbacks[]={
     {1259,"MC_POST_FIRE_TECH_LASER"},
     {1260,"MC_POST_FIRE_TECH_X_LASER"},
     {1265,"MC_PRE_PICKUP_VOIDED"},
+    {1266,"MC_PRE_PICKUP_VOIDED_ABYSS"},
+    {1267,"MC_PRE_PICKUP_COMPOSTED"},
     {1216,"MC_PRE_COMPLETION_MARKS_RENDER"},
     {1217,"MC_POST_COMPLETION_MARKS_RENDER"},
     {1333,"MC_PRE_RENDER_CUSTOM_CHARACTER_MENU"},
@@ -324,6 +338,18 @@ constexpr RepentogonCallbackBinding kCallbacks[]={
     {1142,"MC_POST_BACKDROP_CHANGE"},
     {1144,"MC_POST_PLAYER_DROP_TRINKET"},
     {1172,"MC_PLAYER_GRID_COLLISION"},
+    {1173,"MC_PRE_TEAR_GRID_COLLISION"},
+    {1174,"MC_TEAR_GRID_COLLISION"},
+    {1175,"MC_PRE_FAMILIAR_GRID_COLLISION"},
+    {1176,"MC_FAMILIAR_GRID_COLLISION"},
+    {1177,"MC_PRE_BOMB_GRID_COLLISION"},
+    {1178,"MC_BOMB_GRID_COLLISION"},
+    {1179,"MC_PRE_PICKUP_GRID_COLLISION"},
+    {1180,"MC_PICKUP_GRID_COLLISION"},
+    {1181,"MC_PRE_PROJECTILE_GRID_COLLISION"},
+    {1182,"MC_PROJECTILE_GRID_COLLISION"},
+    {1183,"MC_PRE_NPC_GRID_COLLISION"},
+    {1184,"MC_NPC_GRID_COLLISION"},
     {1212,"MC_PRE_NPC_MORPH"},
     {1214,"MC_POST_NPC_MORPH"},
     {1240,"MC_PRE_SLOT_COLLISION"},
@@ -344,10 +370,26 @@ constexpr RepentogonCallbackBinding kCallbacks[]={
     {1297,"MC_PRE_PLAYERHUD_RENDER_CRAFTING_TABLE"},
     {1298,"MC_POST_PLAYERHUD_RENDER_CRAFTING_TABLE"},
     {1336,"MC_POST_PICKUP_GET_LOOT_LIST"},
+    {1337,"MC_PRE_NPC_GET_LOOT_LIST"},
+    {1338,"MC_PRE_NPC_UPDATE_GHOST_PICKUPS"},
+    {1339,"MC_POST_NPC_GET_LOOT_LIST"},
     {1350,"MC_PRE_PLAYER_ADD_CARD"},
     {1351,"MC_POST_PLAYER_ADD_CARD"},
     {1352,"MC_PRE_PLAYER_ADD_PILL"},
     {1353,"MC_POST_PLAYER_ADD_PILL"},
+    {1227,"MC_PRE_ROOM_COLLISION_PASS"},
+    {1058,"MC_PRE_SELECT_AMBUSH_WAVE"},
+    {1059,"MC_PRE_SELECT_GREED_WAVE"},
+    {1248,"MC_PRE_LASER_COLLISION"},
+    {1100,"MC_PRE_GRID_ENTITY_SPAWN"},
+    {1192,"MC_PRE_ROOM_GRID_ENTITY_SPAWN"},
+    {1250,"MC_PICKUP_GET_COIN_VALUE"},
+    {1285,"MC_PRE_TRIGGER_BED_SLEEP_EFFECT"},
+    {1288,"MC_PRE_BED_SLEEP"},
+    {1356,"MC_PRE_PLAYER_COLLECT_CARD"},
+    {1357,"MC_POST_PLAYER_COLLECT_CARD"},
+    {1358,"MC_PRE_PLAYER_COLLECT_PILL"},
+    {1359,"MC_POST_PLAYER_COLLECT_PILL"},
     {1486,"MC_PRE_ENTITY_SET_COLOR"},
     {1487,"MC_POST_ENTITY_SET_COLOR"},
     {1491,"MC_PRE_OPEN_CHEST"},
@@ -356,7 +398,7 @@ constexpr RepentogonCallbackBinding kCallbacks[]={
     {1495,"MC_POST_SHUFFLE_COSTUMES"},
 };
 constexpr auto kCallbackCount=sizeof(kCallbacks)/sizeof(kCallbacks[0]);
-static_assert(kCallbackCount==304);
+static_assert(kCallbackCount==343);
 constexpr RepentogonEnumBinding kEnums[]={
     {"AnimRenderFlags","GLITCH",1<<1},
     {"AnimRenderFlags","COLOROFFSET_CHAMPION",1<<4},
@@ -512,6 +554,10 @@ constexpr RepentogonEnumBinding kEnums[]={
     {"CompletionType","DELIRIUM",12},
 };
 constexpr RepentogonApiBinding kApis[]={
+    {{0x0E020180,ApiDomain::Isaac,"ItemConfig_Item","GetCustomTags",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonItemConfigItemGetCustomTags},
+    {{0x0E020181,ApiDomain::Isaac,"ItemConfig_Item","HasCustomTag",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonItemConfigItemHasCustomTag},
     {{0x0E030050,ApiDomain::Isaac,"EntityPickup","GetAlternatePedestal",{},0,ThreadAffinity::ManagedCallback,
       ApiMaturity::Experimental},RepentogonEntityPickupGetAlternatePedestal},
     {{0x0E030051,ApiDomain::Isaac,"EntityPickup","SetAlternatePedestal",{},0,ThreadAffinity::ManagedCallback,
@@ -1390,6 +1436,18 @@ void Reset() noexcept {
 bool Ready() noexcept {
     return g_NativePort&&g_NativePort->ready&&g_NativePort->install&&g_NativePort->ready();
 }
+int EntityGetLootList(lua_State* state) {
+    if(!LuaRuntime::IsOnGameThread())return luaL_error(state,"GetLootList requires the game thread");
+    const auto entity=ResolveEngineReceiver(state,FieldReceipt::Entity,1);
+    if(!entity)return luaL_error(state,"GetLootList entity is no longer available");
+    const auto expected=lua_toboolean(state,lua_upvalueindex(1))?
+        CallbackEntityClass::Npc:CallbackEntityClass::Pickup;
+    if(ClassifyCallbackEntity(entity)!=expected)return luaL_error(state,"GetLootList receiver type mismatch");
+    if(!HasNativePort()||!g_NativePort->queryEntityLootList)
+        return luaL_error(state,"GetLootList native binding unavailable");
+    const bool advance=lua_toboolean(state,2)!=0;
+    return QueryRepentogonLootList(state,entity,advance,g_NativePort->queryEntityLootList);
+}
 int Initialize(lua_State* state) {
     for(std::size_t i=0;i<g_States.size();++i) {
         g_States[i]=FindExtendedCallback(kCallbacks[i].id);
@@ -1423,11 +1481,20 @@ int Initialize(lua_State* state) {
     RegisterRepentogonMinimapApi(state);
     RegisterRepentogonPlayerHudHearts(state);
     RegisterRepentogonPickupLootList(state);
+    for(const char* owner:{"IsaacRuntime.EntityNPC","IsaacRuntime.EntityPickup"}) {
+        luaL_getmetatable(state,owner);lua_getfield(state,-1,"__methods");
+        lua_pushboolean(state,std::string_view(owner)=="IsaacRuntime.EntityNPC");
+        lua_pushcclosure(state,EntityGetLootList,1);lua_setfield(state,-2,"GetLootList");
+        lua_pop(state,2);
+    }
     static_cast<void>(RegisterCustomCacheApi(state));
     return 0;
 }
 }
 void SetNativePort(const NativePort* port) noexcept { g_NativePort=port; }
+void NotifyEntityRemoved() noexcept {
+    if(HasNativePort()&&g_NativePort->entityRemoved)g_NativePort->entityRemoved();
+}
 bool UpdatePaused() noexcept {
     return g_ExtendedCallbackDelivery&&g_NativePort&&g_NativePort->updatePaused&&g_NativePort->updatePaused();
 }

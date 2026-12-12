@@ -170,13 +170,14 @@ struct ParsedDocument {
     std::string root;
     std::vector<XmlAttribute> rootAttributes;
     std::vector<XmlRecord> records;
+    std::vector<std::string> recordTags;
 };
 
 class Parser {
 public:
     Parser(const char* data, std::size_t length) : data_(data), length_(length) {}
 
-    bool Parse(ParsedDocument* output) {
+    bool Parse(ParsedDocument* output,bool retainTagNames=false) {
         if (data_ == nullptr || output == nullptr || length_ == 0 ||
             length_ > kMaximumXmlBytes) {
             return false;
@@ -234,6 +235,7 @@ public:
             if (!ParseStartTag(&tag)) return false;
             const std::size_t parentDepth = stack.size();
             if (parentDepth == 1) {
+                if(retainTagNames)output->recordTags.push_back(tag.name);
                 XmlRecord record;
                 record.attributes = std::move(tag.attributes);
                 output->records.push_back(std::move(record));
@@ -825,6 +827,16 @@ void RefreshStats() {
 }
 
 }  // namespace
+
+bool VisitRootXmlElements(const char* xml,std::size_t length,const char* root,
+                         void* context,XmlElementVisitor visitor) {
+    if(!root||!visitor)return false;
+    ParsedDocument document;
+    if(!Parser(xml,length).Parse(&document,true)||document.root!=root)return false;
+    for(std::size_t i=0;i<document.records.size();++i)
+        visitor(context,document.recordTags[i],document.records[i]);
+    return true;
+}
 
 void ResetXmlDataStore() noexcept {
     custom_item_pool::ResetState();

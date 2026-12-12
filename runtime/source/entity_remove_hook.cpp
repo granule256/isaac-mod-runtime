@@ -2,6 +2,7 @@
 #include "lua_runtime.hpp"
 #include "interfaces/lua/isaac_api.hpp"
 #include "interfaces/lua/entity_lifetime.hpp"
+#include "interfaces/lua/repentogon_callbacks.hpp"
 #include "infrastructure/memory/engine_field_access.hpp"
 
 namespace isaac::runtime {
@@ -15,6 +16,7 @@ void DispatchRemove(std::uintptr_t entity) noexcept {
 void RunEntityRemoveIntercept(const EntityRemoveNativeBindings* native, void* entity) noexcept {
     if (native == nullptr || native->remove == nullptr) __builtin_trap();
     native->remove(entity); // PC先清Exists与设Removed，即使重复Remove仍派发。
+    repentogon::NotifyEntityRemoved();
     const auto address = engine_memory::AddressOf(entity);
     DispatchRemove(address);
     ClearEntityLifetimeData(address); // 数据在回调结束后才清；保存的Lua表仍可独立使用。

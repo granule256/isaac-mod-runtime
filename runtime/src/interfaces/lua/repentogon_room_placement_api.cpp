@@ -8,6 +8,7 @@
 #include "interfaces/lua/isaac_api.hpp"
 #include "interfaces/lua/owner_binding.hpp"
 #include "interfaces/lua/remaining_api.hpp"
+#include "interfaces/lua/repentogon_callbacks.hpp"
 #include "lua_object_handles.hpp"
 #include "lua_runtime.hpp"
 #include "lua_runtime_state.hpp"
@@ -744,6 +745,7 @@ std::uintptr_t PlaceDescriptor(lua_State* state, const Natives& natives,
                         outline != 0) {
                         natives.removeEntity(
                             engine_memory::AsObject(outline));
+                        repentogon::NotifyEntityRemoved();
                         if (!WritePointer(currentRoom, outlineOffset, 0)) {
                             luaL_error(state,
                                        "Room red-door outline is not writable");

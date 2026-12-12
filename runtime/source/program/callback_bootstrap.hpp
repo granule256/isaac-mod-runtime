@@ -178,6 +178,9 @@ local function MakeExtensionRunner(invoke, nextMatching)
         elseif bombEffects then bombPos,bombRadius,bombTears,bombSource,bombMult=...
         elseif tearEffects then tearTarget,bombPos,bombTears,bombSource,bombAmount=... end
         local render=callbackId>=1080 and callbackId<=1089
+        local waveRoom=callbackId==1058 or callbackId==1059
+        local waveValue,waveSeed
+        if waveRoom then waveValue,waveSeed=... end
         local activeCharge=callbackId==1073
         local maxCharge=callbackId==1072
         local heartLimit=callbackId==1074
@@ -238,6 +241,7 @@ local function MakeExtensionRunner(invoke, nextMatching)
                     local version=mutations[callbackId] or 0
                     local result
                     if render then result,offset=InvokeRender(invoke,callbackId,entry,offset,...)
+                    elseif waveRoom then result=invoke(callbackId,entry,waveValue,waveSeed)
                     elseif activeCharge then result=invoke(callbackId,entry,chargeSlot,chargePlayer,chargeValue)
                     elseif maxCharge then result=invoke(callbackId,entry,maxItem,maxPlayer,maxVarData,maxValue)
                     elseif heartLimit then result=invoke(callbackId,entry,limitPlayer,limitValue,limitKeeper)
@@ -264,6 +268,7 @@ local function MakeExtensionRunner(invoke, nextMatching)
                             if type(result)=="table" then
                                 bombCombined,bombPos,bombAmount,bombRadius,bombTears,bombFlags,bombMult=ApplyBombOverride(result,bombCombined,bombPos,bombAmount,bombRadius,bombTears,bombFlags,bombMult,bombDamage or tearEffects)
                             end
+                        elseif waveRoom then if IsValue(result,"RoomConfigRoom") then waveValue=result end
                         elseif activeCharge then chargeValue=result
                         elseif tearHit then tearParams=result
                         elseif multiShot then
@@ -296,6 +301,7 @@ local function MakeExtensionRunner(invoke, nextMatching)
                 if matched then
                     local result
                     if render then result,offset=InvokeRender(invoke,callbackId,entry,offset,...)
+                    elseif waveRoom then result=invoke(callbackId,entry,waveValue,waveSeed)
                     elseif activeCharge then result=invoke(callbackId,entry,chargeSlot,chargePlayer,chargeValue)
                     elseif maxCharge then result=invoke(callbackId,entry,maxItem,maxPlayer,maxVarData,maxValue)
                     elseif heartLimit then result=invoke(callbackId,entry,limitPlayer,limitValue,limitKeeper)
@@ -322,6 +328,7 @@ local function MakeExtensionRunner(invoke, nextMatching)
                             if type(result)=="table" then
                                 bombCombined,bombPos,bombAmount,bombRadius,bombTears,bombFlags,bombMult=ApplyBombOverride(result,bombCombined,bombPos,bombAmount,bombRadius,bombTears,bombFlags,bombMult,bombDamage or tearEffects)
                             end
+                        elseif waveRoom then if IsValue(result,"RoomConfigRoom") then waveValue=result end
                         elseif activeCharge then chargeValue=result
                         elseif tearHit then tearParams=result
                         elseif multiShot then
@@ -339,6 +346,7 @@ local function MakeExtensionRunner(invoke, nextMatching)
         end
         if bombDamage or bombEffects or tearEffects then return bombCombined end
         if render then return offset end
+        if waveRoom then return waveValue end
         if activeCharge then return chargeValue end
         if maxCharge then return maxValue end
         if heartLimit then return limitValue end
