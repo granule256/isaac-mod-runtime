@@ -3,6 +3,7 @@
 #include "domain/console/console_commands.hpp"
 #include "infrastructure/console/console_bridge.hpp"
 #include "infrastructure/console/console_command_history.hpp"
+#include "infrastructure/console/console_output_history.hpp"
 #include "infrastructure/console/console_panel_guards.hpp"
 #include "ports/console_autocomplete_port.hpp"
 #include "ports/console_completion_catalog_port.hpp"
@@ -29,6 +30,8 @@ struct ConsolePanelHostBindings {
     bool (*visitHistory)(ConsoleHistoryVisitor,void*){};
     bool (*dispatchAutocomplete)(const char*,std::size_t,const char*,std::size_t,
                                  AutocompleteVisitor,void*){};
+    bool (*visitCommandHistory)(ConsoleHistoryVisitor,void*){};
+    bool (*popHistory)(std::uint32_t){};
 };
 inline ConsolePanelHostBindings& ConsolePanelTestBindings() noexcept {
     static ConsolePanelHostBindings bindings{};
@@ -667,6 +670,28 @@ inline bool VisitConsoleHistoryObject(const void* object,ConsoleHistoryVisitor v
     }
     return true;
 }
+// The command deque is independent of the output-log deque and is returned
+// reversed, matching Lua_ConsoleGetCommandHistory in the pinned PC wrapper.
+inline bool VisitConsoleCommandHistoryObject(const void* object,ConsoleHistoryVisitor visitor,void* user) noexcept {
+    CommandHistoryView view{};
+    if(!visitor||!ReadCommandHistoryView(object,&view)||view.count>0x10000)return false;
+    std::string text;
+    for(auto i=view.count;i>0;--i){
+        if(!ReadCommandHistoryEntry(view,i-1,&text))return false;
+        visitor(user,text.data(),text.size());
+    }
+    return true;
+}
+inline bool VisitConsoleCommandHistory(std::uintptr_t base,ConsoleHistoryVisitor visitor,void* user) noexcept {
+#if !defined(__SWITCH__)
+    if(const auto fn=ConsolePanelTestBindings().visitCommandHistory)return fn(visitor,user);
+#endif
+    if(!base||!visitor)return false;
+    EngineEntries engine{};
+    if(!ResolveConsoleEntries(base,kGameModuleRangeCheckSize,&engine)||
+       !EnsureConsoleObject(engine)||!ObjectFenceIntact(Storage()))return false;
+    return VisitConsoleCommandHistoryObject(Storage().consoleObject,visitor,user);
+}
 inline bool VisitConsoleHistory(std::uintptr_t base,ConsoleHistoryVisitor visitor,void* user) noexcept {
 #if !defined(__SWITCH__)
     if (const auto& bindings=ConsolePanelTestBindings();bindings.visitHistory)
@@ -684,6 +709,22 @@ inline bool VisitConsoleHistory(std::uintptr_t base,ConsoleHistoryVisitor visito
     return VisitConsoleHistoryObject(Storage().consoleObject,visitor,user);
 }
 
+inline bool PopConsoleHistory(std::uintptr_t base,std::uint32_t amount) noexcept {
+#if !defined(__SWITCH__)
+    if(const auto fn=ConsolePanelTestBindings().popHistory)return fn(amount);
+#endif
+    if(!base)return false;
+    EngineEntries engine{};
+    if(!ResolveConsoleEntries(base,kGameModuleRangeCheckSize,&engine)||!EnsureConsoleObject(engine)||!ObjectFenceIntact(Storage()))return false;
+    const auto release=engine_call::ResolveFunction<OutputDeallocator>(base,kGameModuleRangeCheckSize,
+        native_panel::kOutputDeleteOffset,native_panel::kOutputDeleteBytes,&engine_memory::EngineMemoryReadable);
+    const auto releaseArray=engine_call::ResolveFunction<OutputDeallocator>(base,kGameModuleRangeCheckSize,
+        native_panel::kOutputDeleteArrayOffset,native_panel::kOutputDeleteArrayBytes,&engine_memory::EngineMemoryReadable);
+    if(!release||!releaseArray)return false;
+    for(const auto& guard:native_panel::kOutputHistoryLayoutGuards)
+        if(!engine_call::VerifyEntryBytes(base+guard.offset,guard.bytes.data(),guard.bytes.size(),engine_memory::EngineMemoryReadable))return false;
+    return PopConsoleOutputHistoryObject(Storage().consoleObject,amount,release,releaseArray)&&ObjectFenceIntact(Storage());
+}
 inline void ClosePanelImmediately(const PanelNativeEntries& ui) noexcept {
     auto& p=Panel();
     const bool nativeUsable=NativePanelState()!=0 && ui.Ready() &&

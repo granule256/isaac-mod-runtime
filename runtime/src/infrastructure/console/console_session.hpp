@@ -186,7 +186,7 @@ inline void SessionFrameUpdate() noexcept {
 inline void SessionRenderOverlay() noexcept {
     if (NativePanelState() != 0) PrepareConsoleFontRendering();
     RenderPanel(SessionPanelEntries());
-    if(RepentogonImGuiVisible()) {
+    if(RepentogonImGuiNeedsRender()) {
         const auto base=LuaRuntime::EngineModuleBase();
         float height=720.0F;
         const auto slot=LoadPointerField(base,kIsaacScreenHeightSlotOffset);

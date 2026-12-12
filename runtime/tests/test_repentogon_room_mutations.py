@@ -7,7 +7,15 @@ from . import test_support
 from .test_repentogon_world_api import BEHAVIOR, SOURCE
 
 EXTRA = r'''
-static int removeCalls{},backdropCalls{};
+static int removeCalls{},backdropCalls{},pickupCalls{};
+alignas(8) static unsigned char pickupEffect[0x500]{};
+alignas(8) static unsigned char pickupDescriptor[0x100]{};
+static void* PickupGrid(void* room,std::int32_t index) {
+ assert(room==g_RoomBytes.data());
+ ++pickupCalls;
+ assert(index==5||index==-1);
+ return index==5?pickupEffect:nullptr;
+}
 static std::uint32_t backdropIds[4]{};
 static std::vector<std::string> backdropStrings;
 static std::vector<std::string> backdropPaths;
@@ -29,6 +37,10 @@ static bool BackdropPathExists(const char* path){
 }
 '''
 SCRIPT = r'''
+local effect=room:PickupGridEntity(5)
+assert(type(effect)=='userdata' and effect.Type==1000 and effect.Variant==136)
+assert(room:PickupGridEntity(-1)==nil)
+assert(not pcall(room.PickupGridEntity,room,2147483648))
 room:RemoveGridEntityImmediate(4,-2,true)
 room:RemoveGridEntityImmediate(-1,0)
 assert(not pcall(room.RemoveGridEntityImmediate,room,1,{}))
@@ -61,12 +73,24 @@ class RoomMutationsTests(unittest.TestCase):
     def test_native_receivers_arguments_and_missing_owner(self):
         driver = ('#include <string>\n#include <vector>\n'
                   '#include "interfaces/lua/repentogon_room_mutations.hpp"\n'
+                  '#include "interfaces/lua/repentogon_runtime_api.hpp"\n'
                   '#include "program/xml_data_store.hpp"\n'
                   + BEHAVIOR.replace('int main() {', EXTRA + '\nint main() {'))
         driver = driver.replace('    PublishNativeState();', r'''
     PublishNativeState();
-    const unsigned char removeGuard[]={0x3f,0xfc,0x06,0x71,0x08,0x01,0x00,0x54,0x09,0x4c,0x21,0x8b,0x28,0x0d,0x43,0xf8};
-    const unsigned char backdropGuard[]={0xff,0x03,0x01,0xd1,0xfd,0x7b,0x01,0xa9,0xfd,0x43,0x00,0x91,0xf5,0x13,0x00,0xf9};
+    const auto effectVtable=AddressOf(g_ModuleBytes)+kEntityEffectVtableOffset;
+    std::memcpy(pickupEffect,&effectVtable,sizeof(effectVtable));
+    const std::uint32_t effectType=1000,effectVariant=136;
+    std::memcpy(pickupEffect+kEntityTypeOffset,&effectType,4);
+    std::memcpy(pickupEffect+kEntityVariantOffset,&effectVariant,4);
+    pickupEffect[kEntityExistsOffset]=1;
+    WriteAt<std::uintptr_t>(g_RoomBytes,kRoomDescriptorPointerOffset,
+                            reinterpret_cast<std::uintptr_t>(pickupDescriptor));
+    isaac::runtime::SetRepentogonRoomPickupGridEntityTestBinding(&PickupGrid);
+    const unsigned char pickupGuard[]={@pickupGuard@};
+    const unsigned char removeGuard[]={@removeGuard@};
+    const unsigned char backdropGuard[]={@backdropGuard@};
+    std::memcpy(g_ModuleBytes.data()+0x489868,pickupGuard,16);
     std::memcpy(g_ModuleBytes.data()+0x4883c0,removeGuard,16);
     std::memcpy(g_ModuleBytes.data()+0x26e80,backdropGuard,16);
     WriteAt<std::int32_t>(g_RoomBytes,kRoomGridWidthOffset,2);
@@ -96,6 +120,8 @@ class RoomMutationsTests(unittest.TestCase):
         driver = driver.replace('        lua_pop(lua, 2);', r'''
         lua_pushcfunction(lua,isaac::runtime::RepentogonRoomRemoveGridEntityImmediate);
         lua_setfield(lua,-2,"RemoveGridEntityImmediate");
+        lua_pushcfunction(lua,isaac::runtime::RepentogonRoomPickupGridEntity);
+        lua_setfield(lua,-2,"PickupGridEntity");
         lua_pushcfunction(lua,isaac::runtime::RepentogonRoomSetBackdropType);
         lua_setfield(lua,-2,"SetBackdropType");
         lua_pushcfunction(lua,isaac::runtime::RepentogonRoomGetBackdropType);
@@ -108,7 +134,7 @@ class RoomMutationsTests(unittest.TestCase):
         driver = driver.replace(
             'if (result == LuaRuntime::LuaInitResult::Success) return 0;',
             'if (result == LuaRuntime::LuaInitResult::Success) {'
-            'assert(removeCalls==2&&backdropCalls==3);'
+            'assert(removeCalls==2&&backdropCalls==3&&pickupCalls==2);'
             'assert(backdropIds[0]==3&&backdropIds[1]==1&&backdropIds[2]==18);'
             'assert(backdropStrings.size()==22);'
             'assert(std::strcmp(backdropStrings[0].c_str(),"gfx/backdrop/mod.png")==0);'
@@ -134,6 +160,12 @@ class RoomMutationsTests(unittest.TestCase):
             'assert(g_RoomBytes[0x7c80]==5&&g_RoomBytes[0x7c83]==255);'
             'isaac::runtime::SetRepentogonBackdropChange(nullptr);'
             'isaac::runtime::xml_data::ResetXmlDataStore();return 0;}')
+        driver = driver.replace("@pickupGuard@", test_support.guard_initializer(
+            "repentogon_runtime_api.cpp", "1d21be14b206baab732c1e137ea2918e562565903a604dca958a316214bf2258"))
+        driver = driver.replace("@removeGuard@", test_support.guard_initializer(
+            "repentogon_room_mutations.cpp", "d9c9db02db11d8490d0cedc49809e74b45350f7f65510a449d5ed698eda8b5ba"))
+        driver = driver.replace("@backdropGuard@", test_support.guard_initializer(
+            "repentogon_room_mutations.cpp", "37203374b3b551d1200a2a4825ae30ccd397837e255319443f8163fab49dbbab"))
         with tempfile.TemporaryDirectory(prefix='room-mutations-') as folder:
             extra = SOURCE.parent / 'src/interfaces/lua/repentogon_room_mutations.cpp'
             added = () if extra in test_support.layered_lua_runtime_sources(SOURCE) else (extra,)

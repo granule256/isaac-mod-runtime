@@ -6696,6 +6696,15 @@ inline constexpr uintptr_t kEntityDummyVtableOffset = 0xA35140;
 inline constexpr uintptr_t kEntitySlotVtableOffset = 0xA37508;
 inline constexpr uintptr_t kEntityTextVtableOffset = 0xA37730;
 
+// Shared by Lua downcasts and native callback eligibility.
+inline constexpr std::uintptr_t kNonNpcEntityVtables[] = {
+    kEntityBaseVtableOffset,     kEntityBombVtableOffset,   kEntityDummyVtableOffset,
+    kEntityEffectVtableOffset,   kEntityFamiliarVtableOffset, kEntityKnifeVtableOffset,
+    kEntityLaserVtableOffset,    kEntityPickupVtableOffset, kEntityPlayerVtableOffset,
+    kEntityProjectileVtableOffset, kEntitySlotVtableOffset, kEntityTearVtableOffset,
+    kEntityTextVtableOffset,
+};
+
 // ---- `Entity.HitPoints` / `MaxHitPoints` / 伤害缓冲 -------------------
 //
 // PC 契约 `tools/pc_contract_docs/Entity.md:750`：「float HitPoints」；`:774` 同样是

@@ -14,6 +14,7 @@ DRIVER = r'''
 #include "lua_object_handles.hpp"
 #include "lua_runtime.hpp"
 #include "runtime_constants.hpp"
+#include "program/xml_data_store.hpp"
 extern "C" {
 #include <lauxlib.h>
 #include <lualib.h>
@@ -28,6 +29,8 @@ using namespace isaac::runtime;
 static std::vector<unsigned char> moduleBytes,manager,entity,player,other,devolve,baby,collectibles,
  sprite0,sprite1,sprite2,sprite3,sprite4;
 static std::uintptr_t managerPointer;
+static std::vector<unsigned char> counterpartPlayers;static bool counterpartMode{};
+static std::vector<unsigned char> owningMod(0x180);
 static void* currentEntity{};static void* currentPlayer{};
 static int entityCalls{},playerCalls{};
 static bool NativeReady() noexcept{return true;}
@@ -45,10 +48,25 @@ static void* Entity(void* self,std::int32_t type,std::uint32_t variant,std::uint
 }
 static void* Player(void* self,std::int32_t type){
  assert(self==manager.data()+kManagerEntityConfigOffset);++playerCalls;
+ if(counterpartMode)return type<0||type>=45?nullptr:counterpartPlayers.data()+type*0x178;
  if(type<0||type>1)return nullptr;return currentPlayer;
 }
 static int Change(lua_State* L){
  switch(luaL_checkinteger(L,1)){
+ case 28:Text(owningMod,0x18,"Config Owner");Put(entity,0x1a0,reinterpret_cast<std::uintptr_t>(owningMod.data()));break;
+ case 29:Text(owningMod,0x18,"Changed Owner");break;
+ case 30:Put(entity,0x1a0,std::uintptr_t{0});break;
+ case 31:moduleBytes[0x6cbf8]^=1;break;
+ case 24:{counterpartMode=true;counterpartPlayers.assign(45*0x178,0);
+  for(int i=0;i<45;++i){Put(counterpartPlayers,i*0x178,i);Put(counterpartPlayers,i*0x178+0x138,std::int32_t{-1});}
+  Text(counterpartPlayers,41*0x178+8,"Custom");Put(counterpartPlayers,41*0x178+0x138,std::int32_t{42});
+  Text(counterpartPlayers,42*0x178+8,"Alt");Text(counterpartPlayers,42*0x178+0x120,"Custom");
+  Text(counterpartPlayers,43*0x178+0x120,"Missing");Put(counterpartPlayers,44*0x178+0x138,std::int32_t{44});
+  const auto begin=reinterpret_cast<std::uintptr_t>(counterpartPlayers.data());Put(manager,kManagerEntityConfigOffset+0x18,begin);Put(manager,kManagerEntityConfigOffset+0x20,begin+counterpartPlayers.size());break;}
+ case 25:counterpartMode=false;Put(manager,kManagerEntityConfigOffset+0x18,reinterpret_cast<std::uintptr_t>(player.data()));Put(manager,kManagerEntityConfigOffset+0x20,reinterpret_cast<std::uintptr_t>(player.data())+0x178);break;
+ case 26:Put(counterpartPlayers,41*0x178+0x138,std::int32_t{999});break;
+ case 22:{xml_data::ResetXmlDataStore();const char xml[]="<entities><entity id='20' variant='1' subtype='2' customtags='Beta'/></entities>";assert(xml_data::IngestXmlDataFile(xml_data::XmlDataFileKind::Entities,"BaseGame",false,xml,sizeof(xml)-1));break;}
+ case 23:xml_data::ResetXmlDataStore();break;
  case 1:Put(entity,0x58,7.25F);Text(player,0x80,"extra-new.png");break;
  case 2:currentEntity=other.data();currentPlayer=other.data();break;
  case 3:currentEntity=entity.data();currentPlayer=player.data();
@@ -175,14 +193,32 @@ int main(){
       reinterpret_cast<std::uintptr_t>(baby.data())+0x80);
  Put(manager,kManagerEntityConfigOffset+0x18,reinterpret_cast<std::uintptr_t>(player.data()));
  Put(manager,kManagerEntityConfigOffset+0x20,reinterpret_cast<std::uintptr_t>(player.data())+0x178);
+ const unsigned char modEntryLayout[]={@modEntryLayout@};
+ std::memcpy(moduleBytes.data()+0x6cbf8,modEntryLayout,16);
+ const unsigned char counterpartLayout[]={@counterpartLayout@};
+ std::memcpy(moduleBytes.data()+0x71b38,counterpartLayout,16);
  LuaRuntime::SetEngineModuleBase(reinterpret_cast<std::uintptr_t>(moduleBytes.data()));LuaRuntime::ObserveGameThread();
  SetRepentogonEntityConfigNativeTestBindings({Entity,Player});
+ xml_data::ResetXmlDataStore();
+ const char entityXml[]="<entities><entity id='20' variant='1' subtype='2' customtags='Zeta Alpha alpha' familiarignorebffs='true'/></entities>";
+ assert(xml_data::IngestXmlDataFile(xml_data::XmlDataFileKind::Entities,"BaseGame",false,entityXml,sizeof(entityXml)-1));
  auto* L=luaL_newstate();luaL_requiref(L,"_G",luaopen_base,1);lua_pop(L,1);BeginRepentogonEnvironment(L,true,catalog);
  RegisterRepentogonEntityConfigViews(L);SetupVector(L);CompleteRepentogonEnvironment(L);
  lua_pushcfunction(L,Change);lua_setglobal(L,"change");
  Run(L,R"lua(
 assert(REPENTOGON==nil)
 local e=EntityConfig.GetEntity(20,1,2);assert(type(e)=='userdata')
+assert(e:GetModName()==nil)
+change(28);assert(e:GetModName()=='Config Owner')
+change(29);assert(e:GetModName()=='Changed Owner')
+change(31);assert(not pcall(e.GetModName,e));change(31)
+change(30);assert(e:GetModName()==nil)
+local tags=e:GetCustomTags();assert(#tags==3 and tags[1]=='alpha' and tags[2]=='familiarignorebffs' and tags[3]=='zeta')
+assert(e:HasCustomTag('alpha') and not e:HasCustomTag('ALPHA'))
+tags[1]='tampered';assert(e:GetCustomTags()[1]=='alpha')
+assert(EntityConfig.GetEntity(20):HasCustomTag('alpha'))
+change(22);assert(not e:HasCustomTag('alpha') and e:HasCustomTag('beta') and #e:GetCustomTags()==1)
+change(23);assert(#e:GetCustomTags()==0 and not e:HasCustomTag('beta'))
 assert(e:CanBeChampion() and e:GetStageHP()==3.5 and e:GetCollisionRadius()==12.5)
 assert(e:GetType()==20 and e:GetVariant()==1 and e:GetSubType()==2 and e:GetName()=="Gaper")
 assert(e:GetShadowSize()==16.0 and e:GetCollisionDamage()==1.25 and e:IsBoss())
@@ -248,6 +284,17 @@ assert(not pcall(e.GetStageHP,p));assert(not pcall(p.GetPortraitPath,e))
 change(1);assert(e:GetStageHP()==7.25 and p:GetExtraPortraitPath()=='extra-new.png')
 change(2);assert(not pcall(e.GetStageHP,e));assert(not pcall(p.GetPortraitPath,p))
 change(3);assert(e:GetStageHP()==7.25)
+change(24)
+assert(EntityConfig.GetPlayer(0):GetTaintedCounterpart():GetPlayerType()==21)
+assert(EntityConfig.GetPlayer(12):GetTaintedCounterpart():GetPlayerType()==24)
+assert(EntityConfig.GetPlayer(24):GetTaintedCounterpart():GetPlayerType()==3)
+assert(EntityConfig.GetPlayer(39):GetTaintedCounterpart():GetPlayerType()==19)
+assert(EntityConfig.GetPlayer(41):GetTaintedCounterpart():GetPlayerType()==42)
+assert(EntityConfig.GetPlayer(42):GetTaintedCounterpart():GetPlayerType()==41)
+assert(EntityConfig.GetPlayer(43):GetTaintedCounterpart()==nil)
+assert(EntityConfig.GetPlayer(44):GetTaintedCounterpart()==nil)
+change(26);assert(EntityConfig.GetPlayer(41):GetTaintedCounterpart()==nil)
+change(25)
 savedEntity=e;savedPlayer=p
 )lua");
  bool tainted=false;
@@ -291,11 +338,16 @@ class EntityConfigTests(unittest.TestCase):
                      'RepentogonEntityConfigPlayerIsHidden', 'RepentogonEntityConfigPlayerIsTainted',
                      'kRepentogonEntityConfigBatch'):
             self.assertIn(name, header, 'Reverie character enumeration requires ' + name)
+        driver = DRIVER
+        driver = driver.replace("@modEntryLayout@", test_support.guard_initializer(
+            "repentogon_entity_config_api.cpp", "4e83ddefe1aec2fead06ded8ab9d12744ae01a671f8928619b3e3ebe481af620"))
+        driver = driver.replace("@counterpartLayout@", test_support.guard_initializer(
+            "repentogon_entity_config_api.cpp", "b31c2b8f1f5f092822022702d07265cf428ebed2b7e107d97605840993c8833c"))
         with tempfile.TemporaryDirectory(prefix='rgon-entity-config-') as folder:
             extra = SOURCE.parent / 'src/interfaces/lua/repentogon_entity_config_api.cpp'
             sources = test_support.layered_lua_runtime_sources
             added = () if extra in sources(SOURCE) else (extra,)
             binary = test_support.build_lua_harness(source_root=SOURCE,workdir=Path(folder),
-                                                    harness_source=DRIVER,extra_sources=added)
+                                                    harness_source=driver,extra_sources=added)
             result = subprocess.run([str(binary)],capture_output=True,text=True)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)

@@ -400,6 +400,18 @@ int Api600MultiShotParamsSetSpreadAngle(lua_State*L){
   Put(p->bytes,kApi600MultiShotNumLanesPerEyeOffset,static_cast<std::int16_t>(2));
  return 0;
 }
+bool PushApi600TearParamsSnapshot(lua_State* L,const Api600TearParams& value){
+ if(!L)return false;
+ PushOwned(L,kTear,value);
+ return true;
+}
+bool ReadApi600TearParamsSnapshot(lua_State* L,int index,Api600TearParams* value){
+ if(!L||!value||lua_rawlen(L,index)!=sizeof(Api600TearParams))return false;
+ const auto* p=static_cast<const Api600TearParams*>(luaL_testudata(L,index,kTear));
+ if(!p)return false;
+ *value=*p;
+ return true;
+}
 bool PushApi600MultiShotParamsSnapshot(lua_State*L,const Api600MultiShotParams&value){
  if(!L)return false;
  PushOwned(L,kMulti,value);

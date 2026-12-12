@@ -149,10 +149,34 @@ local function ApplyCollectibleOverride(result, id, charge, first, slot, data)
     if type(result[5])=="number" then data=result[5] end
     return id,charge,first,slot,data,true
 end
+local function IsValue(value, name)
+    local mt=type(value)=="userdata" and getmetatable(value)
+    return type(mt)=="table" and (mt.__type==name or (name=="BitSet128" and mt==getmetatable(BitSet128).__class))
+end
+local function ApplyBombOverride(ret, combined, pos, damage, radius, tears, flags, mult, isDamage)
+    if IsValue(ret.Position,"Vector") then pos=ret.Position end
+    if type(ret.Radius)=="number" then radius=ret.Radius end
+    if IsValue(ret.TearFlags,"BitSet128") then tears=ret.TearFlags end
+    if isDamage then
+        if type(ret.Damage)=="number" then damage=ret.Damage end
+        if type(ret.DamageFlags)=="number" and math.tointeger(ret.DamageFlags) then flags=ret.DamageFlags end
+    elseif type(ret.RadiusMult)=="number" then mult=ret.RadiusMult end
+    if combined then for k,v in pairs(ret) do combined[k]=v end else combined=ret end
+    return combined,pos,damage,radius,tears,flags,mult
+end
 local function MakeExtensionRunner(invoke, nextMatching)
     return function(callbackId,param,...)
         local callbacks=Callbacks[callbackId]
         if not callbacks then return end
+        local noReturn=callbackId==1128 or callbackId==1003 or callbackId==1275 or callbackId==1276 or callbackId==1278
+        local bombDamage=callbackId==1291
+        local tearEffects=callbackId==1277
+        local tearTarget
+        local bombEffects=callbackId==1292
+        local bombPos,bombAmount,bombRadius,bombLine,bombSource,bombTears,bombFlags,bombDamageSource,bombMult,bombCombined
+        if bombDamage then bombPos,bombAmount,bombRadius,bombLine,bombSource,bombTears,bombFlags,bombDamageSource=...
+        elseif bombEffects then bombPos,bombRadius,bombTears,bombSource,bombMult=...
+        elseif tearEffects then tearTarget,bombPos,bombTears,bombSource,bombAmount=... end
         local render=callbackId>=1080 and callbackId<=1089
         local activeCharge=callbackId==1073
         local maxCharge=callbackId==1072
@@ -162,6 +186,15 @@ local function MakeExtensionRunner(invoke, nextMatching)
         local limitPlayer,limitValue,limitKeeper
         if maxCharge then maxItem,maxPlayer,maxVarData,maxValue=... end
         if heartLimit then limitPlayer,limitValue,limitKeeper=... end
+        local tearHit=callbackId==1490
+        local tearPlayer,tearParams,tearWeapon,tearScale,tearDisplacement,tearSource
+        if tearHit then tearPlayer,tearParams,tearWeapon,tearScale,tearDisplacement,tearSource=... end
+        local multiShot=callbackId==1289
+        local shotPlayer,shotParams,shotWeapon
+        if multiShot then shotPlayer,shotParams,shotWeapon=... end
+        local innateCount=callbackId==1092
+        local innateValue,innatePlayer,innateItem,innateTrueOnly
+        if innateCount then innateValue,innatePlayer,innateItem,innateTrueOnly=... end
         local customCache=callbackId==1224
         local cachePlayer,cacheTag,cacheValue
         if customCache then cachePlayer,cacheTag,cacheValue=... end
@@ -208,22 +241,39 @@ local function MakeExtensionRunner(invoke, nextMatching)
                     elseif activeCharge then result=invoke(callbackId,entry,chargeSlot,chargePlayer,chargeValue)
                     elseif maxCharge then result=invoke(callbackId,entry,maxItem,maxPlayer,maxVarData,maxValue)
                     elseif heartLimit then result=invoke(callbackId,entry,limitPlayer,limitValue,limitKeeper)
+                    elseif tearHit then result=invoke(callbackId,entry,tearPlayer,tearParams,tearWeapon,tearScale,tearDisplacement,tearSource)
+                    elseif bombDamage then result=invoke(callbackId,entry,bombPos,bombAmount,bombRadius,bombLine,bombSource,bombTears,bombFlags,bombDamageSource)
+                    elseif bombEffects then result=invoke(callbackId,entry,bombPos,bombRadius,bombTears,bombSource,bombMult)
+                    elseif tearEffects then result=invoke(callbackId,entry,tearTarget,bombPos,bombTears,bombSource,bombAmount)
+                    elseif multiShot then result=invoke(callbackId,entry,shotPlayer,shotParams,shotWeapon)
+                    elseif innateCount then result=invoke(callbackId,entry,innateValue,innatePlayer,innateItem,innateTrueOnly)
                     elseif customCache then result=invoke(callbackId,entry,cachePlayer,cacheTag,cacheValue)
                     elseif addCollectible then result=invoke(callbackId,entry,itemId,itemCharge,itemFirst,itemSlot,itemData,itemPlayer)
                     else result=invoke(callbackId,entry,...) end
                     if death then
                         if not deathPlayer:IsDead() or not deathPlayer:Exists() then return end
                         if result==false then return false end
-                    elseif result~=nil then
+                    elseif not noReturn and result~=nil then
                         if addCollectible then
                             if result==false then return false end
                             local changed
                             itemId,itemCharge,itemFirst,itemSlot,itemData,changed=ApplyCollectibleOverride(result,itemId,itemCharge,itemFirst,itemSlot,itemData)
                             itemOverridden=itemOverridden or changed
+                        elseif bombDamage or bombEffects or tearEffects then
+                            if result==false then return false end
+                            if type(result)=="table" then
+                                bombCombined,bombPos,bombAmount,bombRadius,bombTears,bombFlags,bombMult=ApplyBombOverride(result,bombCombined,bombPos,bombAmount,bombRadius,bombTears,bombFlags,bombMult,bombDamage or tearEffects)
+                            end
                         elseif activeCharge then chargeValue=result
+                        elseif tearHit then tearParams=result
+                        elseif multiShot then
+                            local mt=type(result)=="userdata" and getmetatable(result)
+                            if type(mt)=="table" and mt.__type=="MultiShotParams" then shotParams=result end
+                        elseif innateCount then innateValue=result
                         elseif customCache then cacheValue=result
                         elseif maxCharge then if math.type(result)=="integer" then maxValue=result end
                         elseif heartLimit then if math.type(result)=="integer" then limitValue=result end
+                        elseif callbackId==1065 then if type(result)=="boolean" then return result end
                         elseif not healthType or math.type(result)=="integer" then return result end
                     end
                     if (mutations[callbackId] or 0)~=version then
@@ -249,31 +299,52 @@ local function MakeExtensionRunner(invoke, nextMatching)
                     elseif activeCharge then result=invoke(callbackId,entry,chargeSlot,chargePlayer,chargeValue)
                     elseif maxCharge then result=invoke(callbackId,entry,maxItem,maxPlayer,maxVarData,maxValue)
                     elseif heartLimit then result=invoke(callbackId,entry,limitPlayer,limitValue,limitKeeper)
+                    elseif tearHit then result=invoke(callbackId,entry,tearPlayer,tearParams,tearWeapon,tearScale,tearDisplacement,tearSource)
+                    elseif bombDamage then result=invoke(callbackId,entry,bombPos,bombAmount,bombRadius,bombLine,bombSource,bombTears,bombFlags,bombDamageSource)
+                    elseif bombEffects then result=invoke(callbackId,entry,bombPos,bombRadius,bombTears,bombSource,bombMult)
+                    elseif tearEffects then result=invoke(callbackId,entry,tearTarget,bombPos,bombTears,bombSource,bombAmount)
+                    elseif multiShot then result=invoke(callbackId,entry,shotPlayer,shotParams,shotWeapon)
+                    elseif innateCount then result=invoke(callbackId,entry,innateValue,innatePlayer,innateItem,innateTrueOnly)
                     elseif customCache then result=invoke(callbackId,entry,cachePlayer,cacheTag,cacheValue)
                     elseif addCollectible then result=invoke(callbackId,entry,itemId,itemCharge,itemFirst,itemSlot,itemData,itemPlayer)
                     else result=invoke(callbackId,entry,...) end
                     if death then
                         if not deathPlayer:IsDead() or not deathPlayer:Exists() then return end
                         if result==false then return false end
-                    elseif result~=nil then
+                    elseif not noReturn and result~=nil then
                         if addCollectible then
                             if result==false then return false end
                             local changed
                             itemId,itemCharge,itemFirst,itemSlot,itemData,changed=ApplyCollectibleOverride(result,itemId,itemCharge,itemFirst,itemSlot,itemData)
                             itemOverridden=itemOverridden or changed
+                        elseif bombDamage or bombEffects or tearEffects then
+                            if result==false then return false end
+                            if type(result)=="table" then
+                                bombCombined,bombPos,bombAmount,bombRadius,bombTears,bombFlags,bombMult=ApplyBombOverride(result,bombCombined,bombPos,bombAmount,bombRadius,bombTears,bombFlags,bombMult,bombDamage or tearEffects)
+                            end
                         elseif activeCharge then chargeValue=result
+                        elseif tearHit then tearParams=result
+                        elseif multiShot then
+                            local mt=type(result)=="userdata" and getmetatable(result)
+                            if type(mt)=="table" and mt.__type=="MultiShotParams" then shotParams=result end
+                        elseif innateCount then innateValue=result
                         elseif customCache then cacheValue=result
                         elseif maxCharge then if math.type(result)=="integer" then maxValue=result end
                         elseif heartLimit then if math.type(result)=="integer" then limitValue=result end
+                        elseif callbackId==1065 then if type(result)=="boolean" then return result end
                         elseif not healthType or math.type(result)=="integer" then return result end
                     end
                 end
             end
         end
+        if bombDamage or bombEffects or tearEffects then return bombCombined end
         if render then return offset end
         if activeCharge then return chargeValue end
         if maxCharge then return maxValue end
         if heartLimit then return limitValue end
+        if tearHit then return tearParams end
+        if multiShot then return shotParams end
+        if innateCount then return innateValue end
         if customCache then return cacheValue end
         if itemOverridden then return {itemId,itemCharge,itemFirst,itemSlot,itemData} end
         if death then return true end

@@ -17,6 +17,10 @@ int RepentogonEntityFamiliarCanBlockProjectiles(lua_State* state);
 int RepentogonEntityPlayerIsFootstepFrame(lua_State* state);
 int RepentogonEntityPlayerGetWeaponModifiers(lua_State* state);
 int RepentogonRoomCanPickupGridEntity(lua_State* state);
+int RepentogonRoomPickupGridEntity(lua_State* state);
+#if !defined(__SWITCH__)
+void SetRepentogonRoomPickupGridEntityTestBinding(void* (*pickup)(void*,int)) noexcept;
+#endif
 int RepentogonRoomCanSpawnObstacleAtPosition(lua_State* state);
 int RepentogonRoomGetBossVictoryJingle(lua_State* state);
 int RepentogonRoomIsPersistentRoomEntity(lua_State* state);

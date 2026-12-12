@@ -267,6 +267,40 @@ int RepentogonRoomCanPickupGridEntity(lua_State* state) {
     return RuntimeCall<bool>(state, receiver, {0x48b27c, guard}, cache, Int(state, 2));
 }
 
+namespace {
+#if !defined(__SWITCH__)
+std::uintptr_t g_PickupGridTest{};
+#endif
+}
+
+int RepentogonRoomPickupGridEntity(lua_State* state) {
+    // This overload owns the temporary ANM2 and grid descriptor, and returns
+    // the spawned effect. The four-argument overload instead fills outputs.
+    static constexpr std::uint8_t guard[] = {0xff,0xc3,0x06,0xd1,0xfd,0x7b,0x18,0xa9,
+                                             0xfd,0x03,0x06,0x91,0xfc,0xcb,0x00,0xf9};
+    static api100_native::Cache cache{};
+    const auto receiver = RoomReceiver(state);
+    const auto index = Int(state, 2);
+    const auto entry = api100_native::Resolve(state, {0x489868,guard}, cache
+#if !defined(__SWITCH__)
+        ,g_PickupGridTest
+#endif
+    );
+    const auto pickup = engine_call::AsFunction<void* (*)(void*,int)>(entry);
+    const auto effect = engine_memory::AddressOf(pickup(engine_memory::AsObject(receiver),index));
+    if (effect && ClassifyCallbackEntity(effect)==CallbackEntityClass::Effect)
+        PushEntityCallbackArgument(state,effect);
+    else
+        lua_pushnil(state);
+    return 1;
+}
+
+#if !defined(__SWITCH__)
+void SetRepentogonRoomPickupGridEntityTestBinding(void* (*pickup)(void*,int)) noexcept {
+    g_PickupGridTest=engine_call::AddressOfFunction(pickup);
+}
+#endif
+
 int RepentogonRoomCanSpawnObstacleAtPosition(lua_State* state) {
     static constexpr std::uint8_t guard[] = {0xff, 0x43, 0x02, 0xd1, 0xe8, 0x13, 0x00, 0xfd, 0xfd, 0x7b, 0x03, 0xa9, 0xfd, 0xc3, 0x00, 0x91};
     static api100_native::Cache cache{};

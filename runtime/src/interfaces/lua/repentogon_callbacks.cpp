@@ -4,6 +4,7 @@
 #include "interfaces/lua/repentogon_batch_room.hpp"
 #include "interfaces/lua/repentogon_environment.hpp"
 #include "interfaces/lua/rng_api.hpp"
+#include "interfaces/lua/repentogon_weighted_picker.hpp"
 #include "interfaces/lua/procedural_item_api.hpp"
 #include "interfaces/lua/repentogon_world_api.hpp"
 #include "interfaces/lua/repentogon_runtime_api.hpp"
@@ -49,6 +50,17 @@ namespace isaac::runtime::repentogon {
 namespace {
 const NativePort* g_NativePort{};
 constexpr RepentogonCallbackBinding kCallbacks[]={
+    {1277,"MC_PRE_APPLY_TEARFLAG_EFFECTS"},
+    {1278,"MC_POST_APPLY_TEARFLAG_EFFECTS"},
+    {1128,"MC_PLAYER_HEALTH_TYPE_CHANGE"},
+    {1092,"MC_PRE_PLAYER_APPLY_INNATE_COLLECTIBLE_NUM"},
+    {1116,"MC_PRE_REPLACE_SPRITESHEET"},
+    {1483,"MC_PRE_FORTUNE_DISPLAY"},
+    {1291,"MC_PRE_BOMB_DAMAGE"},
+    {1275,"MC_POST_BOMB_DAMAGE"},
+    {1292,"MC_PRE_BOMB_TEARFLAG_EFFECTS"},
+    {1276,"MC_POST_BOMB_TEARFLAG_EFFECTS"},
+    {1003,"MC_POST_USE_ITEM"},
     {1004,"MC_PRE_ADD_COLLECTIBLE"},
     {1005,"MC_POST_ADD_COLLECTIBLE"},
     {1006,"MC_POST_ENTITY_TAKE_DMG"},
@@ -67,6 +79,11 @@ constexpr RepentogonCallbackBinding kCallbacks[]={
     {1031,"MC_POST_SFX_PLAY"},
     {1033,"MC_POST_TEAR_DEATH"},
     {1034,"MC_PRE_MUSIC_PLAY"},
+    {1035,"MC_PRE_MUSIC_LAYER_TOGGLE"},
+    {1065,"MC_PRE_USE_PILL"},
+    {1016,"MC_POST_ADD_TO_BAG_OF_CRAFTING"},
+    {1290,"MC_PRE_GET_RANDOM_ROOM_INDEX"},
+    {1473,"MC_PRE_FAMILIAR_CAN_CHARM"},
     {1050,"MC_PRE_TRIGGER_PLAYER_DEATH"},
     {1051,"MC_TRIGGER_PLAYER_DEATH_POST_CHECK_REVIVES"},
     {1060,"MC_PRE_LEVEL_INIT"},
@@ -103,7 +120,12 @@ constexpr RepentogonCallbackBinding kCallbacks[]={
     {1101,"MC_POST_GRID_ENTITY_SPAWN"},
     {1102,"MC_POST_NIGHTMARE_SCENE_RENDER"},
     {1104,"MC_PRE_LEVEL_SELECT"},
+    {1110,"MC_PRE_PLANETARIUM_APPLY_STAGE_PENALTY"},
+    {1111,"MC_PRE_PLANETARIUM_APPLY_PLANETARIUM_PENALTY"},
+    {1112,"MC_PRE_PLANETARIUM_APPLY_TREASURE_PENALTY"},
+    {1113,"MC_PRE_PLANETARIUM_APPLY_ITEMS"},
     {1114,"MC_PRE_PLANETARIUM_APPLY_TELESCOPE_LENS"},
+    {1115,"MC_POST_PLANETARIUM_CALCULATE"},
     {1118,"MC_PRE_PLAYERHUD_RENDER_HEARTS"},
     {1119,"MC_PRE_PLAYERHUD_RENDER_ACTIVE_ITEM"},
     {1120,"MC_CONSOLE_AUTOCOMPLETE"},
@@ -266,6 +288,23 @@ constexpr RepentogonCallbackBinding kCallbacks[]={
     {1151,"MC_PRE_RENDER_GRID_LIGHTING"},
     {1152,"MC_PRE_RENDER_ENTITY_LIGHTING"},
     {1304,"MC_POST_ROOM_SAVE_STATE"},
+    {1305,"MC_PRE_ROOM_RESTORE_STATE"},
+    {1306,"MC_POST_SWAP_ROOMS"},
+    {1307,"MC_POST_BACKWARDS_ROOM_SAVE"},
+    {1308,"MC_POST_BACKWARDS_ROOM_RESTORE"},
+    {1490,"MC_EVALUATE_TEAR_HIT_PARAMS"},
+    {1289,"MC_EVALUATE_MULTI_SHOT_PARAMS"},
+    {1049,"MC_PRE_COMPLETION_EVENT"},
+    {1052,"MC_POST_COMPLETION_EVENT"},
+    {1249,"MC_POST_LASER_COLLISION"},
+    {1472,"MC_POST_CHALLENGE_DONE"},
+    {1076,"MC_PRE_ITEM_OVERLAY_SHOW"},
+    {1134,"MC_POST_ITEM_OVERLAY_SHOW"},
+    {1263,"MC_IS_PERSISTENT_ROOM_ENTITY"},
+    {1485,"MC_GET_STATUS_EFFECT_TARGET"},
+    {1252,"MC_POST_FAMILIAR_FIRE_PROJECTILE"},
+    {1261,"MC_POST_FAMILIAR_FIRE_BRIMSTONE"},
+    {1262,"MC_POST_FAMILIAR_FIRE_TECH_LASER"},
     {1097,"MC_POST_TRIGGER_TRINKET_REMOVED"},
     {1106,"MC_PRE_BACKDROP_RENDER_WALLS"},
     {1107,"MC_PRE_BACKDROP_RENDER_FLOOR"},
@@ -317,7 +356,7 @@ constexpr RepentogonCallbackBinding kCallbacks[]={
     {1495,"MC_POST_SHUFFLE_COSTUMES"},
 };
 constexpr auto kCallbackCount=sizeof(kCallbacks)/sizeof(kCallbacks[0]);
-static_assert(kCallbackCount==266);
+static_assert(kCallbackCount==304);
 constexpr RepentogonEnumBinding kEnums[]={
     {"AnimRenderFlags","GLITCH",1<<1},
     {"AnimRenderFlags","COLOROFFSET_CHAMPION",1<<4},
@@ -541,6 +580,8 @@ constexpr RepentogonApiBinding kApis[]={
       ApiMaturity::Experimental},RepentogonEntityTearMakeMultidimensionalCopy},
     {{0x04030030,ApiDomain::Room,"Room","CanPickupGridEntity",{},0,ThreadAffinity::ManagedCallback,
       ApiMaturity::Experimental},RepentogonRoomCanPickupGridEntity},
+    {{0x04030036,ApiDomain::Room,"Room","PickupGridEntity",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonRoomPickupGridEntity},
     {{0x04030031,ApiDomain::Room,"Room","CanSpawnObstacleAtPosition",{},0,ThreadAffinity::ManagedCallback,
       ApiMaturity::Experimental},RepentogonRoomCanSpawnObstacleAtPosition},
     {{0x04030032,ApiDomain::Room,"Room","GetBossVictoryJingle",{},0,ThreadAffinity::ManagedCallback,
@@ -1159,12 +1200,34 @@ constexpr RepentogonApiBinding kApis[]={
       ApiMaturity::Experimental},RepentogonEntityPlayerGetBagOfCraftingOutput},
     {{0x0E028003,ApiDomain::Isaac,"EntityPlayer","GetActiveItemDesc",{},0,ThreadAffinity::ManagedCallback,
       ApiMaturity::Experimental},RepentogonEntityPlayerGetActiveItemDesc},
+    {{0x0E03A008,ApiDomain::Isaac,"Isaac","RenderToWorld",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonIsaacRenderToWorld},
+    {{0x0E03A000,ApiDomain::Isaac,"WeightedOutcomePicker","WeightedOutcomePicker",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonWeightedPickerConstruct},
+    {{0x0E03A001,ApiDomain::Isaac,"WeightedOutcomePicker","AddOutcomeFloat",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonWeightedPickerAddOutcomeFloat},
+    {{0x0E03A002,ApiDomain::Isaac,"WeightedOutcomePicker","AddOutcomeWeight",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonWeightedPickerAddOutcomeWeight},
+    {{0x0E03A003,ApiDomain::Isaac,"WeightedOutcomePicker","ClearOutcomes",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonWeightedPickerClearOutcomes},
+    {{0x0E03A004,ApiDomain::Isaac,"WeightedOutcomePicker","GetNumOutcomes",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonWeightedPickerGetNumOutcomes},
+    {{0x0E03A005,ApiDomain::Isaac,"WeightedOutcomePicker","GetOutcomes",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonWeightedPickerGetOutcomes},
+    {{0x0E03A006,ApiDomain::Isaac,"WeightedOutcomePicker","PickOutcome",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonWeightedPickerPickOutcome},
+    {{0x0E03A007,ApiDomain::Isaac,"WeightedOutcomePicker","RemoveOutcome",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonWeightedPickerRemoveOutcome},
     {{0x0E029000,ApiDomain::Isaac,"Console","PrintError",{},0,ThreadAffinity::ManagedCallback,
       ApiMaturity::Experimental},RepentogonConsolePrintError},
     {{0x0E029001,ApiDomain::Isaac,"Console","PrintWarning",{},0,ThreadAffinity::ManagedCallback,
       ApiMaturity::Experimental},RepentogonConsolePrintWarning},
     {{0x0E029002,ApiDomain::Isaac,"Console","GetHistory",{},0,ThreadAffinity::ManagedCallback,
       ApiMaturity::Experimental},RepentogonConsoleGetHistory},
+    {{0x0E029006,ApiDomain::Isaac,"Console","PopHistory",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonConsolePopHistory},
+    {{0x0E029005,ApiDomain::Isaac,"Console","GetCommandHistory",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonConsoleGetCommandHistory},
     {{0x0E029003,ApiDomain::Isaac,"Console","RegisterCommand",{},0,ThreadAffinity::ManagedCallback,
       ApiMaturity::Experimental},RepentogonConsoleRegisterCommand},
     {{0x0E029004,ApiDomain::Isaac,"Console","RegisterMacro",{},0,ThreadAffinity::ManagedCallback,
@@ -1345,6 +1408,7 @@ int Initialize(lua_State* state) {
     RegisterRepentogonRemainingBulkViews(state);
     RegisterRepentogonSaveStateViews(state);
     RegisterRepentogonBocViews(state);
+    RegisterRepentogonWeightedPicker(state);
     static_cast<void>(RegisterRepentogonConsoleApi(state));
     static_cast<void>(RegisterRepentogonTimerApi(state));
     static_cast<void>(RegisterRepentogonRoomConfigApi(state));

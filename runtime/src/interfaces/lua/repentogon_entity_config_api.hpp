@@ -6,7 +6,11 @@ struct RepentogonBatch;
 
 void RegisterRepentogonEntityConfigViews(lua_State*);
 int RepentogonEntityConfigGetEntity(lua_State*);
+int RepentogonEntityConfigEntityGetCustomTags(lua_State*);
+int RepentogonEntityConfigEntityGetModName(lua_State*);
+int RepentogonEntityConfigEntityHasCustomTag(lua_State*);
 int RepentogonEntityConfigGetPlayer(lua_State*);
+int RepentogonEntityConfigPlayerGetTaintedCounterpart(lua_State*);
 int RepentogonEntityConfigGetBaby(lua_State*);
 int RepentogonEntityConfigGetMaxPlayerType(lua_State*);
 int RepentogonEntityConfigGetMaxBabyID(lua_State*);

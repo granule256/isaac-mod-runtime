@@ -6,6 +6,29 @@ from pathlib import Path
 TARGET_BUILD_ID = bytes.fromhex("91C73FDD575061318D68886316AFEAC72388B2AB") + bytes(12)
 
 
+def original_nro() -> Path:
+    """Return the caller-supplied original image for integration tests."""
+    import os
+    import unittest
+
+    path = os.environ.get("ORIGINAL_NRO")
+    if not path:
+        raise unittest.SkipTest("Set ORIGINAL_NRO to run the original-image checks")
+    return Path(path)
+
+
+def guard_initializer(unit: str, digest: str) -> str:
+    """Reuse a production guard in a temporary host fixture, pinned by SHA-256."""
+    import hashlib
+
+    path = Path(__file__).resolve().parents[1] / "src/interfaces/lua" / unit
+    for values in re.findall(r"\{((?:\s*0x[0-9a-fA-F]{2}\s*,?)+)\}", path.read_text()):
+        data = bytes(int(x, 16) for x in re.findall(r"0x[0-9a-fA-F]{2}", values))
+        if hashlib.sha256(data).hexdigest() == digest:
+            return ", ".join(map(str, data))
+    raise AssertionError(f"Missing guard {digest} in {unit}")
+
+
 def makefile_accepted_diagnostic_stages(makefile: str) -> set[int]:
     """`runtime/Makefile` 允许的 `DIAGNOSTIC_STAGE` 阶段号集合。
 
@@ -100,6 +123,7 @@ def layered_lua_runtime_sources(source_root: Path) -> list[Path]:
         unit_root / "interfaces" / "lua" / "repentogon_remaining_bulk_api.cpp",
         unit_root / "interfaces" / "lua" / "repentogon_save_state_api.cpp",
         unit_root / "interfaces" / "lua" / "repentogon_boc_api.cpp",
+        unit_root / "interfaces" / "lua" / "repentogon_weighted_picker.cpp",
         unit_root / "interfaces" / "lua" / "repentogon_console_api.cpp",
         unit_root / "interfaces" / "lua" / "repentogon_timer_api.cpp",
         unit_root / "interfaces" / "lua" / "repentogon_room_config_api.cpp",

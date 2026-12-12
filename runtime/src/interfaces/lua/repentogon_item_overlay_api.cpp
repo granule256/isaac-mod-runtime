@@ -93,7 +93,7 @@ int RepentogonItemOverlayGetPlayer(lua_State* L) {
 }
 int RepentogonItemOverlayShow(lua_State* L) {
     const auto overlay=Overlay(L);
-    const int id=static_cast<int>(luaL_checkinteger(L,1));
+    int id=static_cast<int>(luaL_checkinteger(L,1));
     const int delay=static_cast<int>(luaL_optinteger(L,2,0));
     std::uintptr_t player{};
     // Preserve the pinned upstream wrapper's four-argument player-selection rule.
@@ -101,6 +101,17 @@ int RepentogonItemOverlayShow(lua_State* L) {
         player=ResolveEngineReceiver(L,FieldReceipt::EntityPlayer,3);
         if (!player) return luaL_argerror(L,3,"EntityPlayer is no longer available");
     }
+    const auto notify=[&](unsigned callback) {
+        using namespace repentogon;
+        if(!Listening(callback))return repentogon::Result{};
+        NativeCallbackArguments args;args.filterByFirst=true;
+        args.AddInteger(id);args.AddInteger(delay);args.AddEntity(player);
+        Event event{callback,EventKind::NativeBatch2};event.first=id;event.nativeArguments=&args;
+        return Dispatch(event);
+    };
+    const auto decision=notify(1076);
+    if(decision.hasBoolean&&decision.boolean)return 0;
+    if(decision.hasInteger)id=decision.integer;
     const auto* record=id>46?xml_data::FindEntryById(xml_data::XmlNodeType::GiantBook,id):nullptr;
     luaL_checkstack(L,12,"ItemOverlay custom book");
     const auto entry=api100_native::Resolve(L,{0x3c5034,kShowGuard},g_ShowCache
@@ -109,13 +120,17 @@ int RepentogonItemOverlayShow(lua_State* L) {
 #endif
     );
     const auto show=engine_call::AsFunction<void(*)(void*,int,int,void*)>(entry);
+    const bool previous=g_RepentogonItemOverlayLuaCall;
+    g_RepentogonItemOverlayLuaCall=true;
     show(engine_memory::AsObject(overlay),record?1:id,delay,engine_memory::AsObject(player));
+    g_RepentogonItemOverlayLuaCall=previous;
     if (record) {
         if (!engine_memory::WriteField(overlay,4,id,engine_memory::EngineMemoryWritable))
             return luaL_error(L,"ItemOverlay ID is not writable");
         PushSprite(L,overlay+kSprite);
         CustomBook(L,lua_gettop(L),*record);
     }
+    static_cast<void>(notify(1134));
     return 0;
 }
 int RegisterRepentogonItemOverlayApi(lua_State* L) {

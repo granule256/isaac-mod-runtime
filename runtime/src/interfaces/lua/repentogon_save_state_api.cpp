@@ -40,6 +40,10 @@ constexpr std::uintptr_t kEntitySaveStateB1 = 0x22;
 constexpr std::uintptr_t kEntitySaveStateB2 = 0x23;
 constexpr std::uintptr_t kEntitySaveStateI6 = 0x24;
 constexpr std::uintptr_t kEntitySaveStatePosition = 0x28;
+// Native pickup options index: save_entity 0x455350..0x455354 and
+// restore_entity 0x455930..0x455934. Slots use this same word for prize ID
+// (0x455480..0x455484, 0x455b58..0x455b60). No ESSM ID hijack is installed.
+constexpr std::uintptr_t kEntitySaveStateI7 = 0x30;
 constexpr std::uintptr_t kEntitySaveStateInitSeed = 0x34;
 constexpr std::uintptr_t kEntitySaveStateDropSeed = 0x38;
 constexpr std::uintptr_t kEntitySaveStateSpawnerType = 0x3c;
@@ -296,6 +300,25 @@ int GetEntityStateI1(lua_State* state) {
     return 1;
 }
 
+int SetEntityStateI1(lua_State* state) {
+    const auto element = EntityStateElement(state);
+    const auto type = Read<std::uint32_t>(
+        state, element, kEntitySaveStateType, "EntitiesSaveState Type");
+    if (type == 4 || type == 33 || type == 292) {
+        const auto value = static_cast<float>(luaL_checknumber(state, 2));
+        // Match GetI1's float view. The upstream setter omits '&' before
+        // intStorage1; write the field itself, never the address in its value.
+        // Both PC and Switch native save/restore use the same uint32 encoding
+        // for types 33/292, so this API must not invent a new disk format.
+        Write(state, element, kEntitySaveStateI1, value, "EntitiesSaveState I1");
+    } else {
+        Write(state, element, kEntitySaveStateI1,
+              static_cast<std::uint32_t>(luaL_checkinteger(state, 2)),
+              "EntitiesSaveState I1");
+    }
+    return 0;
+}
+
 template <std::uintptr_t Offset>
 int GetEntityStateBoolean(lua_State* state) {
     lua_pushboolean(state, Read<std::uint8_t>(
@@ -383,6 +406,7 @@ int SetEntityStatePosition(lua_State* state) {
 
 constexpr luaL_Reg kEntityStateMembers[] = {
     {"GetI1", GetEntityStateI1},
+    {"SetI1", SetEntityStateI1},
     {"GetI2", GetEntityStateInteger<kEntitySaveStateI2>},
     {"SetI2", SetEntityStateInteger<kEntitySaveStateI2>},
     {"GetI4", GetEntityStateSignedInteger<kEntitySaveStateI4>},
@@ -395,6 +419,8 @@ constexpr luaL_Reg kEntityStateMembers[] = {
     {"SetB2", SetEntityStateBoolean<kEntitySaveStateB2>},
     {"GetI6", GetEntityStateInteger<kEntitySaveStateI6>},
     {"SetI6", SetEntityStateInteger<kEntitySaveStateI6>},
+    {"GetI7", GetEntityStateInteger<kEntitySaveStateI7>},
+    {"SetI7", SetEntityStateInteger<kEntitySaveStateI7>},
     {"GetGridSpawnIdx", GetEntityStateInteger<kEntitySaveStateGridSpawnIdx, std::int16_t>},
     {"GetInitSeed", GetEntityStateInteger<kEntitySaveStateInitSeed>},
     {"GetDropSeed", GetEntityStateInteger<kEntitySaveStateDropSeed>},

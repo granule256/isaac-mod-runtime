@@ -57,6 +57,11 @@ int main() {
  unsigned char* rows[]={block1.data()+169*0x18,block2.data(),block2.data()+0x18};
  auto setRow=[&](unsigned index){assert(console::BuildBorrowedCommandString(commands[index].c_str(),commands[index].size(),rows[index]));};
  for(unsigned i=0;i<3;++i)setRow(i);
+ std::vector<std::string> visibleCommands;
+ auto visit=[](void* context,const char* text,std::size_t size){static_cast<std::vector<std::string>*>(context)->emplace_back(text,size);};
+ assert(console::VisitConsoleCommandHistoryObject(object,visit,&visibleCommands));
+ assert((visibleCommands==std::vector<std::string>{"cmd-c","cmd-b","cmd-a"}));
+
  std::uintptr_t outputMap=memory::AddressOf(outputBlock.data());put(0x58,memory::AddressOf(&outputMap));put(0x60,memory::AddressOf(&outputMap)+8);put(0x70,std::uint64_t{0});put(0x78,std::uint64_t{1});assert(console::BuildBorrowedCommandString("printed output",14,outputBlock.data()));
  auto hints=[&](){for(unsigned i=0;i<6;++i){const auto* h=object+0xc0+i*24;const char* expected[]={"giveitem  goto  gridspawn","c1 Sad Onion  c2 Inner Eye","stage 1  stage 2","","native hint four","native hint five"};assert(std::string(console::EngineStringData(h),console::EngineStringSize(h))==expected[i]);}assert(console::CompletionCount()==0);};
  // Expected transitions were replayed from PC 1.7.9b.J835 ProcessInput @ 0x663550.

@@ -85,6 +85,24 @@ int RepentogonConsoleGetHistory(lua_State* state) {
     return 1;
 }
 
+int RepentogonConsolePopHistory(lua_State* state) {
+    RequireGameThread(state,"Console.PopHistory");
+    const auto amount=static_cast<std::uint32_t>(luaL_optinteger(state,1,1))+1U;
+    if(!amount||(amount&0x80000000U))return 0;
+    if(!console::PopConsoleHistory(LuaRuntime::EngineModuleBase(),amount))
+        return luaL_error(state,"Console output history is unavailable");
+    return 0;
+}
+
+int RepentogonConsoleGetCommandHistory(lua_State* state) {
+    RequireGameThread(state,"Console.GetCommandHistory");
+    lua_newtable(state);
+    if(!console::VisitConsoleCommandHistory(LuaRuntime::EngineModuleBase(),&PushHistoryEntry,state)) {
+        lua_pop(state,1);return luaL_error(state,"Console command history is unavailable");
+    }
+    return 1;
+}
+
 int RepentogonConsoleRegisterCommand(lua_State* state) {
     RequireGameThread(state, "Console.RegisterCommand");
     const auto text = [state](int index, const char* name) {

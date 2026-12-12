@@ -114,6 +114,8 @@ extern "C" char __fake_heap[];
 #include "interfaces/lua/remaining_api.hpp"
 #include "interfaces/lua/rng_api.hpp"
 #include "interfaces/lua/bitset128_api.hpp"
+#include "interfaces/lua/repentogon_bomb_callbacks.hpp"
+#include "interfaces/lua/repentogon_spritesheet_callback.hpp"
 #include "interfaces/lua/vector_api.hpp"
 #include "interfaces/lua/sprite_api.hpp"
 
@@ -4216,13 +4218,14 @@ struct CallbackArgument {
         // 调用的那个引用）。值借用 `entity` 那一格存"引擎实体引用的指针"。
         Reference,
         // 66：PC 包装复制整个16B RNG；不是池引用，整批回调共享同一个userdata。
+        BitSetSnapshot,
         RngSnapshot,
         RngBorrowed,
         CollectibleRng,
         Room,
         RoomDescriptor,
         LevelGenerator, LevelGeneratorRoom, BossPool, RoomConfig, Weapon, BackdropColor,
-        ItemConfig, Color, EngineString, LootList,
+        ItemConfig, Color, EngineString, LootList, MultiShotParams, TearParams,
     };
     Kind kind;
     std::int64_t number;
@@ -4239,7 +4242,7 @@ struct CallbackArguments {
     // storage without touching the seven general-purpose slots, while every other callback keeps
     // the zero-initialized table below.
     struct NoInit final {};
-    static constexpr std::size_t kMaximum = 7;
+    static constexpr std::size_t kMaximum = 8; // MC_POST_USE_ITEM includes two result flags.
     CallbackArgument items[kMaximum];
     std::size_t count;
 
@@ -4647,6 +4650,8 @@ public:
     std::size_t textFilterSize{};
     std::uintptr_t callbackLootListDestination{};
     isaac::runtime::repentogon::Vector* callbackVectorDestination{};
+    isaac::runtime::Api600TearParams* callbackTearDestination{};
+    isaac::runtime::BitSet128Value* callbackBitsDestination{};
     bool ownerBatch{false};
     void (*extendedReturn)(lua_State*,void*){};
     void* extendedContext{};
@@ -4701,6 +4706,7 @@ private:
         int colorAnchor = 0;
         int lootListAnchor = 0;
         int vectorAnchor = 0;
+        int tearAnchor = 0, bitsAnchor = 0;
         if (self->argumentPacking == ArgumentPacking::InputAction) {
             // MC_INPUT_ACTION's fixed `(Entity, InputHook, ButtonAction)` pack. The filter is the
             // InputHook value already stored for the batch runner, so it does not need a second
@@ -4735,6 +4741,19 @@ private:
                 case CallbackArgument::Kind::CollectibleRng:
                     isaac::runtime::PushCollectibleRngCallbackArgument(state,argument.entity,
                         static_cast<std::int32_t>(argument.number));
+                    break;
+                case CallbackArgument::Kind::BitSetSnapshot:
+                    isaac::runtime::PushBitSet128(state,*reinterpret_cast<const isaac::runtime::BitSet128Value*>(argument.entity));
+                    lua_pushvalue(state,-1);bitsAnchor=argumentRoot;lua_insert(state,bitsAnchor);
+                    break;
+                case CallbackArgument::Kind::TearParams:
+                    static_cast<void>(isaac::runtime::PushApi600TearParamsSnapshot(state,
+                        *reinterpret_cast<const isaac::runtime::Api600TearParams*>(argument.entity)));
+                    lua_pushvalue(state,-1);tearAnchor=argumentRoot;lua_insert(state,tearAnchor);
+                    break;
+                case CallbackArgument::Kind::MultiShotParams:
+                    static_cast<void>(isaac::runtime::PushApi600MultiShotParamsSnapshot(state,
+                        *reinterpret_cast<const isaac::runtime::Api600MultiShotParams*>(argument.entity)));
                     break;
                 case CallbackArgument::Kind::Entity:
                     // 视图与 `Isaac.GetRoomEntities()` 给出的一致（玩家给 `EntityPlayer`），
@@ -4875,6 +4894,10 @@ private:
             (self->batchMode ? (self->ownerBatch ? 3 : 2) : 1) +
             static_cast<int>(packedArgumentCount);
         lua_callk(state, argumentCount, collecting ? 1 : 0, 0, nullptr);
+        if(bitsAnchor&&self->callbackBitsDestination)
+            static_cast<void>(isaac::runtime::ReadBitSet128(state,bitsAnchor,self->callbackBitsDestination));
+        if(tearAnchor&&self->callbackTearDestination)
+            static_cast<void>(isaac::runtime::ReadApi600TearParamsSnapshot(state,tearAnchor,self->callbackTearDestination));
         if(color)static_cast<void>(isaac::runtime::FillEngineColorMod(state,colorAnchor,color));
         if (vectorAnchor && self->callbackVectorDestination) {
             const auto* value = isaac::runtime::RequireVectorArgument(state, vectorAnchor);
@@ -5095,6 +5118,42 @@ void ParseRepentogonReturn(lua_State* state,void* opaque) {
     auto& context=*static_cast<RepentogonReturnContext*>(opaque);
     const auto& event=*context.event;
     const auto id=event.id;
+    if(id==1092) {
+        if(lua_isinteger(state,-1)){context.result.hasInteger=true;context.result.integer=static_cast<std::int32_t>(lua_tointeger(state,-1));}
+        return;
+    }
+    if(id==1116&&event.sheetChange&&lua_istable(state,-1)) {
+        lua_pushinteger(state,1);lua_gettable(state,-2);
+        const auto layer=static_cast<std::int32_t>(luaL_checkinteger(state,-1));lua_pop(state,1);
+        lua_pushinteger(state,2);lua_gettable(state,-2);const auto* name=luaL_checkstring(state,-1);
+        event.sheetChange->filename=name;event.sheetChange->layer=layer;event.sheetChange->changed=true;lua_pop(state,1);return;
+    }
+    if((id==1291||id==1292||id==1277)&&event.bomb) {
+        auto& p=*event.bomb;
+        if(lua_isboolean(state,-1)) {
+            context.result.hasBoolean=true;context.result.boolean=lua_toboolean(state,-1)!=0;
+        } else if(lua_istable(state,-1)) {
+            lua_pushnil(state);
+            while(lua_next(state,-2)!=0) {
+                if(lua_isstring(state,-2)) {
+                    const auto* key=lua_tostring(state,-2);
+                    if(id!=1277&&!std::strcmp(key,"Radius")&&lua_isnumber(state,-1))p.radius=std::max(0.0F,static_cast<float>(lua_tonumber(state,-1)));
+                    else if((id==1291||id==1277)&&!std::strcmp(key,"Damage")&&lua_isnumber(state,-1))p.damage=std::max(0.0F,static_cast<float>(lua_tonumber(state,-1)));
+                    else if(id==1292&&!std::strcmp(key,"RadiusMult")&&lua_isnumber(state,-1))p.radiusMult=std::max(0.0F,static_cast<float>(lua_tonumber(state,-1)));
+                    else if(!std::strcmp(key,"Position")&&lua_isuserdata(state,-1)) {
+                        const auto* v=isaac::runtime::RequireVectorArgument(state,-1);p.position={v->x,v->y};
+                    } else if(!std::strcmp(key,"TearFlags")&&lua_isuserdata(state,-1)) {
+                        if(!isaac::runtime::ReadBitSet128(state,-1,&p.tearFlags))luaL_error(state,"BitSet128 expected");
+                    } else if(id==1291&&!std::strcmp(key,"DamageFlags")&&lua_isnumber(state,-1)) {
+                        const auto value=std::max(0.0,lua_tonumber(state,-1));
+                        if(std::isfinite(value)&&value<18446744073709551616.0)p.damageFlags=static_cast<std::uint64_t>(value);
+                    }
+                }
+                lua_pop(state,1);
+            }
+        }
+        return;
+    }
     if(id==1040&&lua_isuserdata(state,-1)) {
         const auto* velocity=isaac::runtime::RequireVectorArgument(state,-1);
         context.result.hasOffset=true;
@@ -5152,7 +5211,13 @@ void ParseRepentogonReturn(lua_State* state,void* opaque) {
             state,lua_absindex(state,-1),event.lootList);
         return;
     }
-    if(id==1251&&event.multiShot) {
+    if(id==1490&&event.tearParams){
+        // The initial borrowed PC object may be mutated even when the final
+        // additive return is invalid. Its anchored snapshot was copied first.
+        static_cast<void>(isaac::runtime::ReadApi600TearParamsSnapshot(state,-1,event.tearParams));
+        context.result.hasObject=true;return;
+    }
+    if((id==1251||id==1289)&&event.multiShot) {
         context.result.hasObject=isaac::runtime::ReadApi600MultiShotParamsSnapshot(state,-1,event.multiShot);
         return;
     }
@@ -5181,7 +5246,7 @@ void ParseRepentogonReturn(lua_State* state,void* opaque) {
         context.result.fourth=value(5,event.fourth);
         return;
     }
-    if (id == isaac::runtime::repentogon::kPreMusicPlayJingleCallbackId) {
+    if (id == 1049 || id == 1076 || id == 1035 || id == 1290 || id == isaac::runtime::repentogon::kPreMusicPlayJingleCallbackId) {
         if (lua_isboolean(state, -1)) {
             context.result.hasBoolean = true;
             context.result.boolean = lua_toboolean(state, -1) != 0;
@@ -5222,7 +5287,7 @@ void ParseRepentogonReturn(lua_State* state,void* opaque) {
         }
         return;
     }
-    if(id==1222) {
+    if(id==1222||id==1485) {
         if(lua_isuserdata(state,-1)) {
             const auto entity=isaac::runtime::EntityPointerArgument(
                 state,lua_absindex(state,-1));
@@ -5264,7 +5329,12 @@ void ParseRepentogonReturn(lua_State* state,void* opaque) {
         }
         return;
     }
-    if(id==1114||id==1132||id==1133||id==1150) {
+    if(id==1112) {
+        if(lua_isinteger(state,-1)){context.result.hasInteger=true;context.result.integer=static_cast<std::int32_t>(lua_tointeger(state,-1));}
+        else if(lua_isboolean(state,-1)){context.result.hasBoolean=true;context.result.boolean=lua_toboolean(state,-1)!=0;}
+        return;
+    }
+    if(id==1113||id==1114||id==1115||id==1132||id==1133||id==1150) {
         if(id!=1133&&!lua_isnumber(state,-1))return;
         context.result.hasNumber=true;
         context.result.number=static_cast<float>(lua_tonumber(state,-1));
@@ -5322,7 +5392,7 @@ void ParseRepentogonReturn(lua_State* state,void* opaque) {
     const bool entityRender=(id>=1080&&id<=1089)||id==1038||id==1039||id==1151||id==1152;
     const bool nativeVector=id==1040||id==1293||id==1295||id==1297;
     const bool gridPre=id>=1400&&id<=1462&&(id&1)==0;
-    const bool pre=entityRender||nativeVector||gridPre||(id>=1160&&id<=1169)||id==1026||id==1030||id==1218||id==1201||id==1216||id==1069||id==1070||id==1484||id==1481||id==1064||id==1050||id==1051||id==1012||id==1123||id==1004||id==1118||id==1119||id==1131||id==1171||id==1265||id==1335||id==1212||id==1240||id==1281||id==1282||id==1350||id==1352||id==1486||id==1491||id==1494;
+    const bool pre=id==1483||id==1263||id==1065||id==1473||entityRender||nativeVector||gridPre||(id>=1160&&id<=1169)||id==1026||id==1030||id==1218||id==1201||id==1216||id==1069||id==1070||id==1484||id==1481||id==1064||id==1050||id==1051||id==1012||id==1123||id==1004||id==1118||id==1119||id==1110||id==1111||id==1131||id==1171||id==1265||id==1335||id==1212||id==1240||id==1281||id==1282||id==1350||id==1352||id==1486||id==1491||id==1494;
     if(!pre)return;
     if(lua_isboolean(state,-1)) {
         context.result.hasBoolean=true;context.result.boolean=lua_toboolean(state,-1)!=0;
@@ -5385,7 +5455,9 @@ isaac::runtime::repentogon::Result DispatchRepentogonCallback(
                     case repentogon::NativeCallbackArgumentKind::Float:
                         invoker.arguments.AddFloat(argument.number);break;
                     case repentogon::NativeCallbackArgumentKind::Entity:
-                        invoker.arguments.AddEntity(argument.object);break;
+                        if(argument.object)invoker.arguments.AddEntity(argument.object);
+                        else invoker.arguments.AddNil();
+                        break;
                     case repentogon::NativeCallbackArgumentKind::Grid:
                         invoker.arguments.AddGrid(argument.object);break;
                     case repentogon::NativeCallbackArgumentKind::ItemConfig:
@@ -5409,6 +5481,17 @@ isaac::runtime::repentogon::Result DispatchRepentogonCallback(
             }
             break;
         }
+        case EventKind::PostUseItem:
+            filter=static_cast<std::uint32_t>(event.first);
+            invoker.arguments.AddInteger(filter);
+            invoker.arguments.AddCollectibleRng(event.object,event.first);
+            invoker.arguments.AddEntity(event.object);
+            invoker.arguments.AddInteger(static_cast<std::uint32_t>(event.second));
+            invoker.arguments.AddInteger(event.third);
+            invoker.arguments.AddInteger(event.fourth);
+            invoker.arguments.AddBoolean((event.damageFlags&0x001U)!=0);
+            invoker.arguments.AddBoolean((event.damageFlags&0x100U)!=0);
+            break;
         case EventKind::BackdropColor:
             if(!event.color)return {};
             invoker.arguments.AddNativeView(CallbackArgument::Kind::BackdropColor,
@@ -5470,9 +5553,51 @@ isaac::runtime::repentogon::Result DispatchRepentogonCallback(
             invoker.arguments.AddEntity(event.object);
             invoker.callbackVectorDestination = event.outputVector;
             break;
+        case EventKind::BombDamage:
+        case EventKind::BombTearflagEffects:
+        case EventKind::TearflagEffects: {
+            if(!event.bomb)return {};
+            auto& p=*event.bomb;
+            if(p.source)filter=event.first;
+            const bool tear=event.kind==EventKind::TearflagEffects;
+            if(tear)invoker.arguments.AddEntity(event.object);
+            invoker.arguments.AddVector(p.position.x,p.position.y);
+            if(event.kind==EventKind::BombDamage)invoker.arguments.AddFloat(p.damage);
+            if(!tear)invoker.arguments.AddFloat(p.radius);
+            if(event.kind==EventKind::BombDamage) {
+                invoker.arguments.AddBoolean(p.lineCheck);
+                if(p.source)invoker.arguments.AddEntity(p.source);else invoker.arguments.AddNil();
+            }
+            invoker.arguments.AddNativeView(CallbackArgument::Kind::BitSetSnapshot,
+                isaac::runtime::engine_memory::AddressOf(&p.tearFlags));
+            invoker.callbackBitsDestination=&p.tearFlags;
+            if(event.kind==EventKind::BombDamage) {
+                invoker.arguments.AddInteger(p.damageFlags);invoker.arguments.AddBoolean(p.damageSource);
+            } else {
+                if(p.source)invoker.arguments.AddEntity(p.source);else invoker.arguments.AddNil();
+                invoker.arguments.AddFloat(tear?p.damage:p.radiusMult);
+            }
+            break;
+        }
+        case EventKind::TearHitParams:
+            if(!event.tearParams)return {};
+            filter=event.first;invoker.callbackTearDestination=event.tearParams;
+            invoker.arguments.AddEntity(event.object);
+            invoker.arguments.AddNativeView(CallbackArgument::Kind::TearParams,
+                isaac::runtime::engine_memory::AddressOf(event.tearParams));
+            invoker.arguments.AddInteger(event.second);invoker.arguments.AddFloat(event.number);
+            invoker.arguments.AddInteger(event.third);
+            if(event.collider)invoker.arguments.AddEntity(event.collider);else invoker.arguments.AddNil();
+            break;
         case EventKind::LegacyMultiShot:
             filter=event.first;
             invoker.arguments.AddEntity(event.object);
+            if(event.id==1289){
+                if(!event.multiShot)return {};
+                invoker.arguments.AddNativeView(CallbackArgument::Kind::MultiShotParams,
+                    isaac::runtime::engine_memory::AddressOf(event.multiShot));
+                invoker.arguments.AddInteger(event.second);
+            }
             break;
         case EventKind::PickupVoid:
             filter=event.first;
@@ -5714,6 +5839,20 @@ isaac::runtime::repentogon::Result DispatchRepentogonCallback(
             invoker.arguments.AddRoomDescriptor(level,event.collider);
             break;
         }
+        case EventKind::BackwardsRoom:
+            if(!event.object||!event.collider||!event.title||
+               !engine_memory::EngineMemoryReadable(event.collider,0x18))return {};
+            invoker.arguments.AddInteger(event.first);
+            invoker.arguments.AddRoomDescriptor(event.object,event.collider);
+            invoker.arguments.AddText(event.title);
+            break;
+        case EventKind::RoomDescriptorPair:
+            if(!event.object||!event.collider||!event.otherDescriptor||
+               !engine_memory::EngineMemoryReadable(event.collider,0x18)||
+               !engine_memory::EngineMemoryReadable(event.otherDescriptor,0x18))return {};
+            invoker.arguments.AddRoomDescriptor(event.object,event.collider);
+            invoker.arguments.AddRoomDescriptor(event.object,event.otherDescriptor);
+            break;
         case EventKind::AddCollectible:
             filter=event.first;
             invoker.arguments.AddInteger(event.first);
@@ -6867,6 +7006,20 @@ void DispatchPreGameExit(bool shouldSave) {
     static_cast<void>(dispatcher.Dispatch(isaac::runtime::kCallbackPreGameExit,
                                           isaac::runtime::ThreadAffinity::Any));
     isaac::runtime::EngineGuardLeaveDispatch();
+}
+
+void DispatchPostUseItem(std::uintptr_t player, std::uint32_t collectible,
+                         std::uint32_t useFlags, std::int32_t slot,
+                         std::int32_t varData, std::uint64_t resultFlags) noexcept {
+    using namespace isaac::runtime::repentogon;
+    if(!collectible || !Listening(1003)) return;
+    Event event{1003,EventKind::PostUseItem,player};
+    event.first=static_cast<std::int32_t>(collectible);
+    event.second=static_cast<std::int32_t>(useFlags);
+    event.third=slot;
+    event.fourth=varData;
+    event.damageFlags=resultFlags;
+    static_cast<void>(Dispatch(event));
 }
 
 bool DispatchPreUseItem(std::uintptr_t player, std::int32_t collectibleType, std::int32_t useFlags,

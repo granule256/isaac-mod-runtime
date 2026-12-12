@@ -168,6 +168,16 @@ static void Extensions(lua_State* state) noexcept {
     lua_pushcfunction(state,Reenter);lua_setglobal(state,"_reenter");
 }
 static const RepentogonCallbackBinding expected[]={
+{1128,"MC_PLAYER_HEALTH_TYPE_CHANGE"},
+{1092,"MC_PRE_PLAYER_APPLY_INNATE_COLLECTIBLE_NUM"},
+{1116,"MC_PRE_REPLACE_SPRITESHEET"},
+{1483,"MC_PRE_FORTUNE_DISPLAY"},
+{1277,"MC_PRE_APPLY_TEARFLAG_EFFECTS"},
+{1278,"MC_POST_APPLY_TEARFLAG_EFFECTS"},
+{1291,"MC_PRE_BOMB_DAMAGE"},
+{1275,"MC_POST_BOMB_DAMAGE"},
+{1292,"MC_PRE_BOMB_TEARFLAG_EFFECTS"},
+{1276,"MC_POST_BOMB_TEARFLAG_EFFECTS"},
 {1004,"MC_PRE_ADD_COLLECTIBLE"},
 {1005,"MC_POST_ADD_COLLECTIBLE"},
     {1006,"MC_POST_ENTITY_TAKE_DMG"},
@@ -186,6 +196,11 @@ static const RepentogonCallbackBinding expected[]={
 {1051,"MC_TRIGGER_PLAYER_DEATH_POST_CHECK_REVIVES"},
 {1033,"MC_POST_TEAR_DEATH"},
 {1034,"MC_PRE_MUSIC_PLAY"},
+{1035,"MC_PRE_MUSIC_LAYER_TOGGLE"},
+{1065,"MC_PRE_USE_PILL"},
+{1016,"MC_POST_ADD_TO_BAG_OF_CRAFTING"},
+{1290,"MC_PRE_GET_RANDOM_ROOM_INDEX"},
+{1473,"MC_PRE_FAMILIAR_CAN_CHARM"},
 {1064,"MC_PRE_USE_CARD"},
 {1213,"MC_PRE_PICKUP_MORPH"},
 {1243,"MC_POST_KNIFE_COLLISION"},
@@ -236,7 +251,12 @@ static const RepentogonCallbackBinding expected[]={
     {1101,"MC_POST_GRID_ENTITY_SPAWN"},
 {1102,"MC_POST_NIGHTMARE_SCENE_RENDER"},
 {1104,"MC_PRE_LEVEL_SELECT"},
+{1110,"MC_PRE_PLANETARIUM_APPLY_STAGE_PENALTY"},
+{1111,"MC_PRE_PLANETARIUM_APPLY_PLANETARIUM_PENALTY"},
+{1112,"MC_PRE_PLANETARIUM_APPLY_TREASURE_PENALTY"},
+{1113,"MC_PRE_PLANETARIUM_APPLY_ITEMS"},
 {1114,"MC_PRE_PLANETARIUM_APPLY_TELESCOPE_LENS"},
+{1115,"MC_POST_PLANETARIUM_CALCULATE"},
 {1118,"MC_PRE_PLAYERHUD_RENDER_HEARTS"},
 {1119,"MC_PRE_PLAYERHUD_RENDER_ACTIVE_ITEM"},
 {1120,"MC_CONSOLE_AUTOCOMPLETE"},
@@ -385,6 +405,24 @@ static const RepentogonCallbackBinding expected[]={
     {1151,"MC_PRE_RENDER_GRID_LIGHTING"},
     {1152,"MC_PRE_RENDER_ENTITY_LIGHTING"},
     {1304,"MC_POST_ROOM_SAVE_STATE"},
+    {1305,"MC_PRE_ROOM_RESTORE_STATE"},
+    {1306,"MC_POST_SWAP_ROOMS"},
+{1307,"MC_POST_BACKWARDS_ROOM_SAVE"},
+{1308,"MC_POST_BACKWARDS_ROOM_RESTORE"},
+    {1490,"MC_EVALUATE_TEAR_HIT_PARAMS"},
+    {1289,"MC_EVALUATE_MULTI_SHOT_PARAMS"},
+    {1049,"MC_PRE_COMPLETION_EVENT"},
+    {1052,"MC_POST_COMPLETION_EVENT"},
+    {1249,"MC_POST_LASER_COLLISION"},
+    {1472,"MC_POST_CHALLENGE_DONE"},
+    {1076,"MC_PRE_ITEM_OVERLAY_SHOW"},
+    {1134,"MC_POST_ITEM_OVERLAY_SHOW"},
+    {1263,"MC_IS_PERSISTENT_ROOM_ENTITY"},
+    {1485,"MC_GET_STATUS_EFFECT_TARGET"},
+{1252,"MC_POST_FAMILIAR_FIRE_PROJECTILE"},
+{1261,"MC_POST_FAMILIAR_FIRE_BRIMSTONE"},
+{1262,"MC_POST_FAMILIAR_FIRE_TECH_LASER"},
+    {1003,"MC_POST_USE_ITEM"},
     {1097,"MC_POST_TRIGGER_TRINKET_REMOVED"},
     {1106,"MC_PRE_BACKDROP_RENDER_WALLS"},
     {1107,"MC_PRE_BACKDROP_RENDER_FLOOR"},
@@ -526,6 +564,17 @@ m:AddCallback(1488,function(_,boss) assert(type(boss)=='boolean'); waves=(waves 
 m:AddCallback(1097,function(_,p,id,innate) assert(type(p)=='userdata' and id==42 and innate==false); calls=calls+1 end,42)
 m:AddCallback(1097,function() error('wrong trinket filter') end,43)
 )lua";
+    }else if(mode=="post_use_item"){
+        script+=R"lua(
+assert(ModCallbacks.MC_POST_USE_ITEM==1003)
+m:AddCallback(1003,function() error('wrong collectible filter') end,2)
+m:AddCallback(1003,function(_,id,rng,player,flags,slot,var,discharge,removed)
+ assert(id==1 and type(rng)=='userdata' and rng:GetSeed()==123 and type(player)=='userdata')
+ assert(flags==0x80000004 and slot==1 and var==77)
+ assert(discharge==(calls==0) and removed==(calls==1))
+ calls=calls+1
+end,1)
+)lua";
     }else if(mode=="lighting_batch"){
         script+=R"lua(
 assert(ModCallbacks.MC_POST_ITEM_OVERLAY_UPDATE==1075)
@@ -534,6 +583,9 @@ assert(ModCallbacks.MC_PRE_GET_LIGHTING_ALPHA==1150)
 assert(ModCallbacks.MC_PRE_RENDER_GRID_LIGHTING==1151)
 assert(ModCallbacks.MC_PRE_RENDER_ENTITY_LIGHTING==1152)
 assert(ModCallbacks.MC_POST_ROOM_SAVE_STATE==1304)
+assert(ModCallbacks.MC_PRE_ROOM_RESTORE_STATE==1305)
+assert(ModCallbacks.MC_POST_SWAP_ROOMS==1306)
+assert(ModCallbacks.MC_POST_USE_ITEM==1003)
 for _,id in ipairs({1075,1139}) do
  m:AddCallback(id,function(_,...) error('wrong overlay filter') end,99)
  m:AddCallback(id,function(_,overlay,...)
@@ -552,6 +604,20 @@ m:AddCallback(1152,function(_,ent,offset)
  assert(type(ent)=='userdata' and offset.X==10 and offset.Y==20)
  calls=calls+1;return false
 end,20)
+m:AddCallback(1305,function(_,room,desc)
+ assert(type(room)=='userdata' and type(desc)=='userdata' and desc.GridIndex==77)
+ calls=calls+1
+end)
+m:AddCallback(1308,function(_,stage,desc,key)
+ assert(stage==3 and desc.GridIndex==77 and key=='treasure_1');calls=calls+1
+end)
+m:AddCallback(1307,function(_,stage,desc,key)
+ assert(stage==2 and desc.GridIndex==77 and key=='boss_0');calls=calls+1
+end)
+m:AddCallback(1306,function(_,left,right)
+ assert(left.GridIndex==77 and right.GridIndex==91)
+ calls=calls+1
+end)
 m:AddCallback(1304,function(_,room,desc)
  assert(type(room)=='userdata' and type(desc)=='userdata' and desc.GridIndex==77)
  calls=calls+1
@@ -863,6 +929,22 @@ local f;f=function()m:RemoveCallback(1400,f);calls=calls+1 end;m:AddCallback(140
             Event wave{1488,EventKind::Boolean};Dispatch(wave);wave.low=true;Dispatch(wave);
             Event removed{1097,EventKind::Global,Address(entity)};removed.first=42;Dispatch(removed);
             Check();assert(Number("waves")==11&&Number("calls")==10);
+        }else if(mode=="post_use_item"){
+            const auto playerVtable=Address(module.data())+kEntityPlayerVtableOffset;
+            std::memcpy(entity,&playerVtable,sizeof(playerVtable));
+            const std::uint32_t playerType=1;
+            std::memcpy(entity+kEntityTypeOffset,&playerType,4);
+            entity[kEntityExistsOffset]=1;
+            alignas(8) unsigned char rng[2*kEntityPlayerRngVectorStride]{};
+            const std::uint32_t seed=123;
+            std::memcpy(rng+kEntityPlayerRngVectorStride,&seed,sizeof(seed));
+            const auto begin=Address(rng),end=begin+sizeof(rng);
+            std::memcpy(entity+kEntityPlayerCollectibleRngVectorOffset,&begin,8);
+            std::memcpy(entity+kEntityPlayerCollectibleRngVectorOffset+8,&end,8);
+            LuaRuntime::DispatchPostUseItem(Address(entity),0,0,0,0,0);
+            LuaRuntime::DispatchPostUseItem(Address(entity),1,0x80000004,1,77,0x001);
+            LuaRuntime::DispatchPostUseItem(Address(entity),1,0x80000004,1,77,0x100);
+            Check();assert(Number("calls")==2);
         }else if(mode=="lighting_batch"){
             Event overlay{};overlay.id=1075;overlay.first=45;overlay.low=true;Dispatch(overlay);
             overlay.id=1139;Dispatch(overlay);
@@ -880,7 +962,17 @@ local f;f=function()m:RemoveCallback(1400,f);calls=calls+1 end;m:AddCallback(140
             const std::int32_t gridIndex=77;
             std::memcpy(descriptor,&gridIndex,sizeof(gridIndex));
             Dispatch({1304,EventKind::RoomDescriptor,Address(room),Address(descriptor)});
-            Check();assert(Number("calls")==6);
+            Dispatch({1305,EventKind::RoomDescriptor,Address(room),Address(descriptor)});
+            alignas(16) unsigned char rightDesc[sizeof(descriptor)]{};
+            const std::int32_t rightIndex=91;
+            std::memcpy(rightDesc,&rightIndex,sizeof(rightIndex));
+            Event swapped{1306,EventKind::RoomDescriptorPair,gameAddress,Address(descriptor)};
+            swapped.otherDescriptor=Address(rightDesc);
+            Dispatch(swapped);
+            Event saved{1307,EventKind::BackwardsRoom,gameAddress,Address(descriptor)};
+            saved.first=2;saved.title="boss_0";Dispatch(saved);
+            saved.id=1308;saved.first=3;saved.title="treasure_1";Dispatch(saved);
+            Check();assert(Number("calls")==10);
         }else if(mode=="next_batch"){
             int playerType=7;
             std::memcpy(entity+kEntityPlayerTypeOffset,&playerType,4);
@@ -1099,6 +1191,17 @@ assert(Isaac.RunCallbackWithParam(1073,123,1,{},6)==3 and order==3)
 local outer=Isaac.RunCallbackWithParam""")
         self._run_policy_driver(driver)
 
+    def test_post_use_item_notifies_all_matching_listeners(self):
+        script = r"""
+local count=0
+Isaac.AddPriorityCallback(m,1003,0,function() count=count+1;return false end,5)
+Isaac.AddPriorityCallback(m,1003,1,function() count=count+1;return 'ignored' end,5)
+Isaac.AddPriorityCallback(m,1003,2,function() error('wrong item') end,6)
+assert(Isaac.RunCallbackWithParam(1003,5)==nil and count==2)
+"""
+        self._run_policy_driver(POLICY_DRIVER.replace(
+            'local outer=Isaac.RunCallbackWithParam', script+'\nlocal outer=Isaac.RunCallbackWithParam'))
+
     def test_pre_render_runner_accumulates_offsets(self):
         self._run_policy_driver(POLICY_DRIVER)
 
@@ -1169,7 +1272,7 @@ ipairs=originalIpairs
     def test_native_catalog_delivery_and_lifecycle(self):
         with tempfile.TemporaryDirectory(prefix='repentogon-native-') as tmp:
             binary=test_support.build_lua_harness(source_root=SOURCE,workdir=Path(tmp),harness_source=RUNTIME_DRIVER)
-            for mode in ('sprite_cleanup','off','none','ready_fail','install_fail','catalog','next_batch','lighting_batch','backdrop_batch','item_filter','custom_cache','reverie','render','booleans','filter','post_fire','trinket_added','sound','sound_error','level_boss','bulk_callbacks','remaining_phases','change_room_invalid','change_room_non_integer','nested','error','pause','pause_error','bad_vector','remove_all','reset','empty'):
+            for mode in ('sprite_cleanup','off','none','ready_fail','install_fail','catalog','next_batch','lighting_batch','post_use_item','backdrop_batch','item_filter','custom_cache','reverie','render','booleans','filter','post_fire','trinket_added','sound','sound_error','level_boss','bulk_callbacks','remaining_phases','change_room_invalid','change_room_non_integer','nested','error','pause','pause_error','bad_vector','remove_all','reset','empty'):
                 with self.subTest(mode=mode):
                     result=subprocess.run([str(binary),mode],capture_output=True,text=True)
                     self.assertEqual(result.returncode,0,result.stdout+result.stderr)

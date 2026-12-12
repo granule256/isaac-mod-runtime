@@ -2025,13 +2025,7 @@ bool ReadEngineUnchecked(std::uintptr_t address, T* value) noexcept {
 // 那 13 个已知非 NPC 的 `Entity` 直接子类（含 `Entity` 本体）的 vtable 偏移。
 // 依据：按"长度前缀"正确解析嵌套名之后，`Entity` 的直接子类恰好 13 个，
 // 除 `Entity_NPC` 之外全在这里（见 `runtime_constants.hpp` 段的注释）。
-constexpr std::uintptr_t kNonNpcEntityVtables[] = {
-    kEntityBaseVtableOffset,     kEntityBombVtableOffset,   kEntityDummyVtableOffset,
-    kEntityEffectVtableOffset,   kEntityFamiliarVtableOffset, kEntityKnifeVtableOffset,
-    kEntityLaserVtableOffset,    kEntityPickupVtableOffset, kEntityPlayerVtableOffset,
-    kEntityProjectileVtableOffset, kEntitySlotVtableOffset, kEntityTearVtableOffset,
-    kEntityTextVtableOffset,
-};
+
 
 // 是不是 `Entity_NPC` 家族（= `Entity` 家族区间内、且不是那 13 个已知非 NPC 直接子类）。
 // 三处共用：`Entity:ToNPC()` 的转型判据、`Scale` 字段的读写判据（`Scale` 只挂在 `EntityNPC` 页上，

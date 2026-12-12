@@ -92,6 +92,7 @@ struct ImGuiRuntimeMetrics {
 };
 
 int RegisterRepentogonImGuiApi(lua_State* state) noexcept;
+int RepentogonIsaacRenderToWorld(lua_State* state);
 
 // Releases retained Lua callback references and clears the menu graph. Safe to
 // call more than once. The parent should call this before closing the Lua state.
@@ -99,6 +100,7 @@ void ResetRepentogonImGui(lua_State* state) noexcept;
 
 void SetRepentogonImGuiVisible(bool visible) noexcept;
 [[nodiscard]] bool RepentogonImGuiVisible() noexcept;
+[[nodiscard]] bool RepentogonImGuiNeedsRender() noexcept;
 [[nodiscard]] bool RepentogonImGuiAvailable() noexcept;
 
 // Returns true when the frame consumed at least one navigation action.

@@ -1,6 +1,7 @@
 #include "interfaces/lua/repentogon_entity_config_api.hpp"
 #include "interfaces/lua/isaac_api.hpp"
 #include "interfaces/lua/api500_config.hpp"
+#include "interfaces/lua/api100_strings.hpp"
 #include "interfaces/lua/owner_binding.hpp"
 #include "interfaces/lua/sprite_api.hpp"
 #include "interfaces/lua/repentogon_environment.hpp"
@@ -11,6 +12,12 @@
 #include "runtime_constants.hpp"
 #include <climits>
 #include <iterator>
+#include <algorithm>
+#include <array>
+#include <map>
+#include <string>
+#include <string_view>
+#include "program/xml_data_store.hpp"
 extern "C" {
 #include <lauxlib.h>
 }
@@ -52,6 +59,15 @@ struct View {
     std::int32_t type{};
     std::uint32_t variant{},subtype{};
 };
+struct CustomTagCache {
+    std::string source;
+    bool legacyIgnoreBffs{};
+    std::vector<std::string> tags;
+};
+std::map<std::array<std::int32_t,3>,CustomTagCache> g_CustomTags;
+struct CounterpartCache {std::uintptr_t begin{},end{};std::string parent;std::int32_t result{-1};};
+std::map<std::int32_t,CounterpartCache> g_Counterparts;
+
 struct BabyView {
     std::uintptr_t config{},record{},base{};
     std::int32_t id{};
@@ -136,6 +152,38 @@ int EntityVector(lua_State* L,std::uintptr_t offset) {
         return luaL_error(L,"EntityConfig vector address is invalid");
     PushLuaVector(L,Read<float>(L,record,offset),Read<float>(L,record,offset+sizeof(float)));
     return 1;
+}
+const std::vector<std::string>& EntityCustomTags(lua_State* L) {
+    const auto record=Record(L,false);
+    // Resolve the actual native record, rather than the requested fallback key.
+    const std::array<std::int32_t,3> key{Read<std::int32_t>(L,record,0),
+        Read<std::int32_t>(L,record,4),Read<std::int32_t>(L,record,8)};
+    const auto* xml=xml_data::FindEntityByTypeVarSub(key[0],key[1],key[2],true);
+    static const std::vector<std::string> empty;
+    if(!xml)return empty;
+    const auto* attribute=xml->FindAttribute("customtags");
+    const auto* legacy=xml->FindAttribute("familiarignorebffs");
+    const std::string_view source=attribute?attribute->value:std::string_view{};
+    const bool ignore=legacy&&legacy->value=="true";
+    auto& cached=g_CustomTags[key];
+    if(cached.source==source&&cached.legacyIgnoreBffs==ignore)return cached.tags;
+    cached.source=source;cached.legacyIgnoreBffs=ignore;cached.tags.clear();
+    // PC ParseTagsString splits on literal spaces, folds ASCII case and uses a set.
+    for(std::size_t begin=0;begin<source.size();){
+        const auto end=source.find(' ',begin);
+        const auto length=(end==std::string_view::npos?source.size():end)-begin;
+        if(length){
+            std::string tag(source.substr(begin,length));
+            for(auto& c:tag)if(c>='A'&&c<='Z')c=static_cast<char>(c-'A'+'a');
+            cached.tags.push_back(std::move(tag));
+        }
+        if(end==std::string_view::npos)break;
+        begin=end+1;
+    }
+    if(ignore)cached.tags.emplace_back("familiarignorebffs");
+    std::sort(cached.tags.begin(),cached.tags.end());
+    cached.tags.erase(std::unique(cached.tags.begin(),cached.tags.end()),cached.tags.end());
+    return cached.tags;
 }
 int PlayerInt(lua_State* L,std::uintptr_t offset) {
     lua_pushinteger(L,Read<std::int32_t>(L,Record(L,true),offset));return 1;
@@ -222,6 +270,7 @@ void Metatable(lua_State* L,const char* name,const char* owner) {
 }
 }
 void RegisterRepentogonEntityConfigViews(lua_State* L) {
+    g_CustomTags.clear();g_Counterparts.clear();
     lua_getglobal(L,"EntityConfig");
     if(lua_isnil(L,-1)){lua_pop(L,1);lua_newtable(L);}
     if(!lua_istable(L,-1))luaL_error(L,"EntityConfig owner is not a table");
@@ -293,6 +342,48 @@ int RepentogonEntityConfigPlayerIsHidden(lua_State* L) {
         id==11||id==12||id==17||id==20||id==38||id==39||id==40;
     lua_pushboolean(L,hidden);return 1;
 }
+int RepentogonEntityConfigPlayerGetTaintedCounterpart(lua_State* L) {
+    const auto record=Record(L,true),config=Config(L);
+    static constexpr std::uint8_t layout[]={0x88,0x06,0x00,0x51,0x6a,0x0e,0x40,0xf9,0x29,0x29,0x15,0x9b,0x28,0x39,0x01,0xb9};
+    const auto base=LuaRuntime::EngineModuleBase();
+    if(base>UINTPTR_MAX-0x71b48||!engine_call::VerifyEntryBytes(base+0x71b38,layout,16,engine_memory::EngineMemoryReadable))
+        return luaL_error(L,"EntityConfig counterpart layout guard mismatch");
+    const auto begin=Read<std::uintptr_t>(L,config,0x18),end=Read<std::uintptr_t>(L,config,0x20);
+    if(end<begin||(end-begin)%0x178U||(end-begin)/0x178U>INT_MAX)
+        return luaL_error(L,"EntityConfig player vector is invalid");
+    const auto count=(end-begin)/0x178U;
+    const auto id=Read<std::int32_t>(L,record,0);
+    static constexpr std::int32_t vanilla[]={21,22,23,24,25,26,27,28,29,30,31,38,24,32,33,34,35,40,36,37,37,0,1,2,3,4,5,6,7,8,9,10,13,14,15,16,18,19,11,19,17};
+    auto text=[&](std::uintptr_t object,std::uintptr_t offset){
+        EngineStringView view{};
+        if(object>UINTPTR_MAX-offset||!ResolveEngineStringView(object+offset,&view))
+            luaL_error(L,"EntityConfig counterpart name is unreadable");
+        return std::string_view(reinterpret_cast<const char*>(view.data),view.size);
+    };
+    std::int32_t counterpart=-1;
+    if(id>=0&&id<41)counterpart=vanilla[id];
+    else {
+        const auto parent=text(record,0x120);
+        if(!parent.empty()){
+            auto& cache=g_Counterparts[id];
+            if(cache.begin!=begin||cache.end!=end||cache.parent!=parent){
+                cache={begin,end,std::string(parent),-1};
+                for(std::size_t i=41;i<count;++i){
+                    const auto other=Lookup(L,config,static_cast<std::int32_t>(i),0,0,true);
+                    if(other&&Read<std::int32_t>(L,other,0)!=id&&text(other,8)==parent&&text(other,0x120).empty()){
+                        cache.result=Read<std::int32_t>(L,other,0);break;
+                    }
+                }
+            }
+            counterpart=cache.result;
+        } else {
+            const auto tainted=Read<std::int32_t>(L,record,0x138);
+            if(tainted>40&&tainted!=id)counterpart=tainted;
+        }
+    }
+    if(counterpart<0||static_cast<std::size_t>(counterpart)>=count){lua_pushnil(L);return 1;}
+    return Push(L,config,counterpart,0,0,true);
+}
 int RepentogonEntityConfigPlayerIsTainted(lua_State* L) {
     const auto record=Record(L,true);
     const auto id=Read<std::int32_t>(L,record,0);
@@ -338,6 +429,28 @@ bool RepentogonEntityConfigPlayerTaintedByType(
     return true;
 }
 // Load parses an Entity at sp+0x110 then assigns it unchanged to the config map.
+int RepentogonEntityConfigEntityGetModName(lua_State* L) {
+    const auto record=Record(L,false),base=LuaRuntime::EngineModuleBase();
+    // Load stores its ModEntry argument at temporary Entity+0x1a0; the
+    // native Entity assignment at 0x6cbf8 preserves that owning pointer.
+    static constexpr std::uint8_t layout[]={0x88,0xd2,0x40,0xf9,0x89,0xa2,0x46,0x39,0x69,0xa2,0x06,0x39,0x68,0xd2,0x00,0xf9};
+    if(base>UINTPTR_MAX-0x6cc08||!engine_call::VerifyEntryBytes(base+0x6cbf8,layout,16,engine_memory::EngineMemoryReadable))
+        return luaL_error(L,"EntityConfig ModEntry layout guard mismatch");
+    const auto mod=Read<std::uintptr_t>(L,record,0x1a0);
+    if(!mod){lua_pushnil(L);return 1;}
+    if(mod>UINTPTR_MAX-kModEntryDisplayNameOffset)return luaL_error(L,"EntityConfig ModEntry is invalid");
+    return Api500PushConfigString(L,mod+kModEntryDisplayNameOffset);
+}
+int RepentogonEntityConfigEntityGetCustomTags(lua_State* L) {
+    const auto& tags=EntityCustomTags(L);lua_createtable(L,static_cast<int>(tags.size()),0);
+    for(std::size_t i=0;i<tags.size();++i){lua_pushlstring(L,tags[i].data(),tags[i].size());lua_rawseti(L,-2,static_cast<lua_Integer>(i+1));}
+    return 1;
+}
+int RepentogonEntityConfigEntityHasCustomTag(lua_State* L) {
+    const auto& tags=EntityCustomTags(L);std::size_t size{};const auto* value=luaL_checklstring(L,2,&size);
+    const std::string_view tag(value,size);
+    lua_pushboolean(L,std::any_of(tags.begin(),tags.end(),[&](const auto& candidate){return candidate==tag;}));return 1;
+}
 int RepentogonEntityConfigEntityGetType(lua_State* L) {return EntityInt(L,0x00);}
 int RepentogonEntityConfigEntityGetVariant(lua_State* L) {return EntityInt(L,0x04);}
 int RepentogonEntityConfigEntityGetSubType(lua_State* L) {return EntityInt(L,0x08);}
@@ -530,8 +643,12 @@ constexpr RepentogonApiBinding kEntityConfigApis[]={
     MakeApi(0x0E023054,"EntityConfigBaby","GetName",RepentogonEntityConfigBabyGetName),
     MakeApi(0x0E023055,"EntityConfigBaby","GetSpritesheetPath",RepentogonEntityConfigBabyGetSpritesheetPath),
     MakeApi(0x0E023056,"EntityConfigBaby","GetAchievementID",RepentogonEntityConfigBabyGetAchievementID),
+    MakeApi(0x0E023057,"EntityConfigEntity","GetCustomTags",RepentogonEntityConfigEntityGetCustomTags),
+    MakeApi(0x0E023058,"EntityConfigEntity","HasCustomTag",RepentogonEntityConfigEntityHasCustomTag),
+    MakeApi(0x0E023059,"EntityConfigPlayer","GetTaintedCounterpart",RepentogonEntityConfigPlayerGetTaintedCounterpart),
+    MakeApi(0x0E02305A,"EntityConfigEntity","GetModName",RepentogonEntityConfigEntityGetModName),
 };
-static_assert(std::size(kEntityConfigApis)==55);
+static_assert(std::size(kEntityConfigApis)==59);
 }
 constinit const RepentogonBatch kRepentogonEntityConfigBatch{
     .name="entity-config-fields",

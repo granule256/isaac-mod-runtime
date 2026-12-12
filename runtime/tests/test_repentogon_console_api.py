@@ -21,6 +21,8 @@ static std::string errorText;
 static std::string warningText;
 static int errorCalls;
 static int warningCalls;
+static unsigned popped;
+static bool Pop(unsigned count){popped+=count;return true;}
 
 static bool Error(const char* text, std::size_t length) {
     ++errorCalls;
@@ -34,6 +36,9 @@ static bool Warning(const char* text, std::size_t length) {
     return true;
 }
 
+static bool Commands(isaac::runtime::console::ConsoleHistoryVisitor visitor,void* user) {
+ visitor(user,"newest",6);visitor(user,"oldest",6);return true;
+}
 static bool History(isaac::runtime::console::ConsoleHistoryVisitor visitor,
                     void* user) {
     visitor(user, "first", 5);
@@ -51,12 +56,18 @@ int main() {
     bindings.printError = &Error;
     bindings.printWarning = &Warning;
     bindings.visitHistory = &History;
+    bindings.visitCommandHistory = &Commands;
+    bindings.popHistory = &Pop;
     isaac::runtime::console::SetConsolePanelHostBindings(bindings);
 
     const char* script = R"lua(
 assert(type(Console) == 'table')
+Console.PopHistory();Console.PopHistory(0);Console.PopHistory(3);Console.PopHistory(-1)
+assert(not pcall(Console.PopHistory,'bad'))
 Console.PrintError('bad')
 Console.PrintWarning('careful')
+local commandHistory = Console.GetCommandHistory()
+assert(#commandHistory==2 and commandHistory[1]=='newest' and commandHistory[2]=='oldest')
 local history = Console.GetHistory()
 assert(#history == 2 and history[1] == 'first' and history[2] == 'second')
 assert(not pcall(function() Console.PrintError() end))
@@ -72,6 +83,7 @@ assert(not pcall(function() Console.GetHistory(1) end))
         std::fprintf(stderr, "%s\n", error);
         return 1;
     }
+    assert(popped==7);
     assert(errorCalls == 1 && errorText == "bad");
     assert(warningCalls == 1 && warningText == "careful\n");
     assert(LuaRuntime::ShutdownForModReload());

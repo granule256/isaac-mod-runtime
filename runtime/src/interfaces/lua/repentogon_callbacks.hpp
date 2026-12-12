@@ -3,9 +3,11 @@
 #include <array>
 #include <cstdint>
 
-namespace isaac::runtime { struct EngineColorMod; struct RepentogonBatch; struct ExtendedCallbackState; struct Api600MultiShotParams; }
+namespace isaac::runtime { struct EngineColorMod; struct RepentogonBatch; struct ExtendedCallbackState; struct Api600MultiShotParams; struct Api600TearParams; }
 
 namespace isaac::runtime::repentogon {
+struct BombCallbackParams;
+struct SpriteSheetCallbackChange;
 inline constexpr std::uint32_t kPreRenderCallbackId = 1135;
 inline constexpr std::uint32_t kPreMusicPlayJingleCallbackId = 1094;
 
@@ -29,7 +31,7 @@ enum class EventKind {
     UseCard, MusicPlay, PickupMorph, WeaponFired, CustomCache, PickupVoid,
     PlayerHudHearts, LegacyMultiShot, PlayerGridCollision, ActiveMaxCharge,
     PlayerHeartLimit, PlayerHealthType, TrinketAdded, PickupLootList, SlotPrize, BackdropColor,
-    NativeBatch2
+    NativeBatch2, PostUseItem, RoomDescriptorPair, BackwardsRoom, TearHitParams, BombDamage, BombTearflagEffects, TearflagEffects
 };
 enum class NativeCallbackArgumentKind : std::uint8_t {
     Integer, Boolean, Float, Entity, Grid, ItemConfig, Color, Vector, EngineString
@@ -97,12 +99,16 @@ struct Event {
     const char* subtitle{};
     std::uint64_t damageFlags{};
     Api600MultiShotParams* multiShot{};
+    Api600TearParams* tearParams{};
+    BombCallbackParams* bomb{};
+    SpriteSheetCallbackChange* sheetChange{};
     const char* customCacheTag{};
     double customCacheValue{};
     std::uintptr_t lootList{}, lootRng{};
     EngineColorMod* color{};
     const NativeCallbackArguments* nativeArguments{};
     Vector* outputVector{};
+    std::uintptr_t otherDescriptor{};
 };
 struct Result {
     bool hasBoolean{}, boolean{}, hasOffset{}; Vector offset{};

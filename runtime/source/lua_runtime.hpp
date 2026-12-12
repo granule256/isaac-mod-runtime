@@ -283,6 +283,9 @@ void DispatchPreGameExit(bool shouldSave);
 [[nodiscard]] bool DispatchPreUseItem(std::uintptr_t player, std::int32_t collectibleType,
                                       std::int32_t useFlags, std::int32_t activeSlot,
                                       std::int32_t customVarData);
+void DispatchPostUseItem(std::uintptr_t player, std::uint32_t collectible,
+                         std::uint32_t useFlags, std::int32_t slot,
+                         std::int32_t varData, std::uint64_t resultFlags) noexcept;
 isaac::runtime::UseItemCallbackResult DispatchUseItem(std::uintptr_t player, std::int32_t collectibleType, std::int32_t useFlags,
                      std::int32_t activeSlot, std::int32_t customVarData);
 

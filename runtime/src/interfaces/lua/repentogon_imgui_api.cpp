@@ -1,6 +1,11 @@
 #include "interfaces/lua/repentogon_imgui_api.hpp"
 
 #include "interfaces/lua/font_api.hpp"
+#include "interfaces/lua/remaining_api.hpp"
+#include "interfaces/lua/vector_api.hpp"
+#include "runtime_constants.hpp"
+#include "game_observer.hpp"
+#include "interfaces/lua/field_api.hpp"
 #include "interfaces/lua/runtime_perf.hpp"
 #include "lua_object_handles.hpp"
 #include "lua_runtime.hpp"
@@ -9,6 +14,8 @@
 #include <algorithm>
 #include <array>
 #include <cfloat>
+#include <cmath>
+#include <climits>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -16,6 +23,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 extern "C" {
 #include <lauxlib.h>
@@ -27,7 +35,6 @@ namespace {
 
 constexpr std::size_t kMaxElements = 256;
 constexpr std::size_t kMaxCallbacks = 11;
-constexpr std::size_t kMaxOptions = 16;
 constexpr std::size_t kMaxNotifications = 16;
 constexpr std::size_t kNotificationBytes = 128;
 constexpr std::size_t kFrameLines = 96;
@@ -50,6 +57,12 @@ enum class ElementKind : std::uint8_t {
     Combobox,
     SliderInteger,
     InputFloat,
+    InputInteger,
+    DragInteger,
+    DragFloat,
+    SliderFloat,
+    RadioButtons,
+    InputColor,
 };
 
 enum class CallbackKind : std::uint8_t {
@@ -81,6 +94,10 @@ struct Element {
     int parent{-1};
     int linkedWindow{-1};
     bool visible{};
+    bool evaluatedVisible{},pinned{},positionSet{};
+    float windowX{},windowY{};
+    int windowTab{},windowSelection{-1};
+    std::uint64_t generation{};
     bool checked{};
     int selectedIndex{};
     int intValue{};
@@ -89,10 +106,19 @@ struct Element {
     float maximum{FLT_MAX};
     float step{1.0F};
     float stepFast{100.0F};
-    std::array<std::string, kMaxOptions> options{};
+    double dragRemainder{};
+    std::string numberFormat;
+    bool numberUnsigned{};
+    bool horizontalOptions{true};
+    bool colorAlpha{};
+    unsigned colorChannel{};
+    std::array<float,4> colorValue{0,0,0,1};
+    std::vector<std::string> options;
     std::size_t optionCount{};
     std::array<int, kMaxCallbacks> callbackRefs{};
     std::uint32_t clickCount{};
+    bool hasTextColor{};
+    std::array<float,4> textColor{};
     bool active{};
 };
 
@@ -106,6 +132,7 @@ struct FrameLine {
     std::array<char, kLineBytes> text{};
     LineStyle style{LineStyle::Normal};
     int focusElement{-1};
+    int colorElement{-1};
 };
 
 struct Frame {
@@ -117,6 +144,17 @@ lua_State* g_state{};
 std::array<Element, kMaxElements> g_elements{};
 std::size_t g_elementCount{};
 bool g_visible{};
+bool g_visibilityDirty{},g_renderingWindows{};
+std::size_t g_pinnedWindows{};
+std::uint64_t g_elementGeneration{},g_pendingFocusGeneration{};
+int g_pendingFocus{-2};
+void RefreshWindowVisibility() noexcept {
+    g_pinnedWindows=0;g_visibilityDirty=true;
+    for(std::size_t i=0;i<g_elementCount;++i) {
+        const auto& e=g_elements[i];
+        if(e.active&&e.kind==ElementKind::Window&&e.visible&&e.pinned)++g_pinnedWindows;
+    }
+}
 int g_openWindow{-1};
 int g_selected{-1};
 int g_activeTabIndex{};
@@ -162,6 +200,7 @@ void ClearRetainedState(bool releaseLuaReferences) noexcept {
     g_selected = -1;
     g_activeTabIndex = 0;
     g_visible = false;
+    g_pinnedWindows=0;g_visibilityDirty=false;g_pendingFocus=-1;
     g_notifications = {};
     g_notificationStart = 0;
     g_notificationCount = 0;
@@ -207,6 +246,7 @@ int AddElementRecord(ElementKind kind, std::string id, std::string label, int pa
     element.label = std::move(label);
     element.parent = parent;
     element.active = true;
+    element.generation=++g_elementGeneration;
     return index;
 }
 
@@ -217,6 +257,12 @@ bool IsControl(ElementKind kind) noexcept {
         case ElementKind::Combobox:
         case ElementKind::SliderInteger:
         case ElementKind::InputFloat:
+        case ElementKind::InputInteger:
+        case ElementKind::DragInteger:
+        case ElementKind::DragFloat:
+        case ElementKind::SliderFloat:
+        case ElementKind::RadioButtons:
+        case ElementKind::InputColor:
             return true;
         default:
             return false;
@@ -279,9 +325,13 @@ void SetElementCallback(Element& element, CallbackKind kind, int reference) noex
 
 bool CallbackData(lua_State* state, const Element& element) {
     switch (element.kind) {
+        case ElementKind::InputColor:
+            for(unsigned i=0;i<(element.colorAlpha?4U:3U);++i)lua_pushnumber(state,element.colorValue[i]);
+            return true;
         case ElementKind::Checkbox:
             lua_pushboolean(state, element.checked ? 1 : 0);
             return true;
+        case ElementKind::RadioButtons:
         case ElementKind::Combobox:
             lua_pushinteger(state, element.selectedIndex);
             if (element.selectedIndex >= 0 &&
@@ -293,9 +343,13 @@ bool CallbackData(lua_State* state, const Element& element) {
                 lua_pushstring(state, "");
             }
             return true;
+        case ElementKind::InputInteger:
+        case ElementKind::DragInteger:
         case ElementKind::SliderInteger:
             lua_pushinteger(state, element.intValue);
             return true;
+        case ElementKind::DragFloat:
+        case ElementKind::SliderFloat:
         case ElementKind::InputFloat:
             lua_pushnumber(state, static_cast<lua_Number>(element.floatValue));
             return true;
@@ -315,7 +369,7 @@ void InvokeCallback(Element& element, CallbackKind kind) noexcept {
         return;
     }
     const int base = lua_gettop(g_state);
-    if (!lua_checkstack(g_state, 4)) {
+    if (!lua_checkstack(g_state, 6)) {
         return;
     }
     lua_rawgeti(g_state, LUA_REGISTRYINDEX, reference);
@@ -328,7 +382,8 @@ void InvokeCallback(Element& element, CallbackKind kind) noexcept {
     int arguments = 0;
     if (kind == CallbackKind::Edited) {
         static_cast<void>(CallbackData(g_state, element));
-        arguments = element.kind == ElementKind::Combobox ? 2 : 1;
+        arguments = element.kind == ElementKind::InputColor ? (element.colorAlpha?4:3) :
+            element.kind == ElementKind::Combobox || element.kind == ElementKind::RadioButtons ? 2 : 1;
     } else if (kind == CallbackKind::Clicked) {
         lua_pushnumber(g_state, static_cast<lua_Number>(element.clickCount));
         arguments = 1;
@@ -537,27 +592,30 @@ void MoveRootSelection(int direction) noexcept {
     g_selected = RootItemAt(ordinal);
 }
 
-void OpenLinkedWindow(int menuIndex) noexcept {
-    Element* item = ElementAt(menuIndex);
-    if (item == nullptr || item->kind != ElementKind::MenuItem ||
-        !ValidElement(item->linkedWindow)) {
+void FocusWindow(int index) noexcept {
+    if(g_renderingWindows) {
+        g_pendingFocus=index;
+        g_pendingFocusGeneration=ValidElement(index)?g_elements[static_cast<std::size_t>(index)].generation:0;
         return;
     }
-    g_openWindow = item->linkedWindow;
-    g_activeTabIndex = 0;
-    Element* window = ElementAt(g_openWindow);
-    if (window != nullptr) {
-        window->visible = true;
+    if(auto* previous=ElementAt(g_openWindow);previous&&previous->kind==ElementKind::Window) {
+        previous->windowTab=g_activeTabIndex;previous->windowSelection=g_selected;
     }
-    g_selected = FirstControlIn(ContentParent(g_openWindow));
+    auto* window=ElementAt(index);
+    if(!window||window->kind!=ElementKind::Window){g_openWindow=-1;g_activeTabIndex=0;g_selected=-1;return;}
+    g_openWindow=index;g_activeTabIndex=window->windowTab;g_selected=window->windowSelection;
+    EnsureWindowSelection();
 }
-
+void OpenLinkedWindow(int menuIndex) noexcept {
+    const auto* item=ElementAt(menuIndex);
+    if(!item||item->kind!=ElementKind::MenuItem||!ValidElement(item->linkedWindow))return;
+    const auto index=item->linkedWindow;
+    g_elements[static_cast<std::size_t>(index)].visible=true;
+    RefreshWindowVisibility();FocusWindow(index);
+}
 void CloseOpenWindow() noexcept {
-    if (Element* window = ElementAt(g_openWindow); window != nullptr) {
-        window->visible = false;
-    }
-    g_openWindow = -1;
-    g_selected = -1;
+    if(auto* window=ElementAt(g_openWindow))window->visible=false;
+    RefreshWindowVisibility();FocusWindow(-1);
 }
 
 void SwitchTab(int direction) noexcept {
@@ -613,15 +671,47 @@ void SetFloatValue(Element& element, float value) noexcept {
     InvokeCallback(element, CallbackKind::Edited);
 }
 
+bool EditNumeric(Element& element, int direction, bool fast = false) noexcept {
+    const auto kind=element.kind;
+    if(kind==ElementKind::InputInteger||kind==ElementKind::DragInteger) {
+        const double increment=direction*static_cast<double>(fast?element.stepFast:element.step);
+        element.dragRemainder+=increment;
+        const double integral=std::trunc(element.dragRemainder);
+        element.dragRemainder-=integral;
+        double candidate=static_cast<double>(element.intValue)+integral;
+        if(kind==ElementKind::DragInteger&&element.minimum<element.maximum)
+            candidate=std::clamp(candidate,static_cast<double>(element.minimum),static_cast<double>(element.maximum));
+        candidate=std::clamp(candidate,static_cast<double>(INT_MIN),static_cast<double>(INT_MAX));
+        if(!std::isfinite(candidate))return false;
+        const auto value=static_cast<int>(candidate);
+        if(value!=element.intValue){element.intValue=value;InvokeCallback(element,CallbackKind::Edited);}
+        return true;
+    }
+    if(kind==ElementKind::DragFloat||kind==ElementKind::SliderFloat) {
+        const float step=kind==ElementKind::SliderFloat?
+            static_cast<float>((static_cast<double>(element.maximum)-element.minimum)/100.0):element.step;
+        float value=element.floatValue+static_cast<float>(direction)*step;
+        if(element.minimum<element.maximum)value=std::clamp(value,element.minimum,element.maximum);
+        SetFloatValue(element,value);return true;
+    }
+    return false;
+}
+
 bool AdjustSelected(int direction) noexcept {
     Element* element = ElementAt(g_selected);
     if (element == nullptr) {
         return false;
     }
     switch (element->kind) {
+        case ElementKind::InputColor: {
+            auto& value=element->colorValue[element->colorChannel];
+            const auto changed=std::clamp(value+static_cast<float>(direction)*0.01F,0.0F,1.0F);
+            if(value!=changed){value=changed;InvokeCallback(*element,CallbackKind::Edited);}return true;
+        }
         case ElementKind::Checkbox:
             SetCheckboxValue(*element, !element->checked);
             return true;
+        case ElementKind::RadioButtons:
         case ElementKind::Combobox:
             SetComboboxValue(*element, element->selectedIndex + direction);
             return true;
@@ -633,7 +723,7 @@ bool AdjustSelected(int direction) noexcept {
                                         static_cast<float>(direction) * element->step);
             return true;
         default:
-            return false;
+            return EditNumeric(*element,direction);
     }
 }
 
@@ -643,6 +733,8 @@ bool ActivateSelected() noexcept {
         return false;
     }
     switch (element->kind) {
+        case ElementKind::InputColor:
+            element->colorChannel=(element->colorChannel+1)%(element->colorAlpha?4U:3U);return true;
         case ElementKind::MenuItem:
             OpenLinkedWindow(g_selected);
             return true;
@@ -653,6 +745,7 @@ bool ActivateSelected() noexcept {
         case ElementKind::Checkbox:
             SetCheckboxValue(*element, !element->checked);
             return true;
+        case ElementKind::RadioButtons:
         case ElementKind::Combobox:
             if (element->optionCount > 0) {
                 const int next =
@@ -664,10 +757,10 @@ bool ActivateSelected() noexcept {
             SetSliderValue(*element, element->intValue + 1);
             return true;
         case ElementKind::InputFloat:
-            SetFloatValue(*element, element->floatValue + element->step);
+            SetFloatValue(*element, element->floatValue + element->stepFast);
             return true;
         default:
-            return false;
+            return EditNumeric(*element,1,element->kind==ElementKind::InputInteger);
     }
 }
 
@@ -830,14 +923,60 @@ std::string_view ControlLabel(int elementIndex) noexcept {
     return element.label;
 }
 
+// Parse once at registration. A trailing percent in upstream's default "%d%"
+// is a literal suffix; never pass an unchecked conversion to variadic printf.
+std::string NumberFormat(lua_State* state, int argument, bool integer, bool* unsignedFormat) {
+    const std::string_view input=luaL_optstring(state,argument,integer?"%d%":"%.3f");
+    std::string format;unsigned conversions{};
+    for(std::size_t index=0;index<input.size();++index) {
+        if(input[index]!='%'){format+=input[index];continue;}
+        if(index+1==input.size()){format+="%%";continue;}
+        if(input[index+1]=='%'){format+="%%";++index;continue;}
+        const auto start=index++;
+        while(index<input.size()&&std::strchr("-+ #0",input[index]))++index;
+        while(index<input.size()&&input[index]>='0'&&input[index]<='9')++index;
+        if(index<input.size()&&input[index]=='.') {
+            ++index;while(index<input.size()&&input[index]>='0'&&input[index]<='9')++index;
+        }
+        const auto* allowed=integer?"diuxXo":"fFeEgGaA";
+        if(index==input.size()||!std::strchr(allowed,input[index])||++conversions!=1)
+            luaL_error(state,"ImGui numeric format expects one matching numeric conversion");
+        *unsignedFormat=integer&&std::strchr("uoxX",input[index]);
+        format.append(input.substr(start,index-start+1));
+    }
+    return format;
+}
+
+void NumericText(const Element& element,char* output,std::size_t capacity) {
+    if(element.kind==ElementKind::InputInteger) {
+        std::snprintf(output,capacity,"%d",element.intValue);return;
+    }
+    const auto& format=element.numberFormat;
+    if(element.kind==ElementKind::DragInteger) {
+        // The parser permits only int-width conversions for this widget.
+        if(element.numberUnsigned)std::snprintf(output,capacity,format.c_str(),static_cast<unsigned>(element.intValue));
+        else std::snprintf(output,capacity,format.c_str(),element.intValue);
+    } else std::snprintf(output,capacity,format.c_str(),static_cast<double>(element.floatValue));
+}
+
 void AddControlLine(Frame& content, int elementIndex) {
     const Element& element = g_elements[static_cast<std::size_t>(elementIndex)];
-    const bool selected = elementIndex == g_selected;
+    const bool selected = g_visible && elementIndex == g_selected;
     const LineStyle style = selected ? LineStyle::Selected : LineStyle::Normal;
     char body[kLineBytes]{};
     const std::string_view label = StripLeadingPrivateIcon(ControlLabel(elementIndex));
 
     switch (element.kind) {
+        case ElementKind::InputColor:
+            std::snprintf(body,sizeof(body),"%.*s: %c R %.3f  G %.3f  B %.3f",
+                static_cast<int>(label.size()),label.data(),"RGBA"[element.colorChannel],
+                static_cast<double>(element.colorValue[0]),static_cast<double>(element.colorValue[1]),
+                static_cast<double>(element.colorValue[2]));
+            if(element.colorAlpha) {
+                const auto used=std::strlen(body);
+                std::snprintf(body+used,sizeof(body)-used,"  A %.3f",static_cast<double>(element.colorValue[3]));
+            }
+            break;
         case ElementKind::Checkbox:
             std::snprintf(body, sizeof(body), "[%c] %.*s", element.checked ? 'x' : ' ',
                           static_cast<int>(label.size()), label.data());
@@ -859,6 +998,28 @@ void AddControlLine(Frame& content, int elementIndex) {
                           suffix.empty() ? "" : " ",
                           static_cast<int>(suffix.size()), suffix.data());
             break;
+        }
+        case ElementKind::InputInteger:
+        case ElementKind::DragInteger:
+        case ElementKind::DragFloat:
+        case ElementKind::SliderFloat: {
+            char number[kLineBytes]{};NumericText(element,number,sizeof(number));
+            std::snprintf(body,sizeof(body),"%.*s: %s",static_cast<int>(label.size()),label.data(),number);
+            break;
+        }
+        case ElementKind::RadioButtons: {
+            char row[kLineBytes]{};std::size_t used{};
+            for(std::size_t i=0;i<element.optionCount;++i) {
+                char option[kLineBytes]{};
+                std::snprintf(option,sizeof(option),"(%c) %s",static_cast<int>(i)==element.selectedIndex?'*':' ',element.options[i].c_str());
+                if(!element.horizontalOptions)AddTextLine(content,style,elementIndex,selected,option);
+                else {
+                    const auto written=std::snprintf(row+used,sizeof(row)-used,"%s%s",used?"  ":"",option);
+                    if(written>0)used+=std::min(static_cast<std::size_t>(written),sizeof(row)-used-1);
+                }
+            }
+            if(element.horizontalOptions)AddTextLine(content,style,elementIndex,selected,row);
+            return;
         }
         case ElementKind::InputFloat:
             std::snprintf(body, sizeof(body), "%.*s: %.3f", static_cast<int>(label.size()),
@@ -947,6 +1108,7 @@ void BuildWindowContent(Frame& content, int parent) {
         if (!element.active || element.parent != parent) {
             continue;
         }
+        const auto lineStart=content.count;
         switch (element.kind) {
             case ElementKind::Text:
             case ElementKind::TextWrapped:
@@ -972,6 +1134,7 @@ void BuildWindowContent(Frame& content, int parent) {
                 AddControlLine(content, static_cast<int>(index));
                 break;
         }
+        for(auto line=lineStart;line<content.count;++line)content.lines[line].colorElement=static_cast<int>(index);
     }
 }
 
@@ -1066,20 +1229,28 @@ void AppendNotifications(Frame& frame) {
 }
 
 void InvokeRenderCallbacks() {
-    if (!ValidElement(g_openWindow)) {
-        return;
-    }
-    const int content = ContentParent(g_openWindow);
-    const std::size_t count = g_elementCount;
-    for (std::size_t index = 0; index < count; ++index) {
-        Element& element = g_elements[index];
-        if (element.active && element.parent == content && IsControl(element.kind)) {
-            InvokeCallback(element, CallbackKind::Render);
-        }
+    const auto window=g_openWindow;
+    if(!ValidElement(window))return;
+    const auto generation=g_elements[static_cast<std::size_t>(window)].generation;
+    const auto alive=[&] {return ValidElement(window)&&g_elements[static_cast<std::size_t>(window)].generation==generation;};
+    InvokeCallback(g_elements[static_cast<std::size_t>(window)],CallbackKind::Render);
+    if(!alive())return;
+    const auto bar=ActiveTabBar(window);
+    if(ValidElement(bar))InvokeCallback(g_elements[static_cast<std::size_t>(bar)],CallbackKind::Render);
+    if(!alive())return;
+    const auto tab=TabAt(ActiveTabBar(window),g_activeTabIndex);
+    if(ValidElement(tab))InvokeCallback(g_elements[static_cast<std::size_t>(tab)],CallbackKind::Render);
+    if(!alive())return;
+    const auto content=ContentParent(window);
+    const auto count=g_elementCount;
+    for(std::size_t index=0;index<count&&index<g_elementCount;++index) {
+        auto& element=g_elements[index];
+        if(element.active&&element.parent==content&&static_cast<int>(index)!=bar)InvokeCallback(element,CallbackKind::Render);
+        if(!alive())return;
     }
 }
 
-Frame BuildFrame(const ImGuiViewport& viewport) {
+Frame BuildFrame(const ImGuiViewport& viewport, bool notifications = true) {
     Frame frame{};
     if (ValidElement(g_openWindow)) {
         EnsureWindowSelection();
@@ -1102,13 +1273,15 @@ Frame BuildFrame(const ImGuiViewport& viewport) {
             AddFormattedLine(frame, LineStyle::Help, -1, "  This page has no controls.");
         }
         AppendSelectedHelp(frame);
+        for(std::size_t index=0;index<frame.count;++index)
+            if(frame.lines[index].colorElement<0)frame.lines[index].colorElement=g_openWindow;
     } else {
         EnsureRootSelection();
         BuildRootFrame(frame);
         AddFormattedLine(frame, LineStyle::Help, -1,
                          "  Up/Down select  Accept open  Back close");
     }
-    AppendNotifications(frame);
+    if (notifications) AppendNotifications(frame);
     return frame;
 }
 
@@ -1242,7 +1415,13 @@ bool DrawFrame(const ImGuiViewport& viewport, const Frame& frame,
     std::uint32_t drawn = 0;
     for (std::size_t index = 0; index < frame.count; ++index) {
         const FrameLine& line = frame.lines[index];
-        const auto color = ColorForStyle(line.style);
+        auto color = ColorForStyle(line.style);
+        auto owner=line.colorElement>=0?line.colorElement:line.focusElement;
+        for(std::size_t depth=0;depth<g_elements.size()&&ValidElement(owner);++depth) {
+            const auto& element=g_elements[static_cast<std::size_t>(owner)];
+            if(element.hasTextColor){color=element.textColor;break;}
+            owner=element.parent;
+        }
         const float scale = ScaleForStyle(line.style) * std::max(viewport.scale, 0.25F);
         bool success = false;
         if (hooks.drawText != nullptr) {
@@ -1399,12 +1578,18 @@ int LuaUpdateData(lua_State* state) {
                 case ElementKind::Checkbox:
                     element.checked = lua_toboolean(state, 3) != 0;
                     return 0;
+                case ElementKind::RadioButtons:
                 case ElementKind::Combobox:
                     element.selectedIndex = static_cast<int>(luaL_checkinteger(state, 3));
                     return 0;
+                case ElementKind::DragInteger:
+                case ElementKind::InputInteger:
                 case ElementKind::SliderInteger:
+                    element.dragRemainder=0;
                     element.intValue = static_cast<int>(luaL_checkinteger(state, 3));
                     return 0;
+                case ElementKind::DragFloat:
+                case ElementKind::SliderFloat:
                 case ElementKind::InputFloat:
                     element.floatValue = static_cast<float>(luaL_checknumber(state, 3));
                     return 0;
@@ -1417,7 +1602,8 @@ int LuaUpdateData(lua_State* state) {
                 return luaL_error(state, "ImGui.UpdateData(ListValues) expects a table");
             }
             const auto length = lua_rawlen(state, 3);
-            element.optionCount = std::min<std::size_t>(length, kMaxOptions);
+            element.optionCount = length;
+            element.options.resize(length);
             for (std::size_t index = 0; index < element.optionCount; ++index) {
                 lua_rawgeti(state, 3, static_cast<lua_Integer>(index + 1));
                 const char* value = luaL_checkstring(state, -1);
@@ -1434,6 +1620,13 @@ int LuaUpdateData(lua_State* state) {
             return 0;
         case 5:
             element.label = std::string(CheckText(state, 3, "ImGui.UpdateData"));
+            return 0;
+        case 6:
+            if(element.kind!=ElementKind::InputColor)return luaL_error(state,"ImGuiData.ColorValues requires a color input");
+            luaL_checktype(state,3,LUA_TTABLE);
+            for(unsigned i=0;i<(element.colorAlpha?4U:3U);++i) {
+                lua_rawgeti(state,3,i+1);element.colorValue[i]=static_cast<float>(luaL_checknumber(state,-1));lua_pop(state,1);
+            }
             return 0;
         default:
             return luaL_error(state, "ImGuiData %d is outside the retained MGO subset",
@@ -1553,7 +1746,8 @@ int LuaAddCombobox(lua_State* state) {
     }
     Element& record = g_elements[static_cast<std::size_t>(element)];
     const auto length = lua_rawlen(state, 5);
-    record.optionCount = std::min<std::size_t>(length, kMaxOptions);
+    record.optionCount = length;
+    record.options.resize(length);
     for (std::size_t index = 0; index < record.optionCount; ++index) {
         lua_rawgeti(state, 5, static_cast<lua_Integer>(index + 1));
         const char* value = luaL_checkstring(state, -1);
@@ -1627,6 +1821,173 @@ int LuaAddInputFloat(lua_State* state) {
     return 0;
 }
 
+int LuaAddInputColor(lua_State* state) {
+    const auto parent=RequireParent(state,1,"ImGui.AddInputColor");
+    const auto id=CheckText(state,2,"ImGui.AddInputColor");
+    if(id.empty()||FindElementById(id)>=0)return luaL_error(state,"ImGui.AddInputColor requires a new non-empty id");
+    const auto label=luaL_optstring(state,3,"");
+    const bool alpha=!lua_isnoneornil(state,8);
+    std::array<float,4> color{};
+    for(unsigned i=0;i<4;++i)color[i]=static_cast<float>(luaL_optnumber(state,i+5,i==3?1:0));
+    const auto callback=CheckCallback(state,4,"ImGui.AddInputColor");
+    const auto index=AddElementRecord(ElementKind::InputColor,std::string(id),label,parent);
+    if(index<0){if(IsCallbackReference(callback))luaL_unref(state,LUA_REGISTRYINDEX,callback);return luaL_error(state,"ImGui element capacity is exhausted");}
+    auto& element=g_elements[static_cast<std::size_t>(index)];element.colorValue=color;element.colorAlpha=alpha;
+    if(IsCallbackReference(callback))SetElementCallback(element,CallbackKind::Edited,callback);
+    return 0;
+}
+
+int LuaAddNumeric(lua_State* state,ElementKind kind,const char* owner) {
+    const auto parent=RequireParent(state,1,owner);
+    const auto id=CheckText(state,2,owner);
+    if(id.empty()||FindElementById(id)>=0)return luaL_error(state,"%s requires a new non-empty id",owner);
+    const auto label=luaL_optstring(state,3,"");
+    const bool integer=kind==ElementKind::InputInteger||kind==ElementKind::DragInteger;
+    const auto integerValue=integer?static_cast<int>(luaL_optinteger(state,5,0)):0;
+    const auto value=integer?0.0F:static_cast<float>(luaL_optnumber(state,5,0));
+    float step=1,fast=100,minimum=-FLT_MAX,maximum=FLT_MAX;
+    std::string format;bool unsignedFormat{};
+    if(kind==ElementKind::InputInteger) {
+        step=static_cast<float>(luaL_optinteger(state,6,1));fast=static_cast<float>(luaL_optinteger(state,7,100));
+    } else if(kind==ElementKind::SliderFloat) {
+        minimum=static_cast<float>(luaL_optnumber(state,6,FLT_MIN));maximum=static_cast<float>(luaL_optnumber(state,7,FLT_MAX));
+        format=NumberFormat(state,8,false,&unsignedFormat);
+    } else {
+        step=static_cast<float>(luaL_optnumber(state,6,1));
+        if(integer) {
+            minimum=static_cast<float>(luaL_optinteger(state,7,0));
+            // MSVC converts the PC default FLT_MAX to INT_MIN, disabling the DragInt bounds.
+            maximum=static_cast<float>(luaL_optinteger(state,8,INT_MIN));
+        } else {
+            minimum=static_cast<float>(luaL_optnumber(state,7,FLT_MIN));maximum=static_cast<float>(luaL_optnumber(state,8,FLT_MAX));
+        }
+        format=NumberFormat(state,9,integer,&unsignedFormat);
+    }
+    const auto callback=CheckCallback(state,4,owner);
+    const auto index=AddElementRecord(kind,std::string(id),label,parent);
+    if(index<0){if(IsCallbackReference(callback))luaL_unref(state,LUA_REGISTRYINDEX,callback);return luaL_error(state,"ImGui element capacity is exhausted");}
+    auto& element=g_elements[static_cast<std::size_t>(index)];
+    element.intValue=integerValue;element.floatValue=value;element.step=step;element.stepFast=fast;
+    element.minimum=minimum;element.maximum=maximum;element.numberFormat=std::move(format);element.numberUnsigned=unsignedFormat;
+    if(IsCallbackReference(callback))SetElementCallback(element,CallbackKind::Edited,callback);
+    return 0;
+}
+int LuaAddInputInteger(lua_State* state){return LuaAddNumeric(state,ElementKind::InputInteger,"ImGui.AddInputInteger");}
+int LuaAddDragInteger(lua_State* state){return LuaAddNumeric(state,ElementKind::DragInteger,"ImGui.AddDragInteger");}
+int LuaAddDragFloat(lua_State* state){return LuaAddNumeric(state,ElementKind::DragFloat,"ImGui.AddDragFloat");}
+int LuaAddSliderFloat(lua_State* state){return LuaAddNumeric(state,ElementKind::SliderFloat,"ImGui.AddSliderFloat");}
+int LuaAddRadioButtons(lua_State* state) {
+    const auto parent=RequireParent(state,1,"ImGui.AddRadioButtons");
+    const auto id=CheckText(state,2,"ImGui.AddRadioButtons");
+    if(id.empty()||FindElementById(id)>=0)return luaL_error(state,"ImGui.AddRadioButtons requires a new non-empty id");
+    luaL_checktype(state,4,LUA_TTABLE);
+    const auto selected=static_cast<int>(luaL_optinteger(state,5,0));
+    if(!lua_isnoneornil(state,6))luaL_checktype(state,6,LUA_TBOOLEAN);
+    std::vector<std::string> options;
+    const auto count=lua_rawlen(state,4);options.reserve(count);
+    for(std::size_t i=0;i<count;++i){lua_rawgeti(state,4,static_cast<lua_Integer>(i+1));options.emplace_back(luaL_checkstring(state,-1));lua_pop(state,1);}
+    const auto callback=CheckCallback(state,3,"ImGui.AddRadioButtons");
+    const auto index=AddElementRecord(ElementKind::RadioButtons,std::string(id),"",parent);
+    if(index<0){if(IsCallbackReference(callback))luaL_unref(state,LUA_REGISTRYINDEX,callback);return luaL_error(state,"ImGui element capacity is exhausted");}
+    auto& element=g_elements[static_cast<std::size_t>(index)];element.options=std::move(options);element.optionCount=count;element.selectedIndex=selected;
+    element.horizontalOptions=lua_isnoneornil(state,6)||lua_toboolean(state,6)!=0;
+    if(IsCallbackReference(callback))SetElementCallback(element,CallbackKind::Edited,callback);
+    return 0;
+}
+
+int RequireWindow(lua_State* state,int argument,const char* name) {
+    const auto index=RequireElementId(state,argument,name);
+    if(g_elements[static_cast<std::size_t>(index)].kind!=ElementKind::Window)
+        luaL_error(state,"%s expects a Window element",name);
+    return index;
+}
+int LuaGetVisible(lua_State* state) {
+    const auto& e=g_elements[static_cast<std::size_t>(RequireElementId(state,1,"ImGui.GetVisible"))];
+    lua_pushboolean(state,(g_visible||e.pinned)&&e.evaluatedVisible);return 1;
+}
+int LuaSetVisible(lua_State* state) {
+    const auto index=RequireElementId(state,1,"ImGui.SetVisible");luaL_checktype(state,2,LUA_TBOOLEAN);
+    auto& e=g_elements[static_cast<std::size_t>(index)];e.visible=lua_toboolean(state,2)!=0;
+    if(e.kind==ElementKind::Window){RefreshWindowVisibility();if(e.visible)FocusWindow(index);else if(g_openWindow==index)FocusWindow(-1);}
+    return 0;
+}
+int LuaSetWindowPinned(lua_State* state) {
+    const auto index=RequireWindow(state,1,"ImGui.SetWindowPinned");luaL_checktype(state,2,LUA_TBOOLEAN);
+    g_elements[static_cast<std::size_t>(index)].pinned=lua_toboolean(state,2)!=0;RefreshWindowVisibility();return 0;
+}
+int LuaGetWindowPinned(lua_State* state) {
+    // Fixed upstream C wrapper reads its ID from argument 2.
+    const auto index=RequireWindow(state,2,"ImGui.GetWindowPinned");
+    lua_pushboolean(state,g_elements[static_cast<std::size_t>(index)].pinned);return 1;
+}
+int LuaSetWindowPosition(lua_State* state) {
+    const auto index=RequireWindow(state,1,"ImGui.SetWindowPosition");
+    const auto x=static_cast<float>(luaL_checknumber(state,2)),y=static_cast<float>(luaL_checknumber(state,3));
+    auto& e=g_elements[static_cast<std::size_t>(index)];e.windowX=x;e.windowY=y;e.positionSet=true;return 0;
+}
+int LuaSetTextColor(lua_State* state) {
+    auto& element=g_elements[static_cast<std::size_t>(RequireElementId(state,1,"ImGui.SetTextColor"))];
+    std::array<float,4> color{static_cast<float>(luaL_checknumber(state,2)),
+        static_cast<float>(luaL_checknumber(state,3)),static_cast<float>(luaL_checknumber(state,4)),
+        static_cast<float>(luaL_optnumber(state,5,1))};
+    element.textColor=color;element.hasTextColor=true;return 0;
+}
+int LuaGetGameWindowRect(lua_State* state) {
+    // Switch draws this overlay directly into the game's full-screen target.
+    // Its origin is (0,0); its live extent uses the same WIDTH/HEIGHT globals
+    // as the native overlay renderer, without desktop-window coordinates.
+    float width{},height{};
+    static_cast<void>(ReadFloatGlobalSlot(kIsaacScreenWidthSlotOffset,&width));
+    static_cast<void>(ReadFloatGlobalSlot(kIsaacScreenHeightSlotOffset,&height));
+    PushLuaVector(state,0,0);PushLuaVector(state,width,height);return 2;
+}
+int LuaElementExists(lua_State* state) {
+    lua_pushboolean(state,FindElementById(CheckText(state,1,"ImGui.ElementExists"))>=0);return 1;
+}
+int LuaRemoveCallback(lua_State* state) {
+    auto& e=g_elements[static_cast<std::size_t>(RequireElementId(state,1,"ImGui.RemoveCallback"))];
+    const auto type=luaL_checkinteger(state,2);
+    if(type>=0&&static_cast<std::size_t>(type)<e.callbackRefs.size())UnrefCallback(&e.callbackRefs[static_cast<std::size_t>(type)]);
+    return 1;
+}
+int LuaUpdateText(lua_State* state) {
+    auto& e=g_elements[static_cast<std::size_t>(RequireElementId(state,1,"ImGui.UpdateText"))];
+    e.label=std::string(CheckText(state,2,"ImGui.UpdateText"));return 1;
+}
+int LuaAddText(lua_State* state) {
+    const auto parent=RequireParent(state,1,"ImGui.AddText");
+    const auto text=lua_isnoneornil(state,2)?std::string_view{}:CheckText(state,2,"ImGui.AddText");
+    const bool wrapped=lua_toboolean(state,3)!=0;
+    const auto id=lua_isnoneornil(state,4)?std::string_view{}:CheckText(state,4,"ImGui.AddText");
+    if(!id.empty()&&FindElementById(id)>=0)return luaL_error(state,"ImGui.AddText: duplicate id");
+    if(AddElementRecord(wrapped?ElementKind::TextWrapped:ElementKind::Text,std::string(id),std::string(text),parent)<0)
+        return luaL_error(state,"ImGui element capacity is exhausted");
+    return 1;
+}
+int LuaRemoveElement(lua_State* state) {
+    const auto index=FindElementById(CheckText(state,1,"ImGui.RemoveElement"));
+    if(index<0)return 0;
+    std::array<bool,kMaxElements> removed{};removed[static_cast<std::size_t>(index)]=true;
+    bool changed=true;
+    while(changed){changed=false;for(std::size_t i=0;i<g_elementCount;++i){
+        const auto parent=g_elements[i].parent;
+        if(!removed[i]&&parent>=0&&removed[static_cast<std::size_t>(parent)]){removed[i]=true;changed=true;}
+    }}
+    for(std::size_t i=0;i<g_elementCount;++i){
+        auto& e=g_elements[i];
+        if(removed[i]){for(auto& ref:e.callbackRefs)UnrefCallback(&ref);e=Element{};}
+        else if(e.linkedWindow>=0&&removed[static_cast<std::size_t>(e.linkedWindow)])e.linkedWindow=-1;
+    }
+    if(g_openWindow>=0&&removed[static_cast<std::size_t>(g_openWindow)]){g_openWindow=-1;g_activeTabIndex=0;}
+    if(g_selected>=0&&removed[static_cast<std::size_t>(g_selected)])g_selected=-1;
+    while(g_elementCount&&!g_elements[g_elementCount-1].active)--g_elementCount;
+    RefreshWindowVisibility();
+    return 0;
+}
+int LuaReset(lua_State*) {
+    const bool shown=g_visible;ClearRetainedState(true);g_visible=shown;return 0;
+}
+
 int LuaShow(lua_State* state) {
     if (lua_gettop(state) > 1) {
         return luaL_error(state, "ImGui.Show accepts no arguments");
@@ -1654,6 +2015,27 @@ int LuaIsVisible(lua_State* state) {
 void InstallImGuiTable(lua_State* state) {
     lua_newtable(state);
     const luaL_Reg functions[] = {
+        {"AddInputColor",LuaAddInputColor},
+        {"AddInputInteger",LuaAddInputInteger},
+        {"AddDragInteger",LuaAddDragInteger},
+        {"AddDragFloat",LuaAddDragFloat},
+        {"AddSliderFloat",LuaAddSliderFloat},
+        {"AddRadioButtons",LuaAddRadioButtons},
+        {"GetVisible",LuaGetVisible},
+        {"SetVisible",LuaSetVisible},
+        {"GetWindowPinned",LuaGetWindowPinned},
+        {"SetWindowPinned",LuaSetWindowPinned},
+        {"SetWindowPosition",LuaSetWindowPosition},
+        {"SetTextColor",LuaSetTextColor},
+        {"GetGameWindowRect",LuaGetGameWindowRect},
+        {"ElementExists",LuaElementExists},
+        {"RemoveCallback",LuaRemoveCallback},
+        {"UpdateText",LuaUpdateText},
+        {"AddText",LuaAddText},
+        {"RemoveElement",LuaRemoveElement},
+        {"RemoveMenu",LuaRemoveElement},
+        {"RemoveWindow",LuaRemoveElement},
+        {"Reset",LuaReset},
         {"CreateMenu", LuaCreateMenu},
         {"CreateWindow", LuaCreateWindow},
         {"LinkWindowToElement", LuaLinkWindowToElement},
@@ -1679,16 +2061,45 @@ void InstallImGuiTable(lua_State* state) {
         lua_setfield(state, -2, entry.name);
     }
     lua_setglobal(state, "ImGui");
+    constexpr char coordinates[]=R"lua(
+ImGui.WorldToImGui=function(world_pos)
+    local scr_xy=Isaac.WorldToScreen(world_pos)
+    local _,imgui_wh=ImGui.GetGameWindowRect()
+    return Vector(scr_xy.X*imgui_wh.X/Isaac.GetScreenWidth(),scr_xy.Y*imgui_wh.Y/Isaac.GetScreenHeight())
+end
+ImGui.ImGuiToWorld=function(imgui_pos)
+    local _,imgui_wh=ImGui.GetGameWindowRect()
+    return Isaac.RenderToWorld(Vector(imgui_pos.X*Isaac.GetScreenWidth()/imgui_wh.X,imgui_pos.Y*Isaac.GetScreenHeight()/imgui_wh.Y))
+end
+)lua";
+    if(luaL_loadbuffer(state,coordinates,sizeof(coordinates)-1,"@imgui-coordinates.lua")!=LUA_OK)lua_error(state);
+    lua_call(state,0,0);
 
     lua_getglobal(state, "Isaac");
     if (lua_istable(state, -1)) {
         lua_pushcfunction(state, LuaShow);
         lua_setfield(state, -2, "OpenConsole");
+        lua_pushcfunction(state,RepentogonIsaacRenderToWorld);
+        lua_setfield(state,-2,"RenderToWorld");
     }
     lua_pop(state, 1);
 }
 
 }  // namespace
+
+int RepentogonIsaacRenderToWorld(lua_State* state) {
+    const auto& input=*RequireVectorArgument(state,1);
+    float width{},height{};GameRenderOffset offset{};
+    if(!ReadFloatGlobalSlot(kIsaacScreenWidthSlotOffset,&width)||
+       !ReadFloatGlobalSlot(kIsaacScreenHeightSlotOffset,&height)||
+       ReadGameRenderOffset(LuaRuntime::GameOwnerSlot(),&offset)!=GameRoomObservation::Success)
+        return luaL_error(state,"Isaac.RenderToWorld requires an active room and screen dimensions");
+    // Pinned REPENTOGON LuaIsaac.cpp: render coordinates include both room
+    // scroll and screen shake; unlike ScreenToWorld there is no POINTSCALE.
+    PushLuaVector(state,((input.x-offset.x)-(width-338.0F)*0.5F)/0.65F+60.0F,
+        ((input.y-offset.y)-(height-182.0F)*0.5F)/0.65F+140.0F);
+    return 1;
+}
 
 int RegisterRepentogonImGuiApi(lua_State* state) noexcept {
     if (state == nullptr) {
@@ -1746,6 +2157,10 @@ void SetRepentogonImGuiVisible(bool visible) noexcept {
             EnsureRootSelection();
         }
     }
+}
+
+bool RepentogonImGuiNeedsRender() noexcept {
+    return g_state&&(g_visible||g_pinnedWindows!=0||g_visibilityDirty);
 }
 
 bool RepentogonImGuiVisible() noexcept {
@@ -1826,26 +2241,47 @@ bool DrawRepentogonImGui(const ImGuiViewport& viewport) noexcept {
 }
 
 bool DrawRepentogonImGui(const ImGuiViewport& viewport, const ImGuiDrawHooks& hooks) noexcept {
-    if (!g_visible || g_state == nullptr || viewport.width <= 0.0F || viewport.height <= 0.0F) {
-        return false;
+    if(!RepentogonImGuiNeedsRender()||viewport.width<=0||viewport.height<=0)return false;
+    const auto stackTop=lua_gettop(g_state);
+    if(hooks.drawText==nullptr&&stackTop!=0)return false;
+    g_metrics.lastCallbackCalls=0;g_metrics.lastTextCommands=0;
+    const auto started=RuntimePerfTick();
+    const auto savedWindow=g_openWindow,savedTab=g_activeTabIndex,savedSelection=g_selected;
+    const auto savedGeneration=ValidElement(savedWindow)?g_elements[static_cast<std::size_t>(savedWindow)].generation:0;
+    if(auto* focused=ElementAt(savedWindow)){focused->windowTab=savedTab;focused->windowSelection=savedSelection;}
+    g_renderingWindows=true;g_pendingFocus=-2;g_visibilityDirty=false;
+    bool drawn=false;std::uint32_t commands{};std::size_t visibleOrdinal{};
+    if(g_visible&&!ValidElement(savedWindow)) {
+        const auto frame=BuildFrame(viewport);drawn=DrawFrame(viewport,frame,hooks);commands+=g_metrics.lastTextCommands;
     }
-    const int stackTop = lua_gettop(g_state);
-    if (hooks.drawText == nullptr && stackTop != 0) {
-        return false;
+    for(std::size_t index=0;index<g_elementCount;++index) {
+        auto& initial=g_elements[index];
+        if(!initial.active||initial.kind!=ElementKind::Window)continue;
+        initial.evaluatedVisible=initial.visible;
+        if(!initial.evaluatedVisible||(!g_visible&&!initial.pinned))continue;
+        const auto generation=initial.generation;
+        g_openWindow=static_cast<int>(index);g_activeTabIndex=initial.windowTab;g_selected=initial.windowSelection;
+        InvokeRenderCallbacks();
+        if(!ValidElement(static_cast<int>(index))||g_elements[index].generation!=generation)continue;
+        auto& window=g_elements[index];g_openWindow=static_cast<int>(index);
+        auto area=viewport;
+        area.x=window.positionSet?window.windowX:viewport.x+static_cast<float>(visibleOrdinal)*20.0F;
+        area.y=window.positionSet?window.windowY:viewport.y+static_cast<float>(visibleOrdinal)*20.0F;
+        ++visibleOrdinal;
+        const auto frame=BuildFrame(area, !drawn);drawn=DrawFrame(area,frame,hooks)||drawn;commands+=g_metrics.lastTextCommands;
+        window.windowTab=g_activeTabIndex;window.windowSelection=g_selected;
     }
-    g_metrics.lastCallbackCalls = 0;
-    g_metrics.lastTextCommands = 0;
-    const std::uint64_t started = RuntimePerfTick();
-    InvokeRenderCallbacks();
-    const Frame frame = BuildFrame(viewport);
-    const std::uint64_t finishedBuild = RuntimePerfTick();
-    if (started != 0 && finishedBuild >= started) {
-        const std::uint64_t micros =
-            (finishedBuild - started) * 1000000ULL / RuntimePerfTicksPerSecond();
-        g_metrics.lastBuildMicroseconds =
-            static_cast<std::uint32_t>(std::min<std::uint64_t>(micros, UINT32_MAX));
+    g_renderingWindows=false;
+    const auto validSaved=ValidElement(savedWindow)&&g_elements[static_cast<std::size_t>(savedWindow)].generation==savedGeneration;
+    g_openWindow=validSaved?savedWindow:-1;g_activeTabIndex=validSaved?savedTab:0;g_selected=validSaved?savedSelection:-1;
+    if(g_pendingFocus!=-2) {
+        const auto validPending=ValidElement(g_pendingFocus)&&g_elements[static_cast<std::size_t>(g_pendingFocus)].generation==g_pendingFocusGeneration;
+        FocusWindow(validPending?g_pendingFocus:-1);g_pendingFocus=-2;
     }
-    return DrawFrame(viewport, frame, hooks);
+    g_metrics.lastTextCommands=commands;
+    const auto finished=RuntimePerfTick();
+    if(started&&finished>=started)g_metrics.lastBuildMicroseconds=static_cast<std::uint32_t>(std::min<std::uint64_t>((finished-started)*1000000ULL/RuntimePerfTicksPerSecond(),UINT32_MAX));
+    return drawn;
 }
 
 ImGuiRuntimeMetrics RepentogonImGuiMetrics() noexcept {

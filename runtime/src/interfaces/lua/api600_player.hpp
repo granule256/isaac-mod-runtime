@@ -51,6 +51,8 @@ int Api600MultiShotParamsGetSpreadAngle(lua_State*);
 int Api600MultiShotParamsSetSpreadAngle(lua_State*);
 int Api600MultiShotParamsIsShootingBackwards(lua_State*);
 int Api600MultiShotParamsIsShootingSideways(lua_State*);
+bool PushApi600TearParamsSnapshot(lua_State*,const Api600TearParams&);
+bool ReadApi600TearParamsSnapshot(lua_State*,int,Api600TearParams*);
 bool PushApi600MultiShotParamsSnapshot(
     lua_State*, const Api600MultiShotParams&);
 bool ReadApi600MultiShotParamsSnapshot(

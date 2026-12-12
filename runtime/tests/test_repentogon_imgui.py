@@ -27,8 +27,10 @@ extern "C" {
 using namespace isaac::runtime;
 
 static std::string captured;
+static bool sawCustomTextColor;
 
-static void Capture(void*, const char* text, float, float, float, const float*) {
+static void Capture(void*, const char* text, float, float, float, const float* rgba) {
+    if(text&&std::strstr(text,"after")&&rgba[0]==0.25F&&rgba[1]==0.5F&&rgba[2]==0.75F&&rgba[3]==0.8F)sawCustomTextColor=true;
     captured.append(text ? text : "");
     captured.push_back('\n');
 }
@@ -191,6 +193,33 @@ end)
         return 1;
     }
 
+    if(luaL_dostring(state,R"lua(
+ImGui.CreateWindow('management','Management')
+ImGui.AddText('tab_options','before',false,'manage.text')
+assert(ImGui.ElementExists('manage.text') and not ImGui.ElementExists('missing'))
+assert(ImGui.UpdateText('manage.text','after')=='after')
+ImGui.SetTextColor('tab_options',0.25,0.5,0.75,0.8)
+ImGui.AddCallback('manage.text',ImGuiCallback.Render,function() error('removed callback ran') end)
+assert(ImGui.RemoveCallback('manage.text',ImGuiCallback.Render)==ImGuiCallback.Render)
+)lua")!=LUA_OK){std::fprintf(stderr,"%s\n",lua_tostring(state,-1));return 1;}
+    Draw();assert(captured.find("after")!=std::string::npos&&captured.find("before")==std::string::npos&&sawCustomTextColor);
+    if(luaL_dostring(state,R"lua(
+ImGui.RemoveElement('manage.text')
+ImGui.AddText('management','child',false,'manage.child')
+ImGui.RemoveWindow('management')
+assert(not ImGui.ElementExists('management') and not ImGui.ElementExists('manage.child') and not ImGui.ElementExists('manage.text'))
+ImGui.CreateMenu('temporary','Temporary')
+ImGui.AddElement('temporary','temporary.child',ImGuiElement.MenuItem,'Child')
+ImGui.RemoveMenu('temporary')
+assert(not ImGui.ElementExists('temporary.child'))
+ImGui.CreateWindow('visibility','Visibility')
+ImGui.RemoveElement('visibility')
+assert(not pcall(ImGui.UpdateText,'missing','bad'))
+ImGui.Reset()
+assert(not ImGui.ElementExists('visibility'))
+ImGui.CreateWindow('fresh','Fresh')
+assert(ImGui.ElementExists('fresh'))
+)lua")!=LUA_OK){std::fprintf(stderr,"%s\n",lua_tostring(state,-1));return 1;}
     ResetRepentogonImGui(state);
     lua_close(state);
     return 0;
