@@ -21,6 +21,7 @@ namespace {
 namespace native = console::native_panel;
 using console::GameFrameFunction;
 std::atomic<std::uintptr_t> s_ConsoleBase{};
+console::FontDrawPredecessor s_FontDrawPredecessor{};
 std::atomic<LuaRuntime::FontDrawStringFn> s_OriginalFontDraw{};
 std::atomic<LuaRuntime::FontDrawStringScaledFn> s_OriginalScaledFontDraw{};
 std::atomic<std::uintptr_t> s_ModNameReturnAddress{};
@@ -297,10 +298,17 @@ bool InstallConsoleFontDraw(const HookTarget& t, LuaRuntime::FontDrawStringFn or
     }
     const auto slot = t.base + n::kFontDrawGot;
     const auto previous=__atomic_load_n(static_cast<const std::uintptr_t*>(engine_memory::AsObject(slot)),__ATOMIC_ACQUIRE);
-    if (previous != engine_call::AddressOfFunction(original) && previous != t.base+kPltResolverOffset)
+    auto fallback = original;
+    if (s_FontDrawPredecessor && previous == engine_call::AddressOfFunction(s_FontDrawPredecessor))
+        fallback = s_FontDrawPredecessor;
+    else if (previous != engine_call::AddressOfFunction(original) && previous != t.base+kPltResolverOffset)
         return false;
-    s_OriginalFontDraw.store(original,std::memory_order_release);
+    s_OriginalFontDraw.store(fallback,std::memory_order_release);
     return Exchange(slot,previous,engine_call::AddressOfFunction(&IsaacModRuntime_ConsoleFontDraw));
+}
+
+void console::RegisterFontDrawPredecessor(FontDrawPredecessor draw) noexcept {
+    s_FontDrawPredecessor = draw;
 }
 
 void console::PrepareConsoleFontRendering() noexcept {

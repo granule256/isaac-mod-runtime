@@ -16,6 +16,9 @@ bool InstallModMenuFontDraw(const HookTarget&, const ModMenuFontDrawBinding&) no
 namespace console {
 using GameFrameFunction=void(*)(void*);
 void RenderConsoleAfterGame() noexcept;
+// Registered during module initialization, before the console can open.
+using FontDrawPredecessor = void (*)(void*, const char*, float, float, const void*, int, bool);
+void RegisterFontDrawPredecessor(FontDrawPredecessor draw) noexcept;
 void PrepareConsoleFontRendering() noexcept;
 inline void RunConsoleGameInput(void* game,GameFrameFunction original) noexcept {
     if (!ConsoleCapturesInput()) original(game);

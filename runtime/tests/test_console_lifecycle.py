@@ -15,9 +15,9 @@ class ConsoleLifecycleTests(unittest.TestCase):
   for pc in (0x4bdcc,0x4bef0,0x4bf64,0x4c1fc,0x4c348,0x4c5e8):
    self.assertEqual(int.from_bytes(d[pc:pc+4],'little'),0x94000000|((0x6719b0-pc)//4))
   text=(ROOT/'runtime/src/infrastructure/console/console_panel_guards.hpp').read_text()
-  for name,off in re.findall(r'k(\w+)Offset=0x([0-9A-F]+)',text):
+  for name,off in re.findall(r'k(\w+)Offset=0x([0-9A-Fa-f]+)',text):
    raw=re.search('k'+name+r'Bytes=\{(.*?)\}',text).group(1)
-   self.assertEqual(bytes(int(x,16)for x in re.findall(r'0x([0-9A-F]{2})',raw)),d[int(off,16):int(off,16)+16],name)
+   self.assertEqual(bytes(int(x,16)for x in re.findall(r'0x([0-9A-Fa-f]{2})',raw)),d[int(off,16):int(off,16)+16],name)
  def test_mod_name_draw_symbol_and_call_site(self):
   sys.path.insert(0,str(ROOT/'tools'));from gen_engine_symbol_signatures import NRO
   from nro_symbols import parse_dynamic_relocations
@@ -57,7 +57,7 @@ constexpr std::array<std::uint8_t,16> interpolationPltBytes={0x50,0x21,0x00,0x90
 unsigned input{},updates{},renders{},panel{};
 void Input(void*){++input;}void Update(void*){++updates;}void Render(void*){assert(renders==panel);++renders;}
 namespace isaac::runtime::console {void RenderConsoleAfterGame()noexcept{assert(renders==panel+1);++panel;}}
-unsigned fontLoads{},unicodeDraws{};
+unsigned fontLoads{},unicodeDraws{},dailyDraws{};
 const float color[4]={1,1,1,1};
 const char* candidate="help (\xe5\xb8\xae\xe5\x8a\xa9)";
 std::string modNameDrawn;
@@ -85,6 +85,10 @@ FontDrawStringScaledUTF8Fn FontDrawStringScaledUTF8Thunk() noexcept {
   modNameDrawn=text;
  };
 }
+}
+void DailyDraw(void*,const char* text,float x,float y,const void* rgba,int width,bool center){
+ assert(std::strcmp(text,"Daily")==0&&x==10&&y==15&&rgba==color&&width==123&&center);
+ ++dailyDraws;
 }
 int main(){
  auto draw=[](std::uintptr_t address,const char* text) {
@@ -149,6 +153,16 @@ int main(){
  }
  assert(InstallConsoleFontDraw(t,original));
  assert(fontSlot()==reinterpret_cast<std::uintptr_t>(&IsaacModRuntime_ConsoleFontDraw));
+ // The daily menu installs its DrawString wrapper before the first console frame.
+ const auto daily=reinterpret_cast<std::uintptr_t>(&DailyDraw);
+ memcpy(image.data()+n::kFontDrawGot,&daily,sizeof(daily));
+ assert(!InstallConsoleFontDraw(t,original)&&fontSlot()==daily);
+ console::RegisterFontDrawPredecessor(&DailyDraw);
+ assert(InstallConsoleFontDraw(t,original));
+ assert(fontSlot()==reinterpret_cast<std::uintptr_t>(&IsaacModRuntime_ConsoleFontDraw));
+ IsaacModRuntime_ConsoleFontDraw(nullptr,"Daily",10,15,color,123,true);
+ assert(dailyDraws==1);
+ for(auto site:n::kConsoleFontDrawSites) assert(draw(site+4,candidate));
  const ModMenuFontDrawBinding nameBinding{0x100,0x200,0x300,0x400,{1},{2},{3}};
  copy(nameBinding.callSite,nameBinding.callBytes);
  copy(nameBinding.plt,nameBinding.pltBytes);
