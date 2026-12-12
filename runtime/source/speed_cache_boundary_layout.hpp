@@ -15,6 +15,9 @@ inline constexpr std::uint32_t kOriginal=0x394002A8U;
 constexpr std::uint32_t Branch(std::uintptr_t from,std::uintptr_t to) noexcept {
  return 0x14000000U|(static_cast<std::uint32_t>(static_cast<std::int64_t>(to)-static_cast<std::int64_t>(from))/4U&0x3FFFFFFU);
 }
+using ExtraImageVerifier=bool(*)(const std::uint8_t*,std::size_t) noexcept;
+inline ExtraImageVerifier g_EvaluateStatImageVerifier{};
+inline void SetEvaluateStatImageVerifier(ExtraImageVerifier verifier) noexcept {g_EvaluateStatImageVerifier=verifier;}
 inline bool ImageMatches(const std::uint8_t* image,std::size_t size) noexcept {
  if(!image||size<kGate+32||size<kFunction+kLength||
     std::memcmp(image+0x40,kBuildId.data(),kBuildId.size()))return false;
@@ -28,7 +31,8 @@ inline bool ImageMatches(const std::uint8_t* image,std::size_t size) noexcept {
       ?static_cast<std::uint8_t>(kOriginal>>((at-kSource)*8)):image[at];
   hash=(hash^byte)*1099511628211ULL;
  }
- return hash==kFunctionHash||hash==kFunctionHashWithActiveMaxCharge;
+ return hash==kFunctionHash||hash==kFunctionHashWithActiveMaxCharge||
+    (g_EvaluateStatImageVerifier&&g_EvaluateStatImageVerifier(image,size));
 }
 // PC 0x734511 dispatches CACHE_SPEED before its later 0.1..2 clamp. NS resumes
 // at 0x2857AC (tear-flag test), reaching the native clamp at 0x28BE64..0x28BE8C.

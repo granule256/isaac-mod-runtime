@@ -1,3 +1,6 @@
+#include "interfaces/lua/repentogon_split_tear_api.hpp"
+#include "interfaces/lua/repentogon_historyhud_api.hpp"
+#include "interfaces/lua/repentogon_entity_api.hpp"
 #include "domain/console/console_panel_state.hpp"
 #include "infrastructure/console/console_bridge.hpp"
 #include "interfaces/lua/console_controls_menu.hpp"
@@ -1681,6 +1684,12 @@ void RegisterPcLuaEnumTables(lua_State* state) {
             lua_setglobal(state, repentogonTables[tableIndex].name);
         }
     }
+    static constexpr LuaIntegerConstant evaluateStatStages[]={
+        {"TEARS_UP",0},{"FLAT_TEARS",1},{"DAMAGE_UP",2},
+        {"FLAT_DAMAGE",3},{"PRE_FLAT_DAMAGE",4},
+    };
+    SetIntegerConstants(state,evaluateStatStages,std::size(evaluateStatStages));
+    lua_setglobal(state,"EvaluateStatStage");
 }
 
 
@@ -4226,7 +4235,7 @@ struct CallbackArgument {
         Room,
         RoomDescriptor,
         LevelGenerator, LevelGeneratorRoom, BossPool, RoomConfig, GridDesc, Weapon, BackdropColor,
-        ItemConfig, Color, EngineString, LootList, MultiShotParams, TearParams, IntegerList,
+        ItemConfig, Color, EngineString, LootList, MultiShotParams, TearParams, IntegerList, HistoryHud,
     };
     Kind kind;
     std::int64_t number;
@@ -4661,6 +4670,8 @@ public:
     std::size_t textFilterSize{};
     std::uintptr_t callbackLootListDestination{};
     isaac::runtime::repentogon::Vector* callbackVectorDestination{};
+    isaac::runtime::RepentogonEntityVector* callbackStatusVectorDestination{};
+    void* callbackStatusSourceDestination{};
     isaac::runtime::Api600TearParams* callbackTearDestination{};
     isaac::runtime::BitSet128Value* callbackBitsDestination{};
     bool ownerBatch{false};
@@ -4717,6 +4728,7 @@ private:
         int colorAnchor = 0;
         int lootListAnchor = 0;
         int vectorAnchor = 0;
+        const void* statusSourceSnapshot = nullptr;
         int tearAnchor = 0, bitsAnchor = 0;
         if (self->argumentPacking == ArgumentPacking::InputAction) {
             // MC_INPUT_ACTION's fixed `(Entity, InputHook, ButtonAction)` pack. The filter is the
@@ -4814,6 +4826,8 @@ private:
                 case CallbackArgument::Kind::BossPool:
                     isaac::runtime::PushRepentogonBossPoolPoolHandle(state,
                         isaac::runtime::engine_memory::AsObject(argument.entity));break;
+                case CallbackArgument::Kind::HistoryHud:
+                    isaac::runtime::PushRepentogonHistoryHud(state,argument.entity);break;
                 case CallbackArgument::Kind::RoomConfig:
                     isaac::runtime::PushApi500RoomConfig(state,argument.entity,0);break;
                 case CallbackArgument::Kind::GridDesc:
@@ -4867,7 +4881,11 @@ private:
                     break;
                 case CallbackArgument::Kind::Vector:
                     // 渲染偏移（`Vector` userdata，与 `Room:GetRenderScrollOffset()` 给出的是同一种值类型）。
-                    if (index == 0 && self->callbackVectorDestination) {
+                    if(index==4&&self->callbackStatusVectorDestination) {
+                        isaac::runtime::PushLuaVector(state,argument.x,argument.y);
+                        lua_pushvalue(state,-1);vectorAnchor=argumentRoot;
+                        lua_insert(state,vectorAnchor);
+                    } else if (index == 0 && self->callbackVectorDestination) {
                         const auto* value = self->callbackVectorDestination;
                         isaac::runtime::PushLuaVector(state, value->x, value->y);
                         lua_pushvalue(state, -1);
@@ -4887,6 +4905,15 @@ private:
                 case CallbackArgument::Kind::Reference:
                     // `EntityRef` 句柄（缓冲区从引擎那个引用搬，见 entity_ref_api.cpp）。
                     isaac::runtime::PushEntityRefArgument(state, argument.entity);
+                    if(index==2&&self->callbackStatusSourceDestination) {
+                        statusSourceSnapshot=isaac::runtime::EntityRefBufferAt(state,-1);
+                        if(!statusSourceSnapshot)
+                            return luaL_error(state,"status Source snapshot is unavailable");
+                        // Keep a stable userdata buffer pointer: later Color or
+                        // Vector anchors can shift this snapshot's stack index.
+                        lua_pushvalue(state,-1);
+                        lua_insert(state,argumentRoot);
+                    }
                     break;
                 case CallbackArgument::Kind::None:
                     break;
@@ -4923,6 +4950,12 @@ private:
             const auto* value = isaac::runtime::RequireVectorArgument(state, vectorAnchor);
             *self->callbackVectorDestination = {value->x, value->y};
         }
+        if(vectorAnchor&&self->callbackStatusVectorDestination) {
+            const auto* value=isaac::runtime::RequireVectorArgument(state,vectorAnchor);
+            *self->callbackStatusVectorDestination={value->x,value->y};
+        }
+        if(statusSourceSnapshot&&self->callbackStatusSourceDestination)
+            std::memcpy(self->callbackStatusSourceDestination,statusSourceSnapshot,0x30);
         if(lootListAnchor&&self->callbackLootListDestination)
             static_cast<void>(isaac::runtime::MoveRepentogonPickupLootListToNative(
                 state,lootListAnchor,self->callbackLootListDestination));
@@ -5138,6 +5171,61 @@ void ParseRepentogonReturn(lua_State* state,void* opaque) {
     auto& context=*static_cast<RepentogonReturnContext*>(opaque);
     const auto& event=*context.event;
     const auto id=event.id;
+    if(id==1226) {
+        if(lua_isnumber(state,-1)) {
+            context.result.hasNumber=true;
+            context.result.number=static_cast<float>(lua_tonumber(state,-1));
+        }
+        return;
+    }
+    if(id==1047) {
+        if(lua_isboolean(state,-1)) {
+            context.result.hasBoolean=true;
+            context.result.boolean=lua_toboolean(state,-1)!=0;
+        }
+        return;
+    }
+    if(id==1048)return;
+
+    if(id==1493){context.result=isaac::runtime::DecodeBossThematicReturn(state,-1);return;}
+
+if(id==1027) {
+    if(lua_isboolean(state,-1)) {
+        context.result.hasBoolean=true;
+        context.result.boolean=lua_toboolean(state,-1)!=0;
+    } else if(lua_istable(state,-1)) {
+        context.result.hasTable=true;
+        const auto* sink=event.historyHudHide;
+        if(sink&&sink->add) {
+            const char* fields[]={"HideCollectibles","HideTrinkets"};
+            for(unsigned kind=0;kind<2;++kind) {
+                lua_getfield(state,-1,fields[kind]);
+                if(lua_istable(state,-1)) {
+                    lua_pushnil(state);
+                    while(lua_next(state,-2)) {
+                        if(lua_isinteger(state,-2)) {
+                            const auto itemId=static_cast<std::int32_t>(
+                                lua_tointeger(state,-2));
+                            sink->add(sink->user,itemId,kind!=0);
+                        }
+                        lua_pop(state,1);
+                    }
+                }
+                lua_pop(state,1);
+            }
+        }
+    }
+    return;
+}
+if(id==1028||id==1029)return;
+
+    if(id==1465) {
+        if(!event.collider)return;
+        auto& parameters=*reinterpret_cast<isaac::runtime::status_effect::Parameters*>(event.collider);
+        context.result.hasBoolean=true;
+        context.result.boolean=isaac::runtime::status_effect::DecodeReturn(state,-1,parameters);
+        return;
+    }
     if(id==1264) {
         if(lua_isboolean(state,-1)) {
             context.result.hasBoolean=true;
@@ -5514,6 +5602,16 @@ void ParseRepentogonReturn(lua_State* state,void* opaque) {
         context.result.second=static_cast<std::int32_t>(type);
         return;
     }
+    if(id==1328||id==1329||id==1331) {
+        if(lua_isboolean(state,-1)) {
+            context.result.hasBoolean=true;
+            context.result.boolean=lua_toboolean(state,-1)!=0;
+        } else if(id==1331&&lua_isuserdata(state,-1)) {
+            const auto* position=isaac::runtime::RequireVectorArgument(state,-1);
+            context.result.hasOffset=true;context.result.offset={position->x,position->y};
+        }
+        return;
+    }
     const bool entityRender=(id>=1080&&id<=1089)||id==1038||id==1039||id==1151||id==1152;
     const bool nativeVector=id==1040||id==1293||id==1295||id==1297;
     const bool gridPre=id>=1400&&id<=1462&&(id&1)==0;
@@ -5556,8 +5654,28 @@ isaac::runtime::repentogon::Result DispatchRepentogonCallback(
     WeaponCallbackScope weapon;
     auto filter=CallbackRegistry::kNoCallbackFilter;
     CardRngScope lootRngScope{};
-    switch(event.kind) {
+    if(event.id==1465||event.id==1466) {
+        if(!event.collider)return {};
+        auto& parameters=*reinterpret_cast<status_effect::Parameters*>(event.collider);
+        filter=parameters.status;
+        status_effect::AppendArguments(invoker.arguments,parameters);
+        invoker.callbackStatusSourceDestination=engine_memory::AsObject(parameters.source);
+        if(parameters.status==9)invoker.callbackStatusVectorDestination=&parameters.direction;
+    } else switch(event.kind) {
         case EventKind::NativeBatch2: {
+            if(isaac::runtime::PrepareCustomSplitTear(event,invoker))break;
+            if(event.id>=1054 && event.id<=1057) {
+                if(!event.title)return {};
+                filter=event.first;
+                invoker.arguments.AddEntity(event.object);
+                invoker.arguments.AddInteger(event.first);
+                invoker.arguments.AddText(event.title);
+                invoker.arguments.AddInteger(event.second);
+                if(event.id<=1055)invoker.arguments.AddInteger(event.third);
+                else invoker.arguments.AddBoolean(event.low);
+                break;
+            }
+
             if(!event.nativeArguments||event.nativeArguments->count>
                     repentogon::NativeCallbackArguments::kMaximum)return {};
             const auto& packed=*event.nativeArguments;
@@ -5610,6 +5728,8 @@ isaac::runtime::repentogon::Result DispatchRepentogonCallback(
                     case repentogon::NativeCallbackArgumentKind::GridDesc:
                         invoker.arguments.AddNativeView(CallbackArgument::Kind::GridDesc,argument.object);
                         break;
+                    case repentogon::NativeCallbackArgumentKind::HistoryHud:
+                        invoker.arguments.AddNativeView(CallbackArgument::Kind::HistoryHud,argument.object);break;
                     case repentogon::NativeCallbackArgumentKind::IntegerList: {
                         std::array<std::int8_t,8> values{};
                         if(argument.integer<0||argument.integer>8||
@@ -6045,6 +6165,27 @@ isaac::runtime::repentogon::Result DispatchRepentogonCallback(
                 invoker.arguments.AddVector(renderPos.x,renderPos.y);
                 invoker.arguments.AddVector(renderScale.x,renderScale.y);
                 invoker.arguments.AddInteger(event.first);
+            } else if(event.id==1328) {
+                filter=event.first;
+                invoker.arguments.AddInteger(event.first);
+                invoker.arguments.AddBoolean(event.low);
+            } else if(event.id==1329||event.id==1330) {
+                if(!event.offset||!event.object)return {};
+                filter=event.first;
+                invoker.arguments.AddInteger(event.first);
+                invoker.arguments.AddVector(event.offset->x,event.offset->y);
+                invoker.arguments.AddCallbackSprite(event.object);
+                if(event.collider)invoker.arguments.AddCallbackSprite(event.collider);
+                else invoker.arguments.AddNil();
+                invoker.arguments.AddBoolean(event.low);
+            } else if(event.id==1331||event.id==1332) {
+                if(!event.object||!event.offset||!event.chargeBar||!event.color)return {};
+                filter=event.first;
+                invoker.arguments.AddInteger(event.first);
+                invoker.arguments.AddCallbackSprite(event.object);
+                invoker.arguments.AddVector(event.offset->x,event.offset->y);
+                invoker.arguments.AddVector(event.chargeBar->x,event.chargeBar->y);
+                invoker.arguments.AddColor(engine_memory::AddressOf(event.color));
             } else if(event.id==1333) {
                 repentogon::Vector renderPos{};
                 if(!event.object||!event.collider||

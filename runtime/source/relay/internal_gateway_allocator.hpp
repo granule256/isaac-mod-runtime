@@ -4,9 +4,9 @@
 
 namespace isaac::runtime::relay {
 
-// Callback phases and their supporting sites exceed 64 bindings.
+// Production callbacks and their supporting sites exceed 128 bindings.
 // Gateways remain packed in the existing arena; no extra executable pages.
-inline constexpr std::size_t kInternalBindingCapacity=128;
+inline constexpr std::size_t kInternalBindingCapacity=256;
 
 // 只管理安装期位置；已提交位置即使发布失败也不回收。
 class InternalGatewayAllocator final {

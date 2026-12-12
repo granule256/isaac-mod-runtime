@@ -1,3 +1,4 @@
+#include "interfaces/lua/repentogon_entity_api.hpp"
 #include "interfaces/lua/api100_native.hpp"
 #include "infrastructure/call/engine_call_access.hpp"
 #include "infrastructure/memory/engine_field_access.hpp"
@@ -21,6 +22,7 @@ __attribute__((noinline)) std::uintptr_t Resolve(lua_State* state,const Entry& e
     engine_memory::EngineMemoryReadable(base+entry.offset,16)&&
     engine_call::VerifyEntryBytes(base+entry.offset,entry.guard,16,
                                   &engine_memory::EngineMemoryReadable);
+  if(!cache.valid)cache.valid=status_effect::VerifiedNativeEntry(base,entry.offset,entry.guard,16);
 #if defined(__SWITCH__)
   // 仅对与入口中继重合的公开API补登记校验；成功缓存热路径不增加工作。
   if(!cache.valid && base && base<=UINTPTR_MAX-entry.offset-16) {
@@ -35,6 +37,8 @@ __attribute__((noinline)) std::uintptr_t Resolve(lua_State* state,const Entry& e
     fallback=EntryRelayFallbackEntry(HookId::EntityPlayerInit);
    else if(entry.offset==kGameDevolveEnemyOffset)
     fallback=EntryRelayFallbackEntry(HookId::GameDevolveEnemy);
+   else if(entry.offset==kGameSpawnExOffset)
+    fallback=EntryRelayFallbackEntry(HookId::GameSpawnEx);
    if(fallback) {
     std::array<std::uint8_t,16> original{};
     std::memcpy(original.data(),entry.guard,original.size());

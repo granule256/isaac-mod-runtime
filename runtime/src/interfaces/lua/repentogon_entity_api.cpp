@@ -6,11 +6,14 @@
 #include "interfaces/lua/isaac_api.hpp"
 #include "interfaces/lua/pickup_flip_api.hpp"
 #include "interfaces/lua/vector_api.hpp"
+#include "interfaces/lua/color_api.hpp"
+#include "interfaces/lua/engine_color_mod.hpp"
 #include "lua_object_handles.hpp"
 #include "lua_runtime.hpp"
 #include "runtime_constants.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -20,6 +23,104 @@ extern "C" {
 }
 
 namespace isaac::runtime {
+namespace status_effect {
+int CombineReturn(lua_State* state) {
+    const auto status = luaL_checkinteger(state, 1);
+    if (status < 0 || status >= 16) return luaL_error(state, "unknown status effect");
+    lua_settop(state, 7);
+    const auto type = lua_type(state, 2);
+    if (type == LUA_TNUMBER && !lua_isinteger(state, 2))
+        return luaL_error(state, "status effect duration must be an integer");
+    if (type != LUA_TNUMBER && type != LUA_TBOOLEAN && type != LUA_TTABLE && type != LUA_TNIL)
+        return luaL_error(state, "invalid status effect callback return type");
+    if (type == LUA_TTABLE) {
+        if (!HasReturnTable(static_cast<std::int32_t>(status)))
+            return luaL_error(state, "table not expected for status effect");
+        const unsigned fields = status == 14 ? 4 : (status == 3 || status == 9 || status == 12) ? 3 : 2;
+        unsigned count = 0;
+        lua_pushnil(state);
+        while (lua_next(state, 2)) {
+            ++count;
+            const auto field = lua_isinteger(state, -2) ? lua_tointeger(state, -2) : 0;
+            bool valid = true;
+            if (field == 1) valid = lua_isinteger(state, -1);
+            else if (field == fields) valid = lua_isboolean(state, -1);
+            else if (field == 2 && status == 9) valid = TryVectorArgument(state, -1) != nullptr;
+            else if (field == 3 && status == 14) valid = TryColorArgument(state, -1) != nullptr;
+            else if (field > 1 && field < fields) valid = lua_type(state, -1) == LUA_TNUMBER;
+            if (!valid || count > 4) return luaL_error(state, "invalid status effect callback table");
+            lua_pop(state, 1);
+        }
+        // The upstream runner creates a new merged table; it never fills in or
+        // mutates the author's returned table.
+        for (unsigned field = 1; field <= 4; ++field) {
+            lua_geti(state, 2, field);
+            if (lua_isnil(state, -1)) lua_pop(state, 1);
+            else lua_replace(state, 2 + field);
+        }
+        lua_createtable(state, 4, 0);
+        for (unsigned field = 1; field <= 4; ++field) {
+            lua_pushvalue(state, 2 + field);
+            lua_rawseti(state, -2, field);
+        }
+        lua_replace(state, 7);
+    } else if (type == LUA_TNUMBER) {
+        lua_pushvalue(state, 2); lua_replace(state, 3);
+        if (lua_istable(state, 7)) { lua_pushvalue(state, 2); lua_rawseti(state, 7, 1); }
+        else { lua_pushvalue(state, 2); lua_replace(state, 7); }
+    } else if (type == LUA_TBOOLEAN && !lua_toboolean(state, 2)) {
+        lua_pushboolean(state, false); lua_replace(state, 7);
+    }
+    for (int index = 3; index <= 7; ++index) lua_pushvalue(state, index);
+    return 5;
+}
+bool DecodeReturn(lua_State* state, int index, Parameters& value) noexcept {
+    index = lua_absindex(state, index);
+    if (lua_isboolean(state, index)) return lua_toboolean(state, index) != 0;
+    const auto integer = [&](int at, std::int32_t& output) {
+        if (!lua_isinteger(state, at)) return false;
+        // The PC producer casts Lua's integer to a native signed 32-bit int.
+        const auto bits = static_cast<std::uint32_t>(lua_tointeger(state, at));
+        std::memcpy(&output, &bits, sizeof(output));
+        return true;
+    };
+    if (lua_isinteger(state, index)) {
+        static_cast<void>(integer(index, value.duration));
+        return true;
+    }
+    if (!lua_istable(state, index) || !HasReturnTable(value.status)) return true;
+    const unsigned fields = value.status == 14 ? 4 :
+        (value.status == 3 || value.status == 9 || value.status == 12) ? 3 : 2;
+    if (lua_rawlen(state, index) > 4) return true;
+    auto updated = value;
+    for (unsigned field = 1; field <= fields; ++field) {
+        lua_rawgeti(state, index, field);
+        bool valid = true;
+        if (!lua_isnil(state, -1)) {
+            if (field == 1) valid = integer(-1, updated.duration);
+            else if (field == fields) {
+                valid = lua_isboolean(state, -1);
+                if (valid) updated.flag = lua_toboolean(state, -1) != 0;
+            } else if (field == 2 && value.status == 9) {
+                const auto* vector = TryVectorArgument(state, -1);
+                valid = vector != nullptr;
+                if (valid) updated.direction = {vector->x, vector->y};
+            } else if (field == 3 && value.status == 14) {
+                const auto* color = TryColorArgument(state, -1);
+                valid = color != nullptr;
+                if (valid) updated.color = EngineColorModFromHandle(*color);
+            } else {
+                valid = lua_type(state, -1) == LUA_TNUMBER;
+                if (valid) updated.amount = static_cast<float>(lua_tonumber(state, -1));
+            }
+        }
+        lua_pop(state, 1);
+        if (!valid) return true;
+    }
+    value = updated;
+    return true;
+}
+} // namespace status_effect
 namespace {
 #if defined(__SWITCH__)
 constexpr std::uint8_t kGiveMinecartGuard[]={0xff,0x03,0x01,0xd1,0xfd,0x7b,0x01,0xa9,0xfd,0x43,0x00,0x91,0xf6,0x57,0x02,0xa9};

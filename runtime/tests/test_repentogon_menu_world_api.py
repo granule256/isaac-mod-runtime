@@ -551,8 +551,9 @@ assert(not pcall(function() MenuManager.GetViewPosition() end))
     assert(LuaRuntime::ShutdownForModReload());
     std::array<std::uint8_t, 15> persisted_marks{};
     bool persisted_tainted = false;
-    assert(!isaac::runtime::RepentogonGetCustomCompletionMarks(
+    assert(isaac::runtime::RepentogonGetCustomCompletionMarks(
         41, &persisted_marks, &persisted_tainted));
+    assert(persisted_marks[0] == 2);
     LuaRuntime::SetRuntimeExtensionInstaller(nullptr);
     isaac::runtime::SetRepentogonMenuWorldNativeTestBindings({});
     isaac::runtime::repentogon::SetNativePort(nullptr);
@@ -589,11 +590,12 @@ class RepentogonMenuWorldApiTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_static_menu_world_surface(self) -> None:
+        from .test_completion_mark_persistence import completion_driver
         with tempfile.TemporaryDirectory(prefix="repentogon-menu-world-") as folder:
             binary = test_support.build_lua_harness(
                 source_root=SOURCE,
                 workdir=Path(folder),
-                harness_source=DRIVER,
+                harness_source=completion_driver(),
                 extra_sources=() if EXTRA_SOURCE in test_support.layered_lua_runtime_sources(SOURCE) else (EXTRA_SOURCE,),
             )
             result = subprocess.run(

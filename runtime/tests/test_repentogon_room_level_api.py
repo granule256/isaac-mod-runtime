@@ -139,6 +139,7 @@ extern const RepentogonBatch kRepentogonColorBatch{"test-color"};
 extern const RepentogonBatch kRepentogonRenderValueBatch{"test-render-value"};
 extern const RepentogonBatch kRepentogonScoreSheetBatch{"test-score-sheet"};
 extern const RepentogonBatch kRepentogonHistoryBatch{"test-history"};
+extern const RepentogonBatch kRepentogonHistoryHudBatch{"test-history-hud"};
 extern const RepentogonBatch kRepentogonGameStateApiBatch{"test-game-state"};
 extern const RepentogonBatch kRepentogonWeaponMethodsBatch{"test-weapon-methods"};
 extern const RepentogonBatch kRepentogonEntityBombBatch{"test-entity-bomb"};

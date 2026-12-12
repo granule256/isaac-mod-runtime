@@ -2,10 +2,13 @@
 
 #include <array>
 #include <cstdint>
+#include "domain/callback/completion_mark_transaction.hpp"
+#include "domain/runtime/status.hpp"
 
 struct lua_State;
 
 namespace isaac::runtime {
+class ISaveFilePort;
 
 int RepentogonMenuManagerGetActiveMenu(lua_State* state);
 int RepentogonMenuManagerSetActiveMenu(lua_State* state);
@@ -46,6 +49,28 @@ int RepentogonPauseMenuGetMyStuffSprite(lua_State* state);
 int RepentogonPauseMenuGetCompletionMarksSprite(lua_State* state);
 int RepentogonIsaacGetCompletionMark(lua_State* state);
 int RepentogonIsaacSetCompletionMarks(lua_State* state);
+int RepentogonIsaacSetCompletionMark(lua_State* state);
+int RepentogonIsaacFillCompletionMarks(lua_State* state);
+int RepentogonIsaacClearCompletionMarks(lua_State* state);
+
+// A transaction binds the one completion owner to the current profile/slot.
+// Keep this object alive while consuming Store(), including the record runner.
+// Reset, profile/slot changes and callback reentry cannot redirect its writes.
+class RepentogonCompletionMarkStore {
+public:
+    [[nodiscard]] Status Begin() noexcept;
+    [[nodiscard]] completion_marks::CustomStore Store() noexcept;
+    [[nodiscard]] Status status() const noexcept { return status_; }
+private:
+    bool Current() noexcept;
+    static bool Read(void*, int, completion_marks::Marks&) noexcept;
+    static bool Write(void*, int, const completion_marks::Marks&) noexcept;
+    static bool Persist(void*) noexcept;
+    ISaveFilePort* files_{};
+    unsigned slot_{};
+    std::uint64_t generation_{};
+    Status status_{StatusCode::InvalidState};
+};
 bool RepentogonGetCustomCompletionMarks(
     int playerType, std::array<std::uint8_t, 15>* marks, bool* tainted) noexcept;
 void ResetRepentogonCustomCompletionMarks() noexcept;
@@ -66,6 +91,8 @@ struct RepentogonMenuWorldNativeTestBindings {
     bool (*isRenderingBossIntro)(const void*){};
     void (*startBossIntro)(void*, std::uint32_t, std::uint32_t){};
     std::int32_t (*completionCounterId)(std::int32_t, std::int32_t){};
+    void (*increaseEventCounter)(void*, std::int32_t, std::int32_t){};
+    const char* (*completionPlayerName)(void*, const char*, int, const char*, bool*){};
 };
 void SetRepentogonMenuWorldNativeTestBindings(
     RepentogonMenuWorldNativeTestBindings bindings) noexcept;

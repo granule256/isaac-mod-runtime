@@ -1,53 +1,268 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <limits>
+#include <map>
+#include <string>
+#include <string_view>
 #include <unordered_map>
+#include <vector>
 
 namespace isaac::runtime::innate_collectibles {
 
-// REPENTOGON 1.0.12e keeps innate copies outside the real inventory. MGO
-// restores its persistent copies in MC_POST_GAME_STARTED on a continued run.
-inline std::unordered_map<std::uintptr_t,
-                          std::unordered_map<std::int32_t, std::int32_t>> g_Items;
-
-inline std::int32_t Count(std::uintptr_t player, std::int32_t item) noexcept {
-    if (g_Items.empty()) return 0;
-    const auto owner = g_Items.find(player);
-    if (owner == g_Items.end()) return 0;
-    const auto found = owner->second.find(item);
-    return found == owner->second.end() ? 0 : found->second;
+struct Notification {
+    std::uint32_t id{};
+    std::uintptr_t player{};
+    std::int32_t item{}, amount{}, duration{-1};
+    bool added{}, trinket{}, expired{};
+    std::string key;
+};
+// Engine effects and EvaluateItems must finish before the post notification.
+// No pointers or iterators into the store survive a call through this port.
+struct Port {
+    void (*changed)(std::uintptr_t, bool trinket, std::int32_t item,
+                    std::int32_t amount, bool added, bool costume,
+                    bool legacyRemove, bool evaluate){};
+    void (*evaluate)(std::uintptr_t){};
+    void (*notify)(const Notification&){};
+};
+struct TemporaryItem {
+    std::int32_t item{}, amount{};
+    std::uint64_t deadline{};
+};
+struct Group {
+    std::unordered_map<std::int32_t, std::int32_t> persistent;
+    std::unordered_map<std::int32_t, std::int32_t> totals;
+    std::vector<TemporaryItem> temporary; // insertion order: remove oldest first
+    bool Empty() const noexcept { return persistent.empty() && temporary.empty(); }
+};
+inline constexpr auto kNever = std::numeric_limits<std::uint64_t>::max();
+struct Items {
+    std::map<std::string, Group, std::less<>> groups;
+    std::unordered_map<std::int32_t, std::int64_t> totals;
+    std::uint64_t nextDeadline{kNever};
+    std::uint64_t tick{};
+};
+struct Player {
+    std::array<Items, 2> kinds;
+};
+inline std::unordered_map<std::uintptr_t, Player> g_Players;
+inline std::int32_t Sanitize(std::int32_t item, bool trinket) noexcept {
+    return trinket ? item & 0xffff : item;
 }
-
+inline std::int32_t Total(std::uintptr_t player, bool trinket, std::int32_t item) noexcept {
+    const auto owner = g_Players.find(player);
+    if (owner == g_Players.end()) return 0;
+    const auto& totals = owner->second.kinds[trinket].totals;
+    const auto found = totals.find(Sanitize(item, trinket));
+    return found == totals.end() ? 0 : static_cast<std::int32_t>(
+        std::min<std::int64_t>(found->second, INT32_MAX));
+}
+inline std::int32_t Count(std::uintptr_t player, std::int32_t item) noexcept {
+    return Total(player, false, item);
+}
+inline std::int32_t TrinketCount(std::uintptr_t player, std::int32_t item) noexcept {
+    return Total(player, true, item);
+}
+inline std::int32_t GroupCount(std::uintptr_t player, bool trinket,
+                               std::int32_t item, std::string_view key) noexcept {
+    const auto owner = g_Players.find(player);
+    if (owner == g_Players.end()) return 0;
+    const auto& groups = owner->second.kinds[trinket].groups;
+    const auto found = groups.find(key);
+    if (found == groups.end()) return 0;
+    const auto count = found->second.totals.find(Sanitize(item, trinket));
+    return count == found->second.totals.end() ? 0 : count->second;
+}
+inline void Subtract(Items& items, std::int32_t item, std::int32_t amount) {
+    const auto found = items.totals.find(item);
+    if (found == items.totals.end()) return;
+    found->second -= amount;
+    if (!found->second) items.totals.erase(found);
+}
+inline void Notify(const Port& port, Notification event) {
+    if (port.notify) port.notify(event);
+}
+inline std::int32_t Add(std::uintptr_t player, bool trinket, std::int32_t item,
+                        std::int32_t amount, const std::string& key,
+                        std::int32_t duration, bool costume, const Port& port) {
+    if (amount <= 0) return 0;
+    item = Sanitize(item, trinket);
+    amount = std::min(amount, std::numeric_limits<std::int32_t>::max() - Total(player, trinket, item));
+    if (!amount) return 0;
+    Notification event{trinket ? 1055U : 1054U, player, item, amount,
+                       duration, true, trinket, false, key};
+    auto& owner = g_Players[player];
+    auto& items = owner.kinds[trinket];
+    auto& group = items.groups[key];
+    if (duration > 0) {
+        const auto deadline = items.tick + static_cast<std::uint32_t>(duration);
+        group.temporary.push_back({item, amount, deadline});
+        items.nextDeadline = std::min(items.nextDeadline, deadline);
+    } else group.persistent[item] += amount;
+    items.totals[item] += amount;
+    group.totals[item] += amount;
+    if (port.changed) port.changed(player, trinket, item, amount, true, costume, false, true);
+    Notify(port, std::move(event));
+    return amount;
+}
+inline std::int32_t Remove(std::uintptr_t player, bool trinket, std::int32_t item,
+                           std::int32_t amount, const std::string& key,
+                           bool legacy, const Port& port) {
+    if (amount <= 0) return 0;
+    const auto owner = g_Players.find(player);
+    if (owner == g_Players.end()) return 0;
+    auto& items = owner->second.kinds[trinket];
+    const auto found = items.groups.find(key);
+    if (found == items.groups.end()) return 0;
+    item = Sanitize(item, trinket);
+    Notification event{trinket ? 1057U : 1056U, player, item, 0,
+                       -1, false, trinket, false, key};
+    auto& group = found->second;
+    auto remaining = amount;
+    for (auto& temporary : group.temporary) {
+        if (temporary.item != item || !remaining) continue;
+        const auto removed = std::min(remaining, temporary.amount);
+        remaining -= removed;
+        temporary.amount -= removed;
+    }
+    group.temporary.erase(std::remove_if(group.temporary.begin(), group.temporary.end(),
+        [](const auto& entry) { return !entry.amount; }), group.temporary.end());
+    if (const auto persistent = group.persistent.find(item); persistent != group.persistent.end()) {
+        const auto removed = std::min(remaining, persistent->second);
+        remaining -= removed;
+        persistent->second -= removed;
+        if (!persistent->second) group.persistent.erase(persistent);
+    }
+    event.amount = amount - remaining;
+    if (event.amount) {
+        const auto total = group.totals.find(item);
+        if ((total->second -= event.amount) == 0) group.totals.erase(total);
+    }
+    if (group.Empty()) items.groups.erase(found);
+    if (!event.amount) return 0;
+    Subtract(items, item, event.amount);
+    if (port.changed) port.changed(player, trinket, item, event.amount, false, false, legacy, true);
+    const auto removed = event.amount;
+    Notify(port, std::move(event));
+    return removed;
+}
+inline std::int32_t SetCount(std::uintptr_t player, bool trinket, std::int32_t item,
+                             std::int32_t desired, const std::string& key,
+                             bool costume, const Port& port) {
+    const auto delta = std::max(desired, 0) - GroupCount(player, trinket, item, key);
+    if (delta > 0) return Add(player, trinket, item, delta, key, -1, costume, port);
+    return delta < 0 ? -Remove(player, trinket, item, -delta, key, false, port) : 0;
+}
+// Raw legacy mutation remains silent for state loading and existing callers.
 inline void Change(std::uintptr_t player, std::int32_t item, std::int32_t amount) {
-    const auto next = std::clamp<std::int64_t>(
-        static_cast<std::int64_t>(Count(player, item)) + amount, 0,
-        std::numeric_limits<std::int32_t>::max());
-    if (next > 0) {
-        g_Items[player][item] = static_cast<std::int32_t>(next);
-    } else if (const auto owner = g_Items.find(player); owner != g_Items.end()) {
-        owner->second.erase(item);
-        if (owner->second.empty()) g_Items.erase(owner);
+    if (amount > 0) Add(player, false, item, amount, "", -1, false, {});
+    else if (amount < 0) Remove(player, false, item, static_cast<std::int32_t>(
+        std::min<std::int64_t>(-static_cast<std::int64_t>(amount), INT32_MAX)), "", true, {});
+}
+inline void UpdateKindTimers(std::uintptr_t player, bool trinket, const Port& port) {
+    const auto owner = g_Players.find(player);
+    if (owner == g_Players.end()) return;
+    auto& items = owner->second.kinds[trinket];
+    const auto tick = ++items.tick;
+    if (tick < items.nextDeadline) return; // ordinary frame: no allocation or scan
+    std::vector<Notification> events;
+    std::map<std::int32_t, std::int32_t> combined;
+    items.nextDeadline = kNever;
+    for (auto group = items.groups.begin(); group != items.groups.end();) {
+        std::map<std::int32_t, std::int32_t> removed;
+        auto& temporary = group->second.temporary;
+        temporary.erase(std::remove_if(temporary.begin(), temporary.end(), [&](const auto& entry) {
+            if (entry.deadline > tick) {
+                items.nextDeadline = std::min(items.nextDeadline, entry.deadline);
+                return false;
+            }
+            removed[entry.item] += entry.amount;
+            combined[entry.item] += entry.amount;
+            Subtract(items, entry.item, entry.amount);
+            const auto total = group->second.totals.find(entry.item);
+            if ((total->second -= entry.amount) == 0) group->second.totals.erase(total);
+            return true;
+        }), temporary.end());
+        for (const auto& [item, amount] : removed)
+            events.push_back({trinket ? 1057U : 1056U, player, item, amount,
+                              -1, false, trinket, true, group->first});
+        if (group->second.Empty()) group = items.groups.erase(group);
+        else ++group;
+    }
+    if (events.empty()) return;
+    for (const auto& [item, amount] : combined)
+        if (port.changed) port.changed(player, trinket, item, amount, false, false, false, false);
+    if (port.evaluate) port.evaluate(player);
+    for (auto& event : events) Notify(port, std::move(event));
+}
+inline void UpdateTemporaryTimers(std::uintptr_t player, const Port& port) {
+    const auto owner = g_Players.find(player);
+    if (owner == g_Players.end()) return;
+    UpdateKindTimers(player, false, port);
+    UpdateKindTimers(player, true, port);
+}
+inline void Rebuild(Items& items) {
+    items.totals.clear(); items.nextDeadline = kNever;
+    for (const auto& [key, group] : items.groups) {
+        for (const auto& [item, amount] : group.persistent) items.totals[item] += amount;
+        for (const auto& entry : group.temporary) {
+            items.totals[entry.item] += entry.amount;
+            items.nextDeadline = std::min(items.nextDeadline, entry.deadline);
+        }
     }
 }
-
+// Value snapshots let the owning game-state adapter persist named groups.
+// Loading is silent; the unnamed legacy group is retained (PC LoadInnateItems).
+inline Player Save(std::uintptr_t player) {
+    const auto owner = g_Players.find(player);
+    if (owner == g_Players.end()) return {};
+    auto saved = owner->second;
+    for (auto& items : saved.kinds) { items.groups.erase(""); Rebuild(items); }
+    return saved;
+}
+inline void Restore(std::uintptr_t player, Player saved) {
+    auto& owner = g_Players[player];
+    for (std::size_t kind = 0; kind < 2; ++kind) {
+        auto& groups = saved.kinds[kind].groups;
+        groups.erase("");
+        if (auto legacy = owner.kinds[kind].groups.find(""); legacy != owner.kinds[kind].groups.end())
+            groups.emplace("", legacy->second);
+        // Saved timer deadlines are relative to the saved player tick.
+        for (auto& [key, group] : groups) if (!key.empty())
+            for (auto& entry : group.temporary) entry.deadline = owner.kinds[kind].tick + (entry.deadline - saved.kinds[kind].tick);
+        saved.kinds[kind].tick = owner.kinds[kind].tick;
+        Rebuild(saved.kinds[kind]);
+    }
+    owner.kinds = std::move(saved.kinds);
+}
 inline std::int32_t EffectiveCount(std::uintptr_t player, std::int32_t item,
                                    std::int32_t native, bool ignore) noexcept {
     if (ignore) return native;
-    const auto value = static_cast<std::int64_t>(native) + Count(player, item);
     return static_cast<std::int32_t>(std::min<std::int64_t>(
-        value, std::numeric_limits<std::int32_t>::max()));
+        static_cast<std::int64_t>(native) + Count(player, item), INT32_MAX));
 }
-
 inline bool EffectiveHas(std::uintptr_t player, std::int32_t item,
                          bool native, bool ignore) noexcept {
     return native || (!ignore && Count(player, item) > 0);
 }
-
-inline void ResetPlayer(std::uintptr_t player) noexcept {
-    if (!g_Items.empty()) g_Items.erase(player);
+inline bool EffectiveTrinketHas(std::uintptr_t player, std::int32_t item,
+                                bool native, bool ignore) noexcept {
+    return native || (!ignore && (TrinketCount(player, item & 0x7fff) > 0 ||
+                                  TrinketCount(player, item | 0x8000) > 0));
 }
-inline void Reset() noexcept { g_Items.clear(); }
+inline std::int32_t EffectiveTrinketMultiplier(std::uintptr_t player, std::int32_t item,
+                                              std::int32_t native, bool momsBox,
+                                              bool ignore = false) noexcept {
+    if (ignore) return native;
+    auto extra = static_cast<std::int64_t>(TrinketCount(player, item & 0x7fff)) +
+                 static_cast<std::int64_t>(TrinketCount(player, item | 0x8000)) * 2;
+    if (extra > 0 && native == 0 && momsBox) ++extra;
+    return static_cast<std::int32_t>(std::min<std::int64_t>(native + extra, INT32_MAX));
+}
+inline void ResetPlayer(std::uintptr_t player) noexcept { g_Players.erase(player); }
+inline void Reset() noexcept { g_Players.clear(); }
 
 }  // namespace isaac::runtime::innate_collectibles

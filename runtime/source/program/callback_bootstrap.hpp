@@ -1,7 +1,7 @@
 #pragma once
 // PC Callbacks（main.lua SHA ae0efa…）；默认匹配内联，执行仍读取共享表。
 namespace isaac::runtime {
-inline constexpr char kPcCallbackBootstrap[] = R"pc(local invoke, changed, ownerMatches, nativeInvoke, nextMatching, extendedPolicy, nativeDefault, normalizeItemConfigFilter = ...
+inline constexpr char kPcCallbackBootstrap[] = R"pc(local invoke, changed, ownerMatches, nativeInvoke, nextMatching, extendedPolicy, nativeDefault, normalizeItemConfigFilter, statusEffectOverride = ...
 nativeInvoke = nativeInvoke or invoke
 local debug_getinfo = debug.getinfo
 local diagnostic_pcall = pcall
@@ -180,7 +180,38 @@ local function MakeExtensionRunner(invoke, nextMatching)
     return function(callbackId,param,...)
         local callbacks=Callbacks[callbackId]
         if not callbacks then return end
+        if callbackId>=1054 and callbackId<=1057 then
+            local player,item,key=...
+            local index,entry=1,callbacks[1]
+            while entry do
+                local p=entry.Param
+                if not p or p == -1 or p == param or p == key then
+                    -- Prefetch the following matching listener before invoking.
+                    local nextIndex,following=index+1,callbacks[index+1]
+                    while following do
+                        local candidate=following.Param
+                        if not candidate or candidate == -1 or candidate == param or candidate == key then break end
+                        nextIndex=nextIndex+1;following=callbacks[nextIndex]
+                    end
+                    local version=mutations[callbackId] or 0
+                    local result=invoke(callbackId,entry,...)
+                    if result~=nil then return result end
+                    if (mutations[callbackId] or 0)~=version then
+                        nextIndex,following=ResumeAfterMutation(callbacks,following)
+                    end
+                    index,entry=nextIndex,following
+                else index=index+1;entry=callbacks[index] end
+            end
+            return
+        end
         local noReturn=callbackId==1018 or callbackId==1128 or callbackId==1003 or callbackId==1275 or callbackId==1276 or callbackId==1278
+        local statusApply=callbackId==1465
+        local statusId,statusEntity,statusSource,statusDuration,statusExtra1,statusExtra2,statusExtra3,statusCombined
+        if statusApply then statusId,statusEntity,statusSource,statusDuration,statusExtra1,statusExtra2,statusExtra3=... end
+        noReturn=noReturn or callbackId==1028 or callbackId==1029
+        local historyHud=callbackId==1027
+        local hidden
+        if historyHud then hidden={HideCollectibles={},HideTrinkets={}} end
         local gridHurt=callbackId==1017
         local hurtGrid,hurtDamage,hurtSource
         if gridHurt then hurtGrid,hurtDamage,hurtSource=... end
@@ -192,6 +223,11 @@ local function MakeExtensionRunner(invoke, nextMatching)
         if bombDamage then bombPos,bombAmount,bombRadius,bombLine,bombSource,bombTears,bombFlags,bombDamageSource=...
         elseif bombEffects then bombPos,bombRadius,bombTears,bombSource,bombMult=...
         elseif tearEffects then tearTarget,bombPos,bombTears,bombSource,bombAmount=... end
+        noReturn=noReturn or callbackId==1330 or callbackId==1332
+        local characterFalse=callbackId==1328 or callbackId==1329
+        local portrait=callbackId==1331
+        local portraitType,portraitSprite,portraitPos,portraitScale,portraitColor
+        if portrait then portraitType,portraitSprite,portraitPos,portraitScale,portraitColor=... end
         local render=callbackId>=1080 and callbackId<=1089
         local waveRoom=callbackId==1058 or callbackId==1059
         local waveValue,waveSeed
@@ -213,6 +249,9 @@ local function MakeExtensionRunner(invoke, nextMatching)
         local innateCount=callbackId==1092
         local innateValue,innatePlayer,innateItem,innateTrueOnly
         if innateCount then innateValue,innatePlayer,innateItem,innateTrueOnly=... end
+        local evaluateStat=callbackId==1226
+        local statPlayer,statStage,statValue
+        if evaluateStat then statPlayer,statStage,statValue=... end
         local customCache=callbackId==1224
         local cachePlayer,cacheTag,cacheValue
         if customCache then cachePlayer,cacheTag,cacheValue=... end
@@ -261,7 +300,9 @@ local function MakeExtensionRunner(invoke, nextMatching)
                     end
                     local version=mutations[callbackId] or 0
                     local result
-                    if render then result,offset=InvokeRender(invoke,callbackId,entry,offset,...)
+                    if portrait then result=invoke(callbackId,entry,portraitType,portraitSprite,portraitPos,portraitScale,portraitColor)
+                    elseif render then result,offset=InvokeRender(invoke,callbackId,entry,offset,...)
+                    elseif statusApply then result=invoke(callbackId,entry,statusId,statusEntity,statusSource,statusDuration,statusExtra1,statusExtra2,statusExtra3)
                     elseif gridHurt then result=invoke(callbackId,entry,hurtGrid,hurtDamage,hurtSource)
                     elseif waveRoom then result=invoke(callbackId,entry,waveValue,waveSeed)
                     elseif activeCharge then result=invoke(callbackId,entry,chargeSlot,chargePlayer,chargeValue)
@@ -273,6 +314,7 @@ local function MakeExtensionRunner(invoke, nextMatching)
                     elseif tearEffects then result=invoke(callbackId,entry,tearTarget,bombPos,bombTears,bombSource,bombAmount)
                     elseif multiShot then result=invoke(callbackId,entry,shotPlayer,shotParams,shotWeapon)
                     elseif innateCount then result=invoke(callbackId,entry,innateValue,innatePlayer,innateItem,innateTrueOnly)
+                    elseif evaluateStat then result=invoke(callbackId,entry,statPlayer,statStage,statValue)
                     elseif customCache then result=invoke(callbackId,entry,cachePlayer,cacheTag,cacheValue)
                     elseif bagCrafting then result=invoke(callbackId,entry,bagPlayer,bagPickup,bagValues)
                     elseif addTrinket then result=invoke(callbackId,entry,trinketPlayer,trinketId,trinketFirst,select(4,...))
@@ -281,8 +323,29 @@ local function MakeExtensionRunner(invoke, nextMatching)
                     if death then
                         if not deathPlayer:IsDead() or not deathPlayer:Exists() then return end
                         if result==false then return false end
+                    elseif characterFalse then
+                        if result==false then return false end
+                    elseif portrait then
+                        if type(result)=="boolean" then
+                            if result==false then return false end
+                        elseif result~=nil then portraitPos=result end
                     elseif not noReturn and result~=nil then
-                        if gridHurt then
+                        if statusApply then
+                            if result==false then return false end
+                            local ok,d,e1,e2,e3,combined=diagnostic_pcall(statusEffectOverride,statusId,result,statusDuration,statusExtra1,statusExtra2,statusExtra3,statusCombined)
+                            if ok then statusDuration,statusExtra1,statusExtra2,statusExtra3,statusCombined=d,e1,e2,e3,combined
+                            elseif Isaac.DebugString then Isaac.DebugString(d) end
+                        elseif historyHud then
+                            if result==false then return false end
+                            if type(result)=="table" then
+                                if type(result.HideCollectibles)=="table" then
+                                    for _,id in pairs(result.HideCollectibles) do hidden.HideCollectibles[id]=true end
+                                end
+                                if type(result.HideTrinkets)=="table" then
+                                    for _,id in pairs(result.HideTrinkets) do hidden.HideTrinkets[id]=true end
+                                end
+                            end
+                        elseif gridHurt then
                             if result==false then return false end
                             if type(result)~="boolean" then hurtDamage=result end
                         elseif bagCrafting then
@@ -316,6 +379,7 @@ local function MakeExtensionRunner(invoke, nextMatching)
                             local mt=type(result)=="userdata" and getmetatable(result)
                             if type(mt)=="table" and mt.__type=="MultiShotParams" then shotParams=result end
                         elseif innateCount then innateValue=result
+                        elseif evaluateStat then statValue=result
                         elseif customCache then cacheValue=result
                         elseif maxCharge then if math.type(result)=="integer" then maxValue=result end
                         elseif heartLimit then if math.type(result)=="integer" then limitValue=result end
@@ -341,7 +405,9 @@ local function MakeExtensionRunner(invoke, nextMatching)
                 else matched=match(param,p) end
                 if matched then
                     local result
-                    if render then result,offset=InvokeRender(invoke,callbackId,entry,offset,...)
+                    if portrait then result=invoke(callbackId,entry,portraitType,portraitSprite,portraitPos,portraitScale,portraitColor)
+                    elseif render then result,offset=InvokeRender(invoke,callbackId,entry,offset,...)
+                    elseif statusApply then result=invoke(callbackId,entry,statusId,statusEntity,statusSource,statusDuration,statusExtra1,statusExtra2,statusExtra3)
                     elseif gridHurt then result=invoke(callbackId,entry,hurtGrid,hurtDamage,hurtSource)
                     elseif waveRoom then result=invoke(callbackId,entry,waveValue,waveSeed)
                     elseif activeCharge then result=invoke(callbackId,entry,chargeSlot,chargePlayer,chargeValue)
@@ -353,6 +419,7 @@ local function MakeExtensionRunner(invoke, nextMatching)
                     elseif tearEffects then result=invoke(callbackId,entry,tearTarget,bombPos,bombTears,bombSource,bombAmount)
                     elseif multiShot then result=invoke(callbackId,entry,shotPlayer,shotParams,shotWeapon)
                     elseif innateCount then result=invoke(callbackId,entry,innateValue,innatePlayer,innateItem,innateTrueOnly)
+                    elseif evaluateStat then result=invoke(callbackId,entry,statPlayer,statStage,statValue)
                     elseif customCache then result=invoke(callbackId,entry,cachePlayer,cacheTag,cacheValue)
                     elseif bagCrafting then result=invoke(callbackId,entry,bagPlayer,bagPickup,bagValues)
                     elseif addTrinket then result=invoke(callbackId,entry,trinketPlayer,trinketId,trinketFirst,select(4,...))
@@ -361,8 +428,29 @@ local function MakeExtensionRunner(invoke, nextMatching)
                     if death then
                         if not deathPlayer:IsDead() or not deathPlayer:Exists() then return end
                         if result==false then return false end
+                    elseif characterFalse then
+                        if result==false then return false end
+                    elseif portrait then
+                        if type(result)=="boolean" then
+                            if result==false then return false end
+                        elseif result~=nil then portraitPos=result end
                     elseif not noReturn and result~=nil then
-                        if gridHurt then
+                        if statusApply then
+                            if result==false then return false end
+                            local ok,d,e1,e2,e3,combined=diagnostic_pcall(statusEffectOverride,statusId,result,statusDuration,statusExtra1,statusExtra2,statusExtra3,statusCombined)
+                            if ok then statusDuration,statusExtra1,statusExtra2,statusExtra3,statusCombined=d,e1,e2,e3,combined
+                            elseif Isaac.DebugString then Isaac.DebugString(d) end
+                        elseif historyHud then
+                            if result==false then return false end
+                            if type(result)=="table" then
+                                if type(result.HideCollectibles)=="table" then
+                                    for _,id in pairs(result.HideCollectibles) do hidden.HideCollectibles[id]=true end
+                                end
+                                if type(result.HideTrinkets)=="table" then
+                                    for _,id in pairs(result.HideTrinkets) do hidden.HideTrinkets[id]=true end
+                                end
+                            end
+                        elseif gridHurt then
                             if result==false then return false end
                             if type(result)~="boolean" then hurtDamage=result end
                         elseif bagCrafting then
@@ -396,6 +484,7 @@ local function MakeExtensionRunner(invoke, nextMatching)
                             local mt=type(result)=="userdata" and getmetatable(result)
                             if type(mt)=="table" and mt.__type=="MultiShotParams" then shotParams=result end
                         elseif innateCount then innateValue=result
+                        elseif evaluateStat then statValue=result
                         elseif customCache then cacheValue=result
                         elseif maxCharge then if math.type(result)=="integer" then maxValue=result end
                         elseif heartLimit then if math.type(result)=="integer" then limitValue=result end
@@ -406,7 +495,10 @@ local function MakeExtensionRunner(invoke, nextMatching)
             end
         end
         if bombDamage or bombEffects or tearEffects then return bombCombined end
+        if statusApply then return statusCombined end
+        if historyHud then return hidden end
         if gridHurt then return hurtDamage end
+        if portrait then return portraitPos end
         if render then return offset end
         if waveRoom then return waveValue end
         if activeCharge then return chargeValue end
@@ -415,6 +507,7 @@ local function MakeExtensionRunner(invoke, nextMatching)
         if tearHit then return tearParams end
         if multiShot then return shotParams end
         if innateCount then return innateValue end
+        if evaluateStat then return statValue end
         if customCache then return cacheValue end
         if addTrinket then return trinketCombined or trinketLastType end
         if bagCrafting then return bagValues end

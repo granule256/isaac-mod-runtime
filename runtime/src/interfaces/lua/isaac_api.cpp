@@ -1,3 +1,5 @@
+#include "interfaces/lua/repentogon_entity_api.hpp"
+#include "application/custom_cache/custom_cache_runtime.hpp"
 #include "interfaces/lua/api700_bindings.hpp"
 #include "interfaces/lua/api700_options.hpp"
 #include "interfaces/lua/api600_values.hpp"
@@ -12596,6 +12598,7 @@ std::uintptr_t EntityMethodByExpectedBytes(std::uintptr_t offset,
     }
     if (engine_call::VerifyEntryBytes(method, expected.data(), expected.size(),
                                       &IsEngineMemoryReadable)) return method;
+    if(status_effect::VerifiedNativeEntry(base,offset,expected.data(),expected.size()))return method;
 #if defined(__SWITCH__)
     // 只为这三条已知公开使用入口取登记记录；其它陌生字节继续拒绝。
     std::uintptr_t fallback = 0;
@@ -13725,84 +13728,293 @@ void SetInnateCollectibleTestBindings(InnateCollectibleTestBindings bindings) no
     g_InnateTestBindings = bindings;
 }
 #endif
-
-int RepentogonEntityPlayerAddInnateCollectible(lua_State* state) {
-    luaL_checkudata(state, 1, LuaRuntime::kEntityPlayerMetatable);
-    const auto player = ResolveEngineReceiver(state, FieldReceipt::EntityPlayer, 1);
-    if (!player) return luaL_error(state, "EntityPlayer reference is no longer available");
-    const auto id = static_cast<std::int32_t>(luaL_checkinteger(state, 2));
-    const auto amount = static_cast<std::int32_t>(luaL_optinteger(state, 3, 1));
-    // The legacy fourth boolean was read but unused upstream.
-    if (!lua_isnoneornil(state, 4) && !lua_isboolean(state, 4))
-        return luaL_argerror(state, 4, "boolean expected");
+namespace {
+InnateTriggerPort g_InnateTriggerPort{};
+using InnateAddCostume = void (*)(void*, const void*, bool);
+using InnateRemoveCostume = void (*)(void*, const void*);
+using InnateEvaluate = void (*)(void*);
+using InnateUpdateVirtues = void (*)(void*, bool);
+constexpr std::uintptr_t kInnateMarsCooldownOffset=0x25b8;
+constexpr std::uintptr_t kInnateMarsDirectionOffset=0x25bc;
+// control_movement's HasCollectible(593), direction/tap state and cooldown
+// accesses prove the Switch fields independently of the PC object's layout.
+constexpr std::array<std::uint8_t,20> kInnateMarsItemGuard{
+    0x21,0x4a,0x80,0x52,0xe0,0x03,0x13,0xaa,0xe2,0x03,0x1f,0x2a,
+    0x24,0xfb,0x0e,0x94,0x80,0x0b,0x00,0x36};
+constexpr std::array<std::uint8_t,24> kInnateMarsInputGuard{
+    0x68,0xbe,0x65,0xb9,0xdf,0x02,0x08,0xeb,0x61,0xfe,0xff,0x54,
+    0x68,0xc2,0x65,0xb9,0x1f,0x29,0x00,0x71,0x0c,0xfe,0xff,0x54};
+constexpr std::array<std::uint8_t,40> kInnateMarsCooldownGuard{
+    0x68,0xba,0x65,0xb9,0x1f,0x01,0x00,0x71,0xcc,0xfb,0xff,0x54,
+    0xe0,0x03,0x15,0xaa,0xe1,0x03,0x17,0x2a,0xe2,0x03,0x1f,0x2a,
+    0x23,0x00,0x80,0x52,0xac,0x05,0x0f,0x94,0x48,0x0b,0x80,0x52,
+    0x68,0xba,0x25,0xb9};
+// Native direction change also resets the tap counter; do not write that counter here.
+constexpr std::array<std::uint8_t,8> kInnateMarsResetGuard{
+    0x76,0xbe,0x25,0xb9,0x7f,0xc2,0x25,0xb9};
+// update_effects transitions cooldown 0 to the ready sentinel -1, then adds
+// null costume 58. The Switch path has no proven PC _marsUnkBool counterpart.
+constexpr std::array<std::uint8_t,28> kInnateMarsReadyTransitionGuard{
+    0x08,0x00,0x80,0x12,0x69,0xba,0x65,0xb9,0x28,0x01,0x08,0x0b,
+    0x1f,0x01,0x00,0x71,0x09,0xa1,0x9f,0x5a,0x69,0xba,0x25,0xb9,
+    0x68,0x06,0xf8,0x36};
+constexpr std::array<std::uint8_t,24> kInnateMarsReadyCostumeGuard{
+    0x41,0x07,0x80,0x52,0xee,0x82,0x0e,0x94,0xe1,0x03,0x00,0xaa,
+    0xe0,0x03,0x13,0xaa,0xe2,0x03,0x1f,0x2a,0x7e,0x7c,0x0e,0x94};
+// Same update_book_of_virtues(bool) entry/guard as the native removal runner.
+constexpr std::array<std::uint8_t,16> kInnateVirtuesGuard{
+    0xfd,0x7b,0xbc,0xa9,0xf7,0x0b,0x00,0xf9,
+    0xfd,0x03,0x00,0x91,0xf6,0x57,0x02,0xa9};
+bool InnateMarsWritable(std::uintptr_t player) {
+    const auto check=[](std::uintptr_t offset,const auto& guard) {
+        const auto address=EngineOffsetAddress<IsEngineMemoryReadable>(offset);
+        return address&&engine_call::VerifyEntryBytes(address,guard.data(),guard.size(),
+            engine_memory::EngineMemoryReadable);
+    };
+    return check(0x2b23d4,kInnateMarsItemGuard)&&
+        check(0x2b2450,kInnateMarsInputGuard)&&check(0x2b24a4,kInnateMarsCooldownGuard)&&
+        check(0x2b2424,kInnateMarsResetGuard)&&
+        check(0x2d2418,kInnateMarsReadyTransitionGuard)&&check(0x2d24e4,kInnateMarsReadyCostumeGuard)&&
+        player<=UINTPTR_MAX-kInnateMarsDirectionOffset-4&&
+        engine_memory::EngineMemoryWritable(player+kInnateMarsCooldownOffset,8);
+}
+struct InnateNative {
     std::uintptr_t item{};
+    std::uint32_t flags{};
+    bool costume{};
+    InnateAddCostume add{};
+    InnateRemoveCostume remove{};
+    InnateEvaluate evaluate{};
+    InnateUpdateVirtues updateVirtues{};
+};
+std::uintptr_t InnateItem(std::int32_t id, bool trinket) {
 #if !defined(__SWITCH__)
-    if (g_InnateTestBindings.collectible) item = g_InnateTestBindings.collectible(id);
-    else
+    const auto lookup = trinket ? g_InnateTestBindings.trinket : g_InnateTestBindings.collectible;
+    if (lookup) return lookup(trinket ? id & 0x7fff : id);
 #endif
-    {
-        const auto config = ResolveItemConfig();
-        if (id < 0) {
-            std::uintptr_t owner{};
-            if (config) static_cast<void>(ReadProceduralItem(
-                static_cast<std::uint32_t>(id), &item, &owner));
-        } else {
-            ItemVectorView view{};
-            if (config && ReadItemVector(config, kItemConfigCollectibleBeginOffset,
-                                        kItemConfigCollectibleEndOffset, &view) &&
-                static_cast<std::uint32_t>(id) < view.count)
-                static_cast<void>(ReadEngine(
-                    view.begin + static_cast<std::size_t>(id) * sizeof(std::uintptr_t), &item));
+    const auto config = ResolveItemConfig();
+    std::uintptr_t item{};
+    if (!trinket && id < 0) {
+        std::uintptr_t owner{};
+        if (config) static_cast<void>(ReadProceduralItem(static_cast<std::uint32_t>(id), &item, &owner));
+    } else {
+        ItemVectorView view{};
+        const auto index = static_cast<std::uint32_t>(trinket ? id & 0x7fff : id);
+        if (config && ReadItemVector(config,
+                trinket ? kItemConfigTrinketBeginOffset : kItemConfigCollectibleBeginOffset,
+                trinket ? kItemConfigTrinketEndOffset : kItemConfigCollectibleEndOffset, &view) &&
+            index < view.count)
+            static_cast<void>(ReadEngine(view.begin + index * sizeof(std::uintptr_t), &item));
+    }
+    return item;
+}
+bool PrepareInnate(std::uintptr_t player, bool trinket, std::int32_t id,
+                   bool added, bool costume, bool legacy, InnateNative& native) {
+    native.item = InnateItem(id, trinket);
+    std::uint8_t addCostume{};
+    std::uint32_t pending{};
+    if (!native.item || !ReadEngine(native.item + kItemConfigItemCacheFlagsOffset, &native.flags) ||
+        !ReadEngine(native.item + kApi600ItemConfigShouldAddCostumeOnPickupFieldOffset, &addCostume) ||
+        !ReadEngine(player + kEntityPlayerCacheFlagsOffset, &pending) ||
+        !engine_memory::EngineMemoryWritable(player + kEntityPlayerCacheFlagsOffset, sizeof(pending))) return false;
+    native.costume = addCostume != 0;
+#if !defined(__SWITCH__)
+    native.add = g_InnateTestBindings.addCostume;
+    native.remove = g_InnateTestBindings.removeCostume;
+    native.evaluate = g_InnateTestBindings.evaluate;
+#endif
+    if (!native.evaluate) native.evaluate = engine_call::AsFunction<InnateEvaluate>(
+        EntityMethodByExpectedBytes(kEntityPlayerEvaluateItemsOffset, kEntityPlayerEvaluateItemsExpectedBytes));
+    if (!native.evaluate) return false;
+    if (!trinket && added) {
+        if (id==593 && !InnateMarsWritable(player)) return false;
+        if (id==584) {
+#if !defined(__SWITCH__)
+            native.updateVirtues=g_InnateTestBindings.updateBookOfVirtues;
+#endif
+            if (!native.updateVirtues) native.updateVirtues=engine_call::AsFunction<InnateUpdateVirtues>(
+                EntityMethodByExpectedBytes(0x29ac48,kInnateVirtuesGuard));
+            if (!native.updateVirtues) return false;
         }
     }
-    if (!item) return luaL_error(state, "Invalid item");
-    std::uint32_t flags{};
-    std::uint8_t costume{};
-    if (!ReadEngine(item + kItemConfigItemCacheFlagsOffset, &flags) ||
-        !ReadEngine(item + kApi600ItemConfigShouldAddCostumeOnPickupFieldOffset, &costume))
-        return luaL_error(state, "ItemConfig innate collectible fields are unavailable");
-    using AddCostume = void (*)(void*, const void*, bool);
-    using Evaluate = void (*)(void*);
-    AddCostume add{};
-    Evaluate evaluate{};
+    if (native.costume && added && costume && !native.add) {
+        constexpr std::array<std::uint8_t,16> guard{
+            0xfd,0x7b,0xba,0xa9,0xfc,0x6f,0x01,0xa9,0xfd,0x03,0x00,0x91,0xfa,0x67,0x02,0xa9};
+        native.add = engine_call::AsFunction<InnateAddCostume>(EntityMethodByExpectedBytes(kRPlusAddCostumeOffset, guard));
+        if (!native.add) return false;
+    }
+    if (native.costume && !added && !legacy && !native.remove) {
+        constexpr std::array<std::uint8_t,16> guard{
+            0xff,0xc3,0x06,0xd1,0xfd,0x7b,0x16,0xa9,0xfd,0x83,0x05,0x91,0xfc,0xbb,0x00,0xf9};
+        native.remove = engine_call::AsFunction<InnateRemoveCostume>(EntityMethodByExpectedBytes(kRPlusRemoveCostumeOffset, guard));
+        if (!native.remove) return false;
+    }
+    if ((trinket || (!added && !legacy)) &&
+        (!g_InnateTriggerPort.ready || !g_InnateTriggerPort.trigger ||
+         !g_InnateTriggerPort.ready(trinket, added))) return false;
+    return true;
+}
+void EvaluateInnate(std::uintptr_t player) {
+    InnateEvaluate evaluate{};
 #if !defined(__SWITCH__)
-    add = g_InnateTestBindings.addCostume;
     evaluate = g_InnateTestBindings.evaluate;
 #endif
-    if (!evaluate) {
-        const auto address = EntityMethodByExpectedBytes(
-            kEntityPlayerEvaluateItemsOffset, kEntityPlayerEvaluateItemsExpectedBytes);
-        if (!address) return luaL_error(state, "EntityPlayer EvaluateItems guard mismatch");
-        evaluate = engine_call::AsFunction<Evaluate>(address);
-    }
-    if (amount > 0 && costume && !add) {
-        constexpr std::array<std::uint8_t, 16> guard{
-            0xfd,0x7b,0xba,0xa9,0xfc,0x6f,0x01,0xa9,
-            0xfd,0x03,0x00,0x91,0xfa,0x67,0x02,0xa9};
-        const auto address = EntityMethodByExpectedBytes(kRPlusAddCostumeOffset, guard);
-        if (!address) return luaL_error(state, "EntityPlayer AddCostume guard mismatch");
-        add = engine_call::AsFunction<AddCostume>(address);
-    }
+    if (!evaluate) evaluate = engine_call::AsFunction<InnateEvaluate>(EntityMethodByExpectedBytes(
+        kEntityPlayerEvaluateItemsOffset, kEntityPlayerEvaluateItemsExpectedBytes));
+    if (evaluate) evaluate(engine_memory::AsObject(player));
+}
+bool HasInnateTrinketCostume(std::uintptr_t player, std::int32_t id) {
+    if (innate_collectibles::EffectiveTrinketHas(player, id, false, false)) return true;
+#if !defined(__SWITCH__)
+    if (g_InnateTestBindings.hasTrinket) return g_InnateTestBindings.hasTrinket(player, id);
+#endif
+    // Held and smelted copies still own their costume. This uses the same
+    // native shape as EntityPlayer:HasTrinket, after its config was validated.
+    const auto address = EngineOffsetAddress<IsEngineMemoryReadable>(kEntityPlayerHasTrinketOffset);
+    if (!EngineEntryWordMatches(address, kEntityPlayerHasTrinketEntryWord)) return true;
+    const std::uint64_t integers[8] = {player, static_cast<std::uint32_t>(id), 0};
+    const double floats[8] = {};
+    std::uint64_t result{}; double floatResult{};
+    EngineCallTrampoline(address, integers, floats, &result, &floatResult);
+    return result != 0;
+}
+void ApplyInnateChange(std::uintptr_t player, bool trinket, std::int32_t id,
+                      std::int32_t amount, bool added, bool costume, bool legacy, bool evaluate) {
+    InnateNative native{};
+    if (!PrepareInnate(player, trinket, id, added, costume, legacy, native)) return;
+    if (added && costume && native.costume)
+        native.add(engine_memory::AsObject(player), engine_memory::AsObject(native.item), false);
+    if (!added && !legacy && native.costume &&
+        !(trinket ? HasInnateTrinketCostume(player, id) : ReadPlayerCollectibleCount(player, id, false) > 0))
+        native.remove(engine_memory::AsObject(player), engine_memory::AsObject(native.item));
     std::uint32_t pending{};
-    if (!ReadEngine(player + kEntityPlayerCacheFlagsOffset, &pending) ||
-        !engine_memory::EngineMemoryWritable(
-            player + kEntityPlayerCacheFlagsOffset, sizeof(pending)))
-        return luaL_error(state, "EntityPlayer cache flags are unavailable");
-    innate_collectibles::Change(player, id, amount);
-    if (amount > 0 && costume) add(engine_memory::AsObject(player), engine_memory::AsObject(item), false);
-    if (!ReadEngine(player + kEntityPlayerCacheFlagsOffset, &pending))
-        return luaL_error(state, "EntityPlayer cache flags are unavailable");
-    static_cast<void>(engine_memory::WriteField(
-        player, kEntityPlayerCacheFlagsOffset, pending | flags,
-        engine_memory::EngineMemoryWritable));
-    if (amount > 0 && repentogon::Listening(1053)) {
-        repentogon::Event event{1053, repentogon::EventKind::TrinketAdded, player};
-        event.first = id;
-        event.second = 1;
-        static_cast<void>(repentogon::Dispatch(event));
+    if (ReadEngine(player + kEntityPlayerCacheFlagsOffset, &pending))
+        static_cast<void>(engine_memory::WriteField(player, kEntityPlayerCacheFlagsOffset,
+            pending | native.flags, engine_memory::EngineMemoryWritable));
+    static_cast<void>(custom_cache::TriggerItemCustomCacheForPlayer(player,
+        trinket ? custom_cache::ItemKind::Trinket : custom_cache::ItemKind::Collectible, id, false));
+    if (trinket || (!added && !legacy)) g_InnateTriggerPort.trigger(player, trinket, id, amount, added);
+    else if (added) {
+        if (id==593) {
+            // Preserve producer order: callbacks see cooldown 0. Original
+            // update_effects later consumes 0 -> -1 and restores null costume 58.
+            static_cast<void>(engine_memory::WriteField(player,kInnateMarsCooldownOffset,
+                std::int32_t{0},engine_memory::EngineMemoryWritable));
+            static_cast<void>(engine_memory::WriteField(player,kInnateMarsDirectionOffset,
+                std::int32_t{-1},engine_memory::EngineMemoryWritable));
+        } else if (id==584) native.updateVirtues(engine_memory::AsObject(player),true);
+        if (repentogon::Listening(1053)) {
+            repentogon::Event event{1053, repentogon::EventKind::TrinketAdded, player};
+            event.first = id; event.second = 1;
+            static_cast<void>(repentogon::Dispatch(event));
+        }
     }
-    evaluate(engine_memory::AsObject(player));
+    if (evaluate) native.evaluate(engine_memory::AsObject(player));
+}
+void NotifyInnate(const innate_collectibles::Notification& notification) {
+    if (!repentogon::Listening(notification.id)) return;
+    // NativeBatch2 innate payload is packed by the parent Lua dispatcher.
+    repentogon::Event event{notification.id, repentogon::EventKind::NativeBatch2, notification.player};
+    event.first = notification.item; event.second = notification.amount;
+    event.third = notification.duration; event.low = notification.expired;
+    event.title = notification.key.c_str();
+    static_cast<void>(repentogon::Dispatch(event));
+}
+const innate_collectibles::Port kInnatePort{ApplyInnateChange, EvaluateInnate, NotifyInnate};
+std::uintptr_t InnatePlayer(lua_State* state) {
+    if (!LuaRuntime::IsOnGameThread()) luaL_error(state, "Innate items require the game thread");
+    luaL_checkudata(state, 1, LuaRuntime::kEntityPlayerMetatable);
+    const auto player = ResolveEngineReceiver(state, FieldReceipt::EntityPlayer, 1);
+    if (!player) luaL_error(state, "EntityPlayer reference is no longer available");
+    return player;
+}
+std::int32_t InnateId(lua_State* state, bool trinket) {
+    const auto id = innate_collectibles::Sanitize(static_cast<std::int32_t>(luaL_checkinteger(state, 2)), trinket);
+    if (!InnateItem(id, trinket)) luaL_error(state, "Invalid innate item");
+    return id;
+}
+int AddInnate(lua_State* state, bool trinket) {
+    const auto player = InnatePlayer(state);
+    const auto id = InnateId(state, trinket);
+    const auto amount = static_cast<std::int32_t>(luaL_optinteger(state, 3, 1));
+    const char* key = (!trinket && lua_isboolean(state, 4)) ? "" : luaL_optstring(state, 4, "");
+    const auto duration = static_cast<std::int32_t>(luaL_optinteger(state, 5, -1));
+    const bool costume = lua_isnone(state, 6) || lua_toboolean(state, 6);
+    if (!trinket && amount < 0 && (lua_isstring(state, 4) || lua_isnumber(state, 5)))
+        return luaL_argerror(state, 3, "Use RemoveInnateCollectible for grouped or timed removals");
+    const bool legacy = !trinket && amount < 0;
+    if (!amount || (trinket && amount < 0)) return 0;
+    if (legacy && !innate_collectibles::GroupCount(player, false, id, "")) return 0;
+    InnateNative native{};
+    if (!PrepareInnate(player, trinket, id, amount > 0, costume, legacy, native))
+        return luaL_error(state, "Innate item native effects are unavailable");
+    if (legacy) innate_collectibles::Remove(player, false, id,
+        static_cast<std::int32_t>(std::min<std::int64_t>(-static_cast<std::int64_t>(amount), INT32_MAX)), "", true, kInnatePort);
+    else innate_collectibles::Add(player, trinket, id, amount, key, duration, costume, kInnatePort);
     return 0;
+}
+int RemoveInnate(lua_State* state, bool trinket) {
+    const auto player = InnatePlayer(state);
+    const auto id = InnateId(state, trinket);
+    const auto amount = static_cast<std::int32_t>(luaL_optinteger(state, 3, 1));
+    const auto* key = luaL_optstring(state, 4, "");
+    if (amount <= 0 || !innate_collectibles::GroupCount(player, trinket, id, key)) {
+        lua_pushinteger(state, 0); return 1;
+    }
+    InnateNative native{};
+    if (!PrepareInnate(player, trinket, id, false, false, false, native))
+        return luaL_error(state, "Innate item native effects are unavailable");
+    lua_pushinteger(state, innate_collectibles::Remove(player, trinket, id, amount, key, false, kInnatePort));
+    return 1;
+}
+int GetInnateCount(lua_State* state, bool trinket) {
+    const auto player = InnatePlayer(state);
+    const auto id = InnateId(state, trinket);
+    const auto* key = luaL_optstring(state, 3, "");
+    lua_pushinteger(state, innate_collectibles::GroupCount(player, trinket, id, key));
+    return 1;
+}
+int SetInnateCount(lua_State* state, bool trinket) {
+    const auto player = InnatePlayer(state);
+    const auto id = InnateId(state, trinket);
+    const auto desired = std::max(static_cast<std::int32_t>(luaL_optinteger(state, 3, 1)), 0);
+    const auto* key = luaL_optstring(state, 4, "");
+    const bool costume = lua_isnone(state, 5) || lua_toboolean(state, 5);
+    const auto current = innate_collectibles::GroupCount(player, trinket, id, key);
+    if (current == desired) { lua_pushinteger(state, 0); return 1; }
+    InnateNative native{};
+    if (!PrepareInnate(player, trinket, id, desired > current, costume, false, native))
+        return luaL_error(state, "Innate item native effects are unavailable");
+    lua_pushinteger(state, innate_collectibles::SetCount(player, trinket, id, desired, key, costume, kInnatePort));
+    return 1;
+}
+} // namespace
+void SetInnateTriggerPort(InnateTriggerPort port) noexcept { g_InnateTriggerPort = port; }
+int RepentogonEntityPlayerAddInnateCollectible(lua_State* state) { return AddInnate(state, false); }
+int RepentogonEntityPlayerAddInnateTrinket(lua_State* state) { return AddInnate(state, true); }
+int RepentogonEntityPlayerRemoveInnateCollectible(lua_State* state) { return RemoveInnate(state, false); }
+int RepentogonEntityPlayerRemoveInnateTrinket(lua_State* state) { return RemoveInnate(state, true); }
+int RepentogonEntityPlayerGetInnateCollectibleCount(lua_State* state) { return GetInnateCount(state, false); }
+int RepentogonEntityPlayerGetInnateTrinketCount(lua_State* state) { return GetInnateCount(state, true); }
+int RepentogonEntityPlayerSetInnateCollectibleCount(lua_State* state) { return SetInnateCount(state, false); }
+int RepentogonEntityPlayerSetInnateTrinketCount(lua_State* state) { return SetInnateCount(state, true); }
+bool UpdateInnateItemTimers(std::uintptr_t player) {
+    if (!LuaRuntime::IsOnGameThread()) return false;
+    const auto owner = innate_collectibles::g_Players.find(player);
+    if (owner == innate_collectibles::g_Players.end()) return true;
+    // Validate due native work before changing any state. Permanent items and
+    // timers that are not due never enter these loops.
+    for (std::size_t kind = 0; kind < 2; ++kind) {
+        const auto& items = owner->second.kinds[kind];
+        if (items.tick + 1 < items.nextDeadline) continue;
+        for (const auto& [key, group] : items.groups) for (const auto& entry : group.temporary) {
+            if (entry.deadline > items.tick + 1) continue;
+            InnateNative native{};
+            if (!PrepareInnate(player, kind != 0, entry.item, false, false, false, native)) return false;
+        }
+    }
+    innate_collectibles::UpdateTemporaryTimers(player, kInnatePort);
+    return true;
 }
 
 bool CollectibleConfigExistsForApi(std::int32_t id) noexcept {

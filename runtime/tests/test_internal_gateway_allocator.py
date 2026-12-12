@@ -17,7 +17,7 @@ static_assert(!std::is_move_constructible_v<InternalGatewayAllocator>);
 static_assert(!std::is_move_assignable_v<InternalGatewayAllocator>);
 int main() {
     InternalGatewayAllocator packed;
-    for (std::size_t i=0;i<128;++i) {
+    for (std::size_t i=0;i<kInternalBindingCapacity;++i) {
         const auto a=packed.Plan(false);
         const auto repeated=packed.Plan(false);
         assert(a.valid && a.index==i && a.offset==i*32 && a.end==(i+1)*32);
@@ -25,9 +25,22 @@ int main() {
         assert(packed.count()==i && packed.used()==i*32);
         assert(packed.Commit(a));
     }
-    assert(packed.count()==128 && packed.used()==4096);
+    assert(packed.count()==kInternalBindingCapacity && packed.used()==kInternalBindingCapacity*32);
     assert(!packed.Plan(false).valid && !packed.Plan(true).valid);
-    assert(!packed.Commit(packed.Plan(false)) && packed.count()==128 && packed.used()==4096);
+    assert(!packed.Commit(packed.Plan(false)) && packed.count()==kInternalBindingCapacity &&
+           packed.used()==kInternalBindingCapacity*32);
+
+    // Lite startup reached 128 bindings using only 4096 of 65536 arena bytes.
+    // The following chance hook must still be able to publish its gateway.
+    InternalGatewayAllocator production;
+    for (std::size_t i=0;i<128;++i) {
+        const auto a=production.Plan(false);
+        assert(a.valid && production.Commit(a));
+    }
+    const auto chance=production.Plan(false);
+    assert(chance.valid && chance.index==128 && chance.offset==4096 && chance.end==4128);
+    assert(production.Commit(chance));
+    assert(production.count()==129 && production.used()==4128 && production.used()<0x10000);
 
     InternalGatewayAllocator mixed;
     const auto first=mixed.Plan(false);

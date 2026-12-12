@@ -37,16 +37,7 @@ constexpr std::size_t kHistoryWritableSize = 0x19;
 
 // History::HistoryItem @ 0x399b80/0x399bbc and the 28-byte stride used by
 // History::HasCollectible, HasTrinket, and RemoveHistoryItemByIndex.
-struct HistoryItemValue {
-    std::int32_t time;
-    std::uint8_t isTrinket;
-    std::uint8_t padding[3];
-    std::int32_t itemID;
-    std::int32_t levelStage;
-    std::int32_t stageType;
-    std::int32_t roomType;
-    std::int32_t itemPoolType;
-};
+using HistoryItemValue=RepentogonHistoryItemValue;
 static_assert(sizeof(HistoryItemValue) == 0x1c);
 static_assert(offsetof(HistoryItemValue, time) == 0x00);
 static_assert(offsetof(HistoryItemValue, isTrinket) == 0x04);
@@ -495,6 +486,10 @@ void RegisterPlayerMethod(lua_State* state) {
 }
 
 } // namespace
+
+void PushRepentogonHistoryItem(lua_State* state,const RepentogonHistoryItemValue& value) {
+    PushHistoryItem(state,value);
+}
 
 int RegisterRepentogonHistoryApi(lua_State* state) {
     if (state == nullptr) return 0;

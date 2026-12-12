@@ -1,8 +1,10 @@
+#include "interfaces/lua/repentogon_imgui_text_editor.hpp"
 #include "interfaces/lua/repentogon_imgui_api.hpp"
 
 #include "interfaces/lua/font_api.hpp"
 #include "interfaces/lua/remaining_api.hpp"
 #include "interfaces/lua/vector_api.hpp"
+#include "interfaces/lua/touch_pointer.hpp"
 #include "runtime_constants.hpp"
 #include "game_observer.hpp"
 #include "interfaces/lua/field_api.hpp"
@@ -63,6 +65,11 @@ enum class ElementKind : std::uint8_t {
     SliderFloat,
     RadioButtons,
     InputColor,
+    InputText,
+    InputTextMultiline,
+    ProgressBar,
+    PlotLines,
+    PlotHistogram,
 };
 
 enum class CallbackKind : std::uint8_t {
@@ -90,6 +97,18 @@ struct Element {
     std::string label;
     std::string help;
     std::string tooltip;
+    std::string hint;
+    imgui_text::Session editor;
+    bool editingText{},extendingText{};
+    std::size_t textRows{1};
+    std::vector<float> plotValues;
+    float plotMinimum{FLT_MAX},plotMaximum{-FLT_MAX};
+    float width{},height{};
+    bool sizeRequested{};
+    unsigned autoFitFrames{};
+    float autoWidth{},autoHeight{};
+    struct Style {int type;std::array<float,4> color;};
+    std::vector<Style> colors;
     ElementKind kind{ElementKind::Invalid};
     int parent{-1};
     int linkedWindow{-1};
@@ -133,6 +152,7 @@ struct FrameLine {
     LineStyle style{LineStyle::Normal};
     int focusElement{-1};
     int colorElement{-1};
+    int widgetElement{-1};
 };
 
 struct Frame {
@@ -141,6 +161,9 @@ struct Frame {
 };
 
 lua_State* g_state{};
+ImGuiGraphicsPort g_graphics{};
+ImGuiPointerReader g_pointerReader{};
+ImGuiPointerSample g_framePointer{};
 std::array<Element, kMaxElements> g_elements{};
 std::size_t g_elementCount{};
 bool g_visible{};
@@ -184,6 +207,8 @@ void UnrefCallback(int* reference) noexcept {
 }
 
 void ClearRetainedState(bool releaseLuaReferences) noexcept {
+    if(g_graphics.reset)g_graphics.reset();
+    if(const auto port=imgui_text::Keyboard();port.reset)port.reset();
     for (std::size_t index = 0; index < g_elementCount; ++index) {
         Element& element = g_elements[index];
         if (releaseLuaReferences) {
@@ -263,10 +288,16 @@ bool IsControl(ElementKind kind) noexcept {
         case ElementKind::SliderFloat:
         case ElementKind::RadioButtons:
         case ElementKind::InputColor:
+        case ElementKind::InputText:
+        case ElementKind::InputTextMultiline:
             return true;
         default:
             return false;
     }
+}
+
+bool IsTextInput(ElementKind kind) noexcept {
+    return kind==ElementKind::InputText||kind==ElementKind::InputTextMultiline;
 }
 
 bool IsTextLike(ElementKind kind) noexcept {
@@ -325,6 +356,9 @@ void SetElementCallback(Element& element, CallbackKind kind, int reference) noex
 
 bool CallbackData(lua_State* state, const Element& element) {
     switch (element.kind) {
+        case ElementKind::InputText:
+        case ElementKind::InputTextMultiline:
+            lua_pushlstring(state,element.editor.Text().data(),element.editor.Text().size());return true;
         case ElementKind::InputColor:
             for(unsigned i=0;i<(element.colorAlpha?4U:3U);++i)lua_pushnumber(state,element.colorValue[i]);
             return true;
@@ -727,12 +761,39 @@ bool AdjustSelected(int direction) noexcept {
     }
 }
 
+
+void DrainTextKeyboard() {
+    const auto port=imgui_text::Keyboard();
+    imgui_text::KeyboardCompletion completion;
+    if(!port.take||!port.take(completion))return;
+    for(std::size_t i=0;i<g_elementCount;++i) {
+        auto& e=g_elements[i];
+        if(!e.active||!IsTextInput(e.kind)||!e.editor.Matches(completion.ticket))continue;
+        const auto applied=e.editor.Apply(completion.ticket,
+            completion.status==imgui_text::KeyboardResultStatus::Confirmed,completion.text);
+        if(applied==imgui_text::ApplyResult::Changed)InvokeCallback(e,CallbackKind::Edited);
+        break;
+    }
+}
+bool OpenTextKeyboard(Element& element) {
+    element.editingText=true;
+    const auto port=imgui_text::Keyboard();
+    if(!port.launch)return true;
+    imgui_text::KeyboardRequest request;
+    if(element.editor.BeginKeyboard(request)!=imgui_text::BeginResult::Ready)return true;
+    if(port.launch(request)!=imgui_text::KeyboardLaunchResult::Opened)element.editor.CancelKeyboard();
+    return true;
+}
+
 bool ActivateSelected() noexcept {
     Element* element = ElementAt(g_selected);
     if (element == nullptr) {
         return false;
     }
     switch (element->kind) {
+        case ElementKind::InputText:
+        case ElementKind::InputTextMultiline:
+            return OpenTextKeyboard(*element);
         case ElementKind::InputColor:
             element->colorChannel=(element->colorChannel+1)%(element->colorAlpha?4U:3U);return true;
         case ElementKind::MenuItem:
@@ -967,6 +1028,42 @@ void AddControlLine(Frame& content, int elementIndex) {
     const std::string_view label = StripLeadingPrivateIcon(ControlLabel(elementIndex));
 
     switch (element.kind) {
+
+        case ElementKind::InputText:
+        case ElementKind::InputTextMultiline: {
+            AddTextLine(content,style,elementIndex,selected,label);
+            const auto& editor=element.editor;const auto& view=editor.View();
+            const auto selection=editor.Selection();
+            for(std::size_t row=0;row<view.visibleLines&&row+view.firstLine<editor.LineCount();++row) {
+                const auto line=editor.VisibleLine(row);
+                const auto start=std::min(line.begin+view.firstColumn,line.end);
+                const auto end=std::min(start+view.visibleColumns,line.end);
+                char text[kLineBytes]{};std::size_t at{};
+                for(auto scalar=start;scalar<=end&&at+8<sizeof(text);++scalar) {
+                    if(element.editingText&&scalar==selection.begin&&selection.begin!=selection.end)text[at++]='[';
+                    if(element.editingText&&scalar==editor.Caret())text[at++]='|';
+                    if(element.editingText&&scalar==selection.end&&selection.begin!=selection.end)text[at++]=']';
+                    if(scalar==end)break;
+                    const auto first=editor.ByteOffset(scalar),last=editor.ByteOffset(scalar+1);
+                    const auto bytes=last-first;if(at+bytes+1>=sizeof(text))break;
+                    std::memcpy(text+at,editor.Text().data()+first,bytes);at+=bytes;
+                }
+                if(editor.Text().empty()&&!element.hint.empty())CopyClipped(element.hint,view.visibleColumns,text,sizeof(text));
+                AddTextLine(content,style,elementIndex,false,text);
+            }
+            if(element.editingText) {
+                const auto position=editor.Position();
+                AddFormattedLine(content,LineStyle::Help,elementIndex,"  %zu:%zu  %s  Accept: edit  Back: done",position.line+1,position.column+1,element.extendingText?"select":"caret");
+            }
+            return;
+        }
+        case ElementKind::ProgressBar:
+        case ElementKind::PlotLines:
+        case ElementKind::PlotHistogram:
+            if(content.count==content.lines.size())return;
+            AddFormattedLine(content,style,elementIndex,"%s",element.hint.c_str());
+            content.lines[content.count-1].widgetElement=elementIndex;
+            return;
         case ElementKind::InputColor:
             std::snprintf(body,sizeof(body),"%.*s: %c R %.3f  G %.3f  B %.3f",
                 static_cast<int>(label.size()),label.data(),"RGBA"[element.colorChannel],
@@ -1408,14 +1505,275 @@ float ScaleForStyle(LineStyle style) noexcept {
     return kNormalScale;
 }
 
+
+std::array<float,4> GraphicColor(int owner,int type,std::array<float,4> fallback) noexcept {
+    for(std::size_t depth=0;depth<g_elements.size()&&ValidElement(owner);++depth) {
+        const auto& element=g_elements[static_cast<std::size_t>(owner)];
+        if(type==0&&element.hasTextColor)return element.textColor;
+        for(const auto& color:element.colors)if(color.type==type)return color.color;
+        owner=element.parent;
+    }
+    return fallback;
+}
+bool GraphicQuad(const ImGuiViewport& clip,std::array<float,8> xy,const std::array<float,4>& color) noexcept {
+    if(!g_graphics.drawQuad)return false;
+    // Widget geometry is already bounded by its frame; clip its edge pixels
+    // against the render viewport without changing the retained data.
+    for(unsigned i=0;i<8;i+=2) {
+        xy[i]=std::clamp(xy[i],clip.x,clip.x+clip.width);
+        xy[i+1]=std::clamp(xy[i+1],clip.y,clip.y+clip.height);
+    }
+    return g_graphics.drawQuad(xy.data(),color.data());
+}
+bool GraphicRect(const ImGuiViewport& clip,float x,float y,float width,float height,const std::array<float,4>& color) noexcept {
+    if(width<=0||height<=0||x>=clip.x+clip.width||y>=clip.y+clip.height||x+width<=clip.x||y+height<=clip.y)return false;
+    return GraphicQuad(clip,{x,y,x+width,y,x,y+height,x+width,y+height},color);
+}
+
+float ItemExtent(float requested,float available,float fallback) noexcept {
+    if(requested>0)return requested;
+    if(requested<0)return std::max(4.0F,available+requested);
+    return fallback;
+}
+
+
+float TextExtent(const char*,float) noexcept;
+void CopyPixelClipped(std::string_view,float,float,char*,std::size_t) noexcept;
+struct GraphicDimensions {float width{},height{};};
+float WidgetFontHeight(float scale) noexcept {
+    if(EnsureOverlayFont())if(const auto height=LuaRuntime::FontGetLineHeightThunk()) {
+        const auto pixels=height(g_fontObject);
+        if(pixels)return static_cast<float>(pixels)*kNormalScale*scale;
+    }
+    return 13.0F*scale;
+}
+GraphicDimensions GraphicSize(const Element& element,const ImGuiViewport& clip,float scale,float y) noexcept {
+    const auto available=std::max(clip.width-56*scale,4*scale);
+    auto defaultWidth=std::max(std::floor(clip.width*0.65F),1.0F);
+    if(element.kind!=ElementKind::ProgressBar&&ValidElement(element.parent)) {
+        const auto& parent=g_elements[static_cast<std::size_t>(element.parent)];
+        if(parent.kind!=ElementKind::Window)
+            defaultWidth=ItemExtent(parent.width*scale,available,defaultWidth);
+    }
+    const auto defaultHeight=element.height==0?WidgetFontHeight(scale)+6*scale:kRowSpacing*scale;
+    return {ItemExtent(element.width*scale,available,defaultWidth),
+        ItemExtent(element.height*scale,clip.y+clip.height-y,defaultHeight)};
+}
+
+bool DrawGraphic(int index,const ImGuiViewport& clip,float x,float y,float scale,
+                 const ImGuiDrawHooks& hooks) noexcept {
+    const auto& element=g_elements[static_cast<std::size_t>(index)];
+    const auto dimensions=GraphicSize(element,clip,scale,y);
+    const auto width=dimensions.width,height=dimensions.height;
+    const bool hovered=g_framePointer.valid&&g_framePointer.x>=x&&g_framePointer.x<x+width&&
+        g_framePointer.y>=y&&g_framePointer.y<y+height;
+    const auto background=GraphicColor(index,7,{0.16F,0.29F,0.48F,0.54F});
+    bool drawn=GraphicRect(clip,x,y,width,height,background);
+    const float left=x+2*scale,top=y+2*scale;
+    const float innerWidth=std::max(width-4*scale,0.0F),innerHeight=std::max(height-4*scale,0.0F);
+    if(element.kind==ElementKind::ProgressBar) {
+        const auto progress=std::clamp(element.floatValue,0.0F,1.0F);
+        drawn=GraphicRect(clip,left,top,innerWidth*progress,innerHeight,
+            GraphicColor(index,40,{0.90F,0.70F,0,1}))||drawn;
+        char percentage[32]{};std::snprintf(percentage,sizeof(percentage),"%d%%",static_cast<int>(progress*100+0.01F));
+        const auto* rawOverlay=element.hint=="__DEFAULT__"?percentage:element.hint.c_str();
+        char overlay[kLineBytes]{};CopyPixelClipped(rawOverlay,innerWidth,scale*kNormalScale,overlay,sizeof(overlay));
+        const auto color=GraphicColor(index,0,ColorForStyle(LineStyle::Normal));
+        if(hooks.drawText)hooks.drawText(hooks.user,overlay,left,top,scale*kNormalScale,color.data());
+        else drawn=DrawNativeText(overlay,left,top,scale*kNormalScale,color.data())||drawn;
+    } else if(!element.plotValues.empty()) {
+        auto low=element.minimum,high=element.maximum;
+        // ImGui's sentinel is FLT_MAX. FLT_MIN is the pinned Lua wrapper's
+        // literal default and therefore remains a real positive lower bound.
+        if(low==FLT_MAX||high==FLT_MAX) {
+            if(low==FLT_MAX)low=element.plotMinimum;
+            if(high==FLT_MAX)high=element.plotMaximum;
+        }
+        const auto inverseScale=high!=low?1.0F/(high-low):0.0F;
+        const auto fraction=[low,inverseScale](float value){return std::clamp((value-low)*inverseScale,0.0F,1.0F);};
+        const auto type=element.kind==ElementKind::PlotLines?38:40;
+        const auto color=GraphicColor(index,type,type==38?std::array<float,4>{0.61F,0.61F,0.61F,1}:std::array<float,4>{0.90F,0.70F,0,1});
+        const auto hoverColor=GraphicColor(index,type+1,type==38?std::array<float,4>{1,0.43F,0.35F,1}:std::array<float,4>{1,0.60F,0,1});
+        const float hoverFraction=innerWidth>0?std::clamp((g_framePointer.x-left)/innerWidth,0.0F,0.999F):0;
+        const auto count=element.plotValues.size();
+        const auto samples=std::min(count,static_cast<std::size_t>(std::max(1.0F,
+            std::min(std::floor(width),static_cast<float>(count)))));
+        const auto itemCount=element.kind==ElementKind::PlotLines?count-1:count;
+        const auto hoveredItem=static_cast<std::size_t>(hoverFraction*itemCount);
+        if(element.kind==ElementKind::PlotHistogram) {
+            const auto resolution=samples;
+            const float cell=innerWidth/static_cast<float>(resolution);
+            const float zeroFraction=low*high<0?1+low*inverseScale:(low<0?0.0F:1.0F);
+            const float zero=top+innerHeight*zeroFraction;
+            std::size_t valueIndex{};
+            for(std::size_t i=0;i<resolution;++i) {
+                const auto rawIndex=std::min(static_cast<std::size_t>(
+                    static_cast<float>(i)/static_cast<float>(resolution)*static_cast<float>(itemCount)+0.5F),itemCount-1);
+                const auto value=element.plotValues[valueIndex];valueIndex=(rawIndex+1)%count;
+                if(!std::isfinite(value))continue;
+                const float at=top+innerHeight*(1-fraction(value));
+                drawn=GraphicRect(clip,left+static_cast<float>(i)*cell,std::min(at,zero),
+                    std::max(cell-scale,scale),std::abs(at-zero),
+                    hovered&&rawIndex==hoveredItem?hoverColor:color)||drawn;
+            }
+        } else if(count>1&&samples>1) {
+            const auto segments=samples-1;
+            const float cell=innerWidth/static_cast<float>(segments);
+            std::size_t valueIndex{};
+            for(std::size_t i=1;i<=segments;++i) {
+                const auto rawIndex=std::min(static_cast<std::size_t>(
+                    static_cast<float>(i-1)/static_cast<float>(segments)*static_cast<float>(itemCount)+0.5F),itemCount-1);
+                const auto next=(rawIndex+1)%count;
+                const auto first=element.plotValues[valueIndex],second=element.plotValues[next];valueIndex=next;
+                if(!std::isfinite(first)||!std::isfinite(second))continue;
+                const float ax=left+static_cast<float>(i-1)*cell,ay=top+innerHeight*(1-fraction(first));
+                const float bx=left+static_cast<float>(i)*cell,by=top+innerHeight*(1-fraction(second));
+                const float length=std::hypot(bx-ax,by-ay);
+                const float dx=length>0?(by-ay)/length*scale*0.5F:0,dy=length>0?(bx-ax)/length*scale*0.5F:0;
+                drawn=GraphicQuad(clip,{ax+dx,ay-dy,bx+dx,by-dy,ax-dx,ay+dy,bx-dx,by+dy},
+                    hovered&&rawIndex==hoveredItem?hoverColor:color)||drawn;
+            }
+        }
+        if(hovered&&(element.kind==ElementKind::PlotHistogram||count>1)) {
+            const auto at=std::min(static_cast<std::size_t>(hoverFraction*(element.kind==ElementKind::PlotLines?count-1:count)),count-1);
+            const auto lines=element.kind==ElementKind::PlotLines&&at+1<count?2U:1U;
+            const auto tooltipColor=GraphicColor(index,0,ColorForStyle(LineStyle::Normal));
+            for(unsigned line=0;line<lines;++line) {
+                char text[96]{};std::snprintf(text,sizeof(text),"%zu: %8.4g",at+line,static_cast<double>(element.plotValues[at+line]));
+                if(hooks.drawText)hooks.drawText(hooks.user,text,g_framePointer.x+12,g_framePointer.y+12+line*kRowSpacing,scale*kNormalScale,tooltipColor.data());
+                else drawn=DrawNativeText(text,g_framePointer.x+12,g_framePointer.y+12+line*kRowSpacing,scale*kNormalScale,tooltipColor.data())||drawn;
+            }
+        }
+    }
+    if(element.kind!=ElementKind::ProgressBar&&!element.hint.empty()) {
+        char overlay[kLineBytes]{};CopyPixelClipped(element.hint,innerWidth,scale*kNormalScale,overlay,sizeof(overlay));
+        const auto at=left+std::max((innerWidth-TextExtent(overlay,scale*kNormalScale))/2,0.0F);
+        const auto color=GraphicColor(index,0,ColorForStyle(LineStyle::Normal));
+        if(hooks.drawText)hooks.drawText(hooks.user,overlay,at,top,scale*kNormalScale,color.data());
+        else drawn=DrawNativeText(overlay,at,top,scale*kNormalScale,color.data())||drawn;
+    }
+    return drawn;
+}
+
+
+float TextExtent(const char* text,float scale) noexcept {
+    if(EnsureOverlayFont()) {
+        const auto measure=TextIsAscii(text)?LuaRuntime::FontGetStringWidthThunk():LuaRuntime::FontGetStringWidthUTF8Thunk();
+        if(measure)return static_cast<float>(measure(g_fontObject,text))*scale;
+    }
+    std::size_t points{};
+    for(const auto* at=reinterpret_cast<const unsigned char*>(text);*at;++at)
+        if((*at&0xc0)!=0x80)++points;
+    return static_cast<float>(points)*7.0F*scale;
+}
+
+void CopyPixelClipped(std::string_view text,float available,float scale,char* output,std::size_t capacity) noexcept {
+    CopyClipped(text,kLineBytes,output,capacity);
+    if(available<=0){output[0]=0;return;}
+    if(TextExtent(output,scale)<=available)return;
+    std::array<std::size_t,kLineBytes> ends{};std::size_t points{},offset{};
+    const auto bytes=std::strlen(output);
+    while(offset<bytes&&points<ends.size()) {
+        offset+=std::min(Utf8CodepointBytes(static_cast<unsigned char>(output[offset])),bytes-offset);
+        ends[points++]=offset;
+    }
+    std::size_t low{},high=points;
+    while(low<high) {
+        const auto middle=(low+high+1)/2,at=ends[middle-1];const auto saved=output[at];output[at]=0;
+        const bool fits=TextExtent(output,scale)<=available;output[at]=saved;
+        if(fits)low=middle;else high=middle-1;
+    }
+    output[low?ends[low-1]:0]=0;
+}
+
+void ApplyWindowSize(Element& window,ImGuiViewport& area) {
+    if(!window.sizeRequested)return;
+    const float scale=std::max(area.scale,0.25F);
+    const float limitWidth=area.width,limitHeight=area.height;
+    if(window.width>0)area.width=window.width;
+    else if(window.autoWidth>0)area.width=window.autoWidth;
+    if(window.height>0)area.height=window.height;
+    else if(window.autoHeight>0)area.height=window.autoHeight;
+    if(window.autoFitFrames&&(window.width<=0||window.height<=0)) {
+        // Measure retained content before clipping it to the current window.
+        // Only the two auto-fit frames following an explicit request do this.
+        Frame content{};BuildWindowContent(content,ContentParent(g_openWindow));
+        float width=TextExtent(window.label.c_str(),scale*kTitleScale),height=0;
+        for(std::size_t i=0;i<content.count;++i) {
+            const auto& line=content.lines[i];
+            const auto* element=ElementAt(line.widgetElement>=0?line.widgetElement:line.focusElement);
+            float rowWidth=TextExtent(line.text.data(),scale*kNormalScale),rowHeight=kRowSpacing*scale;
+            if(element) {
+                if(line.widgetElement>=0) {
+                    const auto dimensions=GraphicSize(*element,area,scale,area.y+height);
+                    rowWidth=dimensions.width+
+                        (element->label.empty()?0:TextExtent(element->label.c_str(),scale*kNormalScale)+4*scale);
+                    rowHeight=dimensions.height+4*scale;
+                }
+                if(line.widgetElement<0&&element->width>0)rowWidth=element->width*scale;
+                if(line.widgetElement<0&&element->kind==ElementKind::Button)
+                    if(element->height>0)rowHeight=element->height*scale;
+            }
+            width=std::max(width,rowWidth);height+=rowHeight;
+        }
+        window.autoWidth=std::clamp(width+56*scale,64*scale,std::max(64*scale,limitWidth));
+        window.autoHeight=std::clamp(height+88*scale,108*scale,std::max(108*scale,limitHeight));
+        --window.autoFitFrames;
+    }
+    area.width=window.width>0?window.width:window.autoWidth;
+    area.height=window.height>0?window.height:window.autoHeight;
+}
+
 bool DrawFrame(const ImGuiViewport& viewport, const Frame& frame,
                const ImGuiDrawHooks& hooks) noexcept {
     const float x = viewport.x + 28.0F * std::max(viewport.scale, 0.25F);
     float y = viewport.y + 24.0F * std::max(viewport.scale, 0.25F);
     std::uint32_t drawn = 0;
+    if(ValidElement(g_openWindow)) {
+        const auto background=GraphicColor(g_openWindow,2,{0,0,0,0});
+        if(background[3]>0&&GraphicRect(viewport,viewport.x,viewport.y,viewport.width,viewport.height,background))++drawn;
+        const auto title=GraphicColor(g_openWindow,g_visible?11:10,{0,0,0,0});
+        if(title[3]>0&&GraphicRect(viewport,viewport.x,viewport.y,viewport.width,kRowSpacing*std::max(viewport.scale,0.25F)+24,title))++drawn;
+    }
     for (std::size_t index = 0; index < frame.count; ++index) {
         const FrameLine& line = frame.lines[index];
+        const float viewportScale=std::max(viewport.scale,0.25F);
+        if(y>=viewport.y+viewport.height)break;
+        if(line.widgetElement>=0&&ValidElement(line.widgetElement)) {
+            const auto& element=g_elements[static_cast<std::size_t>(line.widgetElement)];
+            if(DrawGraphic(line.widgetElement,viewport,x,y,viewportScale,hooks))++drawn;
+            char caption[kLineBytes]{};
+            std::snprintf(caption,sizeof(caption),"%s",element.label.c_str());
+            const auto color=GraphicColor(line.widgetElement,0,ColorForStyle(LineStyle::Normal));
+            const auto dimensions=GraphicSize(element,viewport,viewportScale,y);
+            const auto labelX=x+dimensions.width+4*viewportScale;
+            char clippedCaption[kLineBytes]{};
+            CopyPixelClipped(caption,viewport.x+viewport.width-labelX-8*viewportScale,viewportScale*kNormalScale,clippedCaption,sizeof(clippedCaption));
+            if(hooks.drawText)hooks.drawText(hooks.user,clippedCaption,labelX,y,viewportScale*kNormalScale,color.data());
+            else if(clippedCaption[0])static_cast<void>(DrawNativeText(clippedCaption,labelX,y,viewportScale*kNormalScale,color.data()));
+            y+=dimensions.height+4*viewportScale;continue;
+        }
         auto color = ColorForStyle(line.style);
+        const auto* control=ElementAt(line.focusElement);
+        const float available=std::max(viewport.x+viewport.width-x-8*viewportScale,4*viewportScale);
+        float itemWidth=available,rowHeight=kRowSpacing*viewportScale;
+        if(control&&IsControl(control->kind)) {
+            const float defaultWidth=control->kind==ElementKind::Button
+                ?TextExtent(line.text.data(),viewportScale*kNormalScale)+8*viewportScale
+                :std::max(std::floor(viewport.width*0.65F),1.0F);
+            itemWidth=ItemExtent(control->width*viewportScale,available,defaultWidth);
+            if(control->kind==ElementKind::Button)rowHeight=ItemExtent(control->height*viewportScale,viewport.y+viewport.height-y,rowHeight);
+            const bool hovered=g_framePointer.valid&&g_framePointer.x>=x&&g_framePointer.x<x+itemWidth&&g_framePointer.y>=y&&g_framePointer.y<y+rowHeight;
+            const bool active=hovered&&g_framePointer.pressed;
+            const int base=control->kind==ElementKind::Button?21:7;
+            const int style=base+(active?2:hovered?1:0);
+            const auto background=GraphicColor(line.focusElement,style,{0,0,0,0});
+            if(background[3]>0&&GraphicRect(viewport,x,y,itemWidth,rowHeight,background))++drawn;
+            if(control->kind==ElementKind::Checkbox&&control->checked) {
+                const auto check=GraphicColor(line.focusElement,18,{0,0,0,0});
+                if(check[3]>0&&GraphicRect(viewport,x+5*viewportScale,y+4*viewportScale,7*viewportScale,7*viewportScale,check))++drawn;
+            }
+        }
         auto owner=line.colorElement>=0?line.colorElement:line.focusElement;
         for(std::size_t depth=0;depth<g_elements.size()&&ValidElement(owner);++depth) {
             const auto& element=g_elements[static_cast<std::size_t>(owner)];
@@ -1423,17 +1781,23 @@ bool DrawFrame(const ImGuiViewport& viewport, const Frame& frame,
             owner=element.parent;
         }
         const float scale = ScaleForStyle(line.style) * std::max(viewport.scale, 0.25F);
+        char clipped[kLineBytes]{};
+        const char* text=line.text.data();
+        if(control&&control->width!=0) {
+            const auto characters=static_cast<std::size_t>(std::clamp(itemWidth/(7.0F*scale),1.0F,static_cast<float>(kLineBytes)));
+            CopyClipped(text,characters,clipped,sizeof(clipped));text=clipped;
+        }
         bool success = false;
         if (hooks.drawText != nullptr) {
-            hooks.drawText(hooks.user, line.text.data(), x, y, scale, color.data());
+            hooks.drawText(hooks.user, text, x, y, scale, color.data());
             success = line.text[0] != '\0';
         } else {
-            success = DrawNativeText(line.text.data(), x, y, scale, color.data());
+            success = DrawNativeText(text, x, y, scale, color.data());
         }
         if (success) {
             ++drawn;
         }
-        y += kRowSpacing * std::max(viewport.scale, 0.25F);
+        y += rowHeight;
     }
     g_metrics.lastTextCommands = drawn;
     return drawn != 0;
@@ -1565,6 +1929,25 @@ int LuaAddCallback(lua_State* state) {
     return 0;
 }
 
+const float* ReadPlotValues(lua_State* state,int argument,std::size_t& count) {
+    luaL_checktype(state,argument,LUA_TTABLE);count=lua_rawlen(state,argument);
+    if(count>SIZE_MAX/sizeof(float))luaL_error(state,"ImGui plot is too large");
+    auto* values=static_cast<float*>(lua_newuserdata(state,count*sizeof(float)));
+    for(std::size_t i=0;i<count;++i) {
+        lua_pushinteger(state,static_cast<lua_Integer>(i+1));lua_gettable(state,argument);
+        values[i]=static_cast<float>(luaL_checknumber(state,-1));lua_pop(state,1);
+    }
+    return values;
+}
+void SetPlotValues(Element& element,const float* values,std::size_t count) {
+    element.plotValues.assign(values,values+count);
+    element.plotMinimum=FLT_MAX;element.plotMaximum=-FLT_MAX;
+    for(float value:element.plotValues)if(std::isfinite(value)) {
+        element.plotMinimum=std::min(element.plotMinimum,value);
+        element.plotMaximum=std::max(element.plotMaximum,value);
+    }
+}
+
 int LuaUpdateData(lua_State* state) {
     const int elementIndex = RequireElementId(state, 1, "ImGui.UpdateData");
     const int dataType = static_cast<int>(luaL_checkinteger(state, 2));
@@ -1575,6 +1958,11 @@ int LuaUpdateData(lua_State* state) {
             return 0;
         case 1:
             switch (element.kind) {
+                case ElementKind::InputText:
+                case ElementKind::InputTextMultiline: {
+                    std::size_t length{};const auto* text=luaL_checklstring(state,3,&length);
+                    static_cast<void>(element.editor.SetText({text,length}));return 0;
+                }
                 case ElementKind::Checkbox:
                     element.checked = lua_toboolean(state, 3) != 0;
                     return 0;
@@ -1591,6 +1979,7 @@ int LuaUpdateData(lua_State* state) {
                 case ElementKind::DragFloat:
                 case ElementKind::SliderFloat:
                 case ElementKind::InputFloat:
+                case ElementKind::ProgressBar:
                     element.floatValue = static_cast<float>(luaL_checknumber(state, 3));
                     return 0;
                 default:
@@ -1602,6 +1991,10 @@ int LuaUpdateData(lua_State* state) {
                 return luaL_error(state, "ImGui.UpdateData(ListValues) expects a table");
             }
             const auto length = lua_rawlen(state, 3);
+            if(element.kind==ElementKind::PlotLines||element.kind==ElementKind::PlotHistogram) {
+                std::size_t count{};const auto* values=ReadPlotValues(state,3,count);
+                SetPlotValues(element,values,count);lua_pop(state,1);return 0;
+            }
             element.optionCount = length;
             element.options.resize(length);
             for (std::size_t index = 0; index < element.optionCount; ++index) {
@@ -1619,7 +2012,7 @@ int LuaUpdateData(lua_State* state) {
             element.maximum = static_cast<float>(luaL_checknumber(state, 3));
             return 0;
         case 5:
-            element.label = std::string(CheckText(state, 3, "ImGui.UpdateData"));
+            element.hint = std::string(CheckText(state, 3, "ImGui.UpdateData"));
             return 0;
         case 6:
             if(element.kind!=ElementKind::InputColor)return luaL_error(state,"ImGuiData.ColorValues requires a color input");
@@ -1821,6 +2214,28 @@ int LuaAddInputFloat(lua_State* state) {
     return 0;
 }
 
+
+int LuaAddInputTextKind(lua_State* state,bool multiline) {
+    const char* owner=multiline?"ImGui.AddInputTextMultiline":"ImGui.AddInputText";
+    const int parent=RequireParent(state,1,owner);const auto id=CheckText(state,2,owner);
+    if(id.empty()||FindElementById(id)>=0)return luaL_error(state,"%s requires a new non-empty id",owner);
+    const auto* label=luaL_optstring(state,3,"");
+    if(!lua_isnoneornil(state,4))luaL_checktype(state,4,LUA_TFUNCTION);
+    std::size_t bytes{};const auto* initial=luaL_optlstring(state,5,"",&bytes);
+    const auto* hint=multiline?"":luaL_optstring(state,6,"");
+    const auto rows=multiline?luaL_optnumber(state,6,6):1;
+    if(!std::isfinite(rows)||rows<1||rows>1000000)return luaL_error(state,"invalid text line count");
+    const int index=AddElementRecord(multiline?ElementKind::InputTextMultiline:ElementKind::InputText,std::string(id),label,parent);
+    if(index<0)return luaL_error(state,"ImGui element capacity is exhausted");
+    auto& e=g_elements[static_cast<std::size_t>(index)];
+    if(!e.editor.Reset({initial,bytes},multiline)){e=Element{};--g_elementCount;return luaL_error(state,"text is not valid UTF-8 for this input");}
+    e.hint=hint;e.textRows=std::min(static_cast<std::size_t>(rows),kFrameLines);e.editor.SetViewport(e.textRows,48);
+    if(lua_isfunction(state,4)){lua_pushvalue(state,4);SetElementCallback(e,CallbackKind::Edited,luaL_ref(state,LUA_REGISTRYINDEX));}
+    return 0;
+}
+int LuaAddInputText(lua_State* state){return LuaAddInputTextKind(state,false);}
+int LuaAddInputTextMultiline(lua_State* state){return LuaAddInputTextKind(state,true);}
+
 int LuaAddInputColor(lua_State* state) {
     const auto parent=RequireParent(state,1,"ImGui.AddInputColor");
     const auto id=CheckText(state,2,"ImGui.AddInputColor");
@@ -1936,7 +2351,67 @@ int LuaRemoveColor(lua_State* state) {
     auto& element=g_elements[static_cast<std::size_t>(RequireElementId(state,1,"ImGui.RemoveColor"))];
     const auto type=static_cast<std::int32_t>(luaL_checkinteger(state,2));
     if(type==0)element.hasTextColor=false;
+    element.colors.erase(std::remove_if(element.colors.begin(),element.colors.end(),
+        [type](const Element::Style& color){return color.type==type;}),element.colors.end());
     return 0;
+}
+int LuaSetColor(lua_State* state) {
+    auto& element=g_elements[static_cast<std::size_t>(RequireElementId(state,1,"ImGui.SetColor"))];
+    const auto type=static_cast<std::int32_t>(luaL_checkinteger(state,2));
+    std::array<float,4> color{};
+    for(unsigned i=0;i<4;++i)color[i]=static_cast<float>(i==3?luaL_optnumber(state,6,1):luaL_checknumber(state,3+i));
+    if(type==0){element.hasTextColor=true;element.textColor=color;return 0;}
+    for(auto& existing:element.colors)if(existing.type==type){existing.color=color;return 0;}
+    element.colors.push_back({type,color});return 0;
+}
+int LuaSetSize(lua_State* state) {
+    auto& element=g_elements[static_cast<std::size_t>(RequireElementId(state,1,"ImGui.SetSize"))];
+    const auto width=static_cast<float>(luaL_checknumber(state,2)),height=static_cast<float>(luaL_checknumber(state,3));
+    if(!std::isfinite(width)||!std::isfinite(height))return luaL_error(state,"ImGui size must be finite");
+    if(element.width>0)element.autoWidth=element.width;
+    if(element.height>0)element.autoHeight=element.height;
+    element.width=width;element.height=height;element.sizeRequested=true;
+    element.autoFitFrames=2;
+    if(IsTextInput(element.kind)) {
+        const auto columns=element.width>0?static_cast<std::size_t>(std::clamp(element.width/7,1.0F,static_cast<float>(kLineBytes))):48;
+        element.editor.SetViewport(element.textRows,columns);
+    }
+    return 0;
+}
+int LuaAddGraphic(lua_State* state,ElementKind kind,const char* owner) {
+    const auto parent=RequireParent(state,1,owner);
+    const auto id=CheckText(state,2,owner);
+    if(id.empty()||FindElementById(id)>=0)return luaL_error(state,"%s requires a new non-empty id",owner);
+    const auto label=luaL_optstring(state,3,"");
+    const auto progress=kind==ElementKind::ProgressBar?static_cast<float>(luaL_optnumber(state,4,0)):0;
+    const auto hint=luaL_optstring(state,5,kind==ElementKind::ProgressBar?"__DEFAULT__":"");
+    const auto minimum=kind==ElementKind::ProgressBar?0:static_cast<float>(luaL_optnumber(state,6,FLT_MIN));
+    const auto maximum=kind==ElementKind::ProgressBar?1:static_cast<float>(luaL_optnumber(state,7,FLT_MAX));
+    const auto height=kind==ElementKind::ProgressBar?0:static_cast<float>(luaL_optnumber(state,8,40));
+    std::size_t count{};const auto* values=kind==ElementKind::ProgressBar?nullptr:ReadPlotValues(state,4,count);
+    const auto index=AddElementRecord(kind,std::string(id),label,parent);
+    if(index<0)return luaL_error(state,"ImGui element capacity is exhausted");
+    auto& element=g_elements[static_cast<std::size_t>(index)];element.hint=hint;
+    element.floatValue=progress;element.minimum=minimum;element.maximum=maximum;
+    element.height=height;
+    if(values){SetPlotValues(element,values,count);lua_pop(state,1);}return 0;
+}
+int LuaAddProgressBar(lua_State* state){return LuaAddGraphic(state,ElementKind::ProgressBar,"ImGui.AddProgressBar");}
+int LuaAddPlotLines(lua_State* state){return LuaAddGraphic(state,ElementKind::PlotLines,"ImGui.AddPlotLines");}
+int LuaAddPlotHistogram(lua_State* state){return LuaAddGraphic(state,ElementKind::PlotHistogram,"ImGui.AddPlotHistogram");}
+ImGuiPointerSample ReadImGuiPointer() noexcept {
+    if(g_pointerReader)return g_pointerReader();
+    const auto touch=ReadTouchPointer();
+    float width=1280,height=720;
+    const bool dimensions=ReadFloatGlobalSlot(kIsaacScreenWidthSlotOffset,&width)&&
+        ReadFloatGlobalSlot(kIsaacScreenHeightSlotOffset,&height)&&width>0&&height>0;
+    return ImGuiPointerFromTouch(touch.rawX,touch.rawY,
+        dimensions&&(touch.pressed||g_TouchPointerTouchFrames.load()!=0),touch.pressed,width,height);
+}
+int LuaGetMousePosition(lua_State* state) {
+    const auto pointer=ReadImGuiPointer();
+    const auto invalid=g_visible&&!pointer.valid;
+    PushLuaVector(state,invalid?-1:pointer.x,invalid?-1:pointer.y);return 1;
 }
 int LuaGetGameWindowRect(lua_State* state) {
     // Switch draws this overlay directly into the game's full-screen target.
@@ -2022,6 +2497,15 @@ void InstallImGuiTable(lua_State* state) {
     lua_newtable(state);
     const luaL_Reg functions[] = {
         {"AddInputColor",LuaAddInputColor},
+        {"AddInputText",LuaAddInputText},
+        {"AddInputTextMultiline",LuaAddInputTextMultiline},
+        {"GetMousePosition",LuaGetMousePosition},
+        {"AddProgressBar",LuaAddProgressBar},
+        {"AddPlotLines",LuaAddPlotLines},
+        {"AddPlotHistogram",LuaAddPlotHistogram},
+        {"SetColor",LuaSetColor},
+        {"SetSize",LuaSetSize},
+        {"SetWindowSize",LuaSetSize},
         {"AddInputInteger",LuaAddInputInteger},
         {"AddDragInteger",LuaAddDragInteger},
         {"AddDragFloat",LuaAddDragFloat},
@@ -2142,6 +2626,7 @@ int RegisterRepentogonImGuiApi(lua_State* state) noexcept {
     InstallEnumTable(state, "ImGuiData",
                      {{"Label", 0}, {"Value", 1}, {"ListValues", 2}, {"Min", 3},
                       {"Max", 4}, {"HintText", 5}, {"ColorValues", 6}});
+    InstallEnumTable(state,"ImGuiColor",{{"Text",0},{"TextDisabled",1},{"WindowBg",2},{"ChildBg",3},{"PopupBg",4},{"Border",5},{"BorderShadow",6},{"FrameBg",7},{"FrameBgHovered",8},{"FrameBgActive",9},{"TitleBg",10},{"TitleBgActive",11},{"TitleBgCollapsed",12},{"MenuBarBg",13},{"ScrollbarBg",14},{"ScrollbarGrab",15},{"ScrollbarGrabHovered",16},{"ScrollbarGrabActive",17},{"CheckMark",18},{"SliderGrab",19},{"SliderGrabActive",20},{"Button",21},{"ButtonHovered",22},{"ButtonActive",23},{"Header",24},{"HeaderHovered",25},{"HeaderActive",26},{"Separator",27},{"SeparatorHovered",28},{"SeparatorActive",29},{"ResizeGrip",30},{"ResizeGripHovered",31},{"ResizeGripActive",32},{"Tab",33},{"TabHovered",34},{"TabActive",35},{"TabUnfocused",36},{"TabUnfocusedActive",37},{"PlotLines",38},{"PlotLinesHovered",39},{"PlotHistogram",40},{"PlotHistogramHovered",41},{"TableHeaderBg",42},{"TableBorderStrong",43},{"TableBorderLight",44},{"TableRowBg",45},{"TableRowBgAlt",46},{"TextSelectedBg",47},{"DragDropTarget",48},{"NavHighlight",49},{"NavWindowingHighlight",50},{"NavWindowingDimBg",51},{"ModalWindowDimBg",52}});
     InstallEnumTable(state, "ImGuiNotificationType",
                      {{"INFO", 0}, {"SUCCESS", 1}, {"WARNING", 2}, {"ERROR", 3}});
     return 0;
@@ -2179,6 +2664,23 @@ bool RepentogonImGuiAvailable() noexcept {
 }
 
 bool UpdateRepentogonImGui(const ImGuiInputFrame& input) noexcept {
+    DrainTextKeyboard();
+    if(g_visible)if(auto* e=ElementAt(g_selected);e&&IsTextInput(e->kind)&&e->editingText) {
+        if(input.back){e->editingText=false;e->extendingText=false;e->editor.CancelKeyboard();return true;}
+        if(input.nextTab)e->extendingText=!e->extendingText;
+        if(input.left)e->editor.MoveHorizontal(-1,e->extendingText);
+        if(input.right)e->editor.MoveHorizontal(1,e->extendingText);
+        if(input.up)e->editor.MoveVertical(-1,e->extendingText);
+        if(input.down)e->editor.MoveVertical(1,e->extendingText);
+        const auto selected=g_selected;const auto generation=e->generation;
+        if(input.previousTab&&e->editor.InsertNewline()) {
+            InvokeCallback(*e,CallbackKind::Edited);
+            if(!ValidElement(selected)||g_elements[static_cast<std::size_t>(selected)].generation!=generation||g_selected!=selected)return true;
+        }
+        if(input.accept)OpenTextKeyboard(*e);
+        UpdateNotificationLifetimes(input.elapsedMilliseconds);
+        return input.back||input.nextTab||input.left||input.right||input.up||input.down||input.previousTab||input.accept;
+    }
     if (!g_visible) {
         return false;
     }
@@ -2243,6 +2745,13 @@ bool UpdateRepentogonImGui(const ImGuiInputFrame& input) noexcept {
     return consumed;
 }
 
+void SetRepentogonImGuiPointerReader(ImGuiPointerReader reader) noexcept {g_pointerReader=reader;}
+
+void SetRepentogonImGuiGraphicsPort(const ImGuiGraphicsPort* port) noexcept {
+    if(g_graphics.reset)g_graphics.reset();
+    g_graphics=port?*port:ImGuiGraphicsPort{};
+}
+
 bool DrawRepentogonImGui(const ImGuiViewport& viewport) noexcept {
     return DrawRepentogonImGui(viewport, ImGuiDrawHooks{});
 }
@@ -2251,6 +2760,7 @@ bool DrawRepentogonImGui(const ImGuiViewport& viewport, const ImGuiDrawHooks& ho
     if(!RepentogonImGuiNeedsRender()||viewport.width<=0||viewport.height<=0)return false;
     const auto stackTop=lua_gettop(g_state);
     if(hooks.drawText==nullptr&&stackTop!=0)return false;
+    g_framePointer=ReadImGuiPointer();
     g_metrics.lastCallbackCalls=0;g_metrics.lastTextCommands=0;
     const auto started=RuntimePerfTick();
     const auto savedWindow=g_openWindow,savedTab=g_activeTabIndex,savedSelection=g_selected;
@@ -2274,6 +2784,7 @@ bool DrawRepentogonImGui(const ImGuiViewport& viewport, const ImGuiDrawHooks& ho
         auto area=viewport;
         area.x=window.positionSet?window.windowX:viewport.x+static_cast<float>(visibleOrdinal)*20.0F;
         area.y=window.positionSet?window.windowY:viewport.y+static_cast<float>(visibleOrdinal)*20.0F;
+        ApplyWindowSize(window,area);
         ++visibleOrdinal;
         const auto frame=BuildFrame(area, !drawn);drawn=DrawFrame(area,frame,hooks)||drawn;commands+=g_metrics.lastTextCommands;
         window.windowTab=g_activeTabIndex;window.windowSelection=g_selected;

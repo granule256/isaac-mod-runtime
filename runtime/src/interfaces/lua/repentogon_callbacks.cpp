@@ -1,3 +1,4 @@
+#include "interfaces/lua/repentogon_split_tear_api.hpp"
 #include "interfaces/lua/repentogon_callbacks.hpp"
 #include "interfaces/lua/repentogon_trinket_api.hpp"
 #include "interfaces/lua/repentogon_item_custom_tags.hpp"
@@ -54,6 +55,15 @@ namespace isaac::runtime::repentogon {
 namespace {
 const NativePort* g_NativePort{};
 constexpr RepentogonCallbackBinding kCallbacks[]={
+    {1493,"MC_GET_BOSS_THEMATIC_ITEM"},
+    {1465,"MC_PRE_STATUS_EFFECT_APPLY"},{1466,"MC_POST_STATUS_EFFECT_APPLY"},
+    {1025,"MC_POST_FIRE_SPLIT_TEAR"},
+    {1027,"MC_PRE_HISTORYHUD_RENDER"},{1028,"MC_POST_HISTORYHUD_RENDER"},{1029,"MC_POST_HISTORYHUD_RECOMPUTE"},
+    {1054,"MC_POST_ADD_INNATE_COLLECTIBLE"},
+    {1055,"MC_POST_ADD_INNATE_TRINKET"},
+    {1056,"MC_POST_REMOVE_INNATE_COLLECTIBLE"},
+    {1057,"MC_POST_REMOVE_INNATE_TRINKET"},
+
     {1277,"MC_PRE_APPLY_TEARFLAG_EFFECTS"},
     {1278,"MC_POST_APPLY_TEARFLAG_EFFECTS"},
     {1128,"MC_PLAYER_HEALTH_TYPE_CHANGE"},
@@ -178,6 +188,7 @@ constexpr RepentogonCallbackBinding kCallbacks[]={
     {1219,"MC_POST_PAUSE_SCREEN_RENDER"},
     {1224,"MC_EVALUATE_CUSTOM_CACHE"},
     {1225,"MC_EVALUATE_FAMILIAR_MULTIPLIER"},
+    {1226,"MC_EVALUATE_STAT"},
     {1014,"MC_PRE_ADD_TRINKET"},
     {1015,"MC_TRY_ADD_TO_BAG_OF_CRAFTING"},
     {1231,"MC_POST_PLAYER_COLLISION"},
@@ -274,6 +285,11 @@ constexpr RepentogonCallbackBinding kCallbacks[]={
     {1267,"MC_PRE_PICKUP_COMPOSTED"},
     {1216,"MC_PRE_COMPLETION_MARKS_RENDER"},
     {1217,"MC_POST_COMPLETION_MARKS_RENDER"},
+    {1328,"MC_CAN_SELECT_CHARACTER"},
+    {1329,"MC_PRE_RENDER_CHARACTER_SELECT_PAGE"},
+    {1330,"MC_POST_RENDER_CHARACTER_SELECT_PAGE"},
+    {1331,"MC_PRE_RENDER_CHARACTER_SELECT_PORTRAIT"},
+    {1332,"MC_POST_RENDER_CHARACTER_SELECT_PORTRAIT"},
     {1333,"MC_PRE_RENDER_CUSTOM_CHARACTER_MENU"},
     {1334,"MC_PRE_PICKUP_GET_LOOT_LIST"},
     {1335,"MC_PRE_PICKUP_UPDATE_GHOST_PICKUPS"},
@@ -320,6 +336,8 @@ constexpr RepentogonCallbackBinding kCallbacks[]={
     {1308,"MC_POST_BACKWARDS_ROOM_RESTORE"},
     {1490,"MC_EVALUATE_TEAR_HIT_PARAMS"},
     {1289,"MC_EVALUATE_MULTI_SHOT_PARAMS"},
+    {1047,"MC_COMPLETION_MARK_GET"},
+    {1048,"MC_POST_COMPLETION_MARK_GET"},
     {1049,"MC_PRE_COMPLETION_EVENT"},
     {1052,"MC_POST_COMPLETION_EVENT"},
     {1249,"MC_POST_LASER_COLLISION"},
@@ -410,7 +428,7 @@ constexpr RepentogonCallbackBinding kCallbacks[]={
     {1495,"MC_POST_SHUFFLE_COSTUMES"},
 };
 constexpr auto kCallbackCount=sizeof(kCallbacks)/sizeof(kCallbacks[0]);
-static_assert(kCallbackCount==354);
+static_assert(kCallbackCount==373);
 constexpr RepentogonEnumBinding kEnums[]={
     {"AnimRenderFlags","GLITCH",1<<1},
     {"AnimRenderFlags","COLOROFFSET_CHAMPION",1<<4},
@@ -566,6 +584,13 @@ constexpr RepentogonEnumBinding kEnums[]={
     {"CompletionType","DELIRIUM",12},
 };
 constexpr RepentogonApiBinding kApis[]={
+    {{0x0E0300B0,ApiDomain::Isaac,"EntityTear","FireSplitTear",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonFireSplitTear},
+    {{0x0E0300B1,ApiDomain::Isaac,"EntityLaser","FireSplitTear",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonFireSplitTear},
+    {{0x0E0300B2,ApiDomain::Isaac,"EntityKnife","FireSplitTear",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonFireSplitTear},
+
     {{0x0E020180,ApiDomain::Isaac,"ItemConfig_Item","GetCustomTags",{},0,ThreadAffinity::ManagedCallback,
       ApiMaturity::Experimental},RepentogonItemConfigItemGetCustomTags},
     {{0x0E020181,ApiDomain::Isaac,"ItemConfig_Item","HasCustomTag",{},0,ThreadAffinity::ManagedCallback,
@@ -830,6 +855,12 @@ constexpr RepentogonApiBinding kApis[]={
       ApiMaturity::Experimental},RepentogonNightmareSceneGetBackgroundSprite},
     {{0x0E024021,ApiDomain::Isaac,"Isaac","GetCompletionMark",{},0,ThreadAffinity::ManagedCallback,
       ApiMaturity::Experimental},RepentogonIsaacGetCompletionMark},
+    {{0x0E024023,ApiDomain::Isaac,"Isaac","SetCompletionMark",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonIsaacSetCompletionMark},
+    {{0x0E024024,ApiDomain::Isaac,"Isaac","FillCompletionMarks",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonIsaacFillCompletionMarks},
+    {{0x0E024025,ApiDomain::Isaac,"Isaac","ClearCompletionMarks",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonIsaacClearCompletionMarks},
     {{0x0E024022,ApiDomain::Isaac,"Isaac","SetCompletionMarks",{},0,ThreadAffinity::ManagedCallback,
       ApiMaturity::Experimental},RepentogonIsaacSetCompletionMarks},
     {{0x07020001,ApiDomain::Rng,"RNG","SetSeed",{},0,ThreadAffinity::ManagedCallback,
@@ -1024,6 +1055,20 @@ constexpr RepentogonApiBinding kApis[]={
       ApiMaturity::Experimental},RepentogonEntityPlayerFireBrimstoneBall},
     {{0x0E020015,ApiDomain::Isaac,"EntityPlayer","SetHeadDirection",{},0,ThreadAffinity::ManagedCallback,
       ApiMaturity::Experimental},RepentogonEntityPlayerSetHeadDirection},
+    {{0x0E020017,ApiDomain::Isaac,"EntityPlayer","AddInnateTrinket",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonEntityPlayerAddInnateTrinket},
+    {{0x0E020018,ApiDomain::Isaac,"EntityPlayer","RemoveInnateCollectible",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonEntityPlayerRemoveInnateCollectible},
+    {{0x0E020019,ApiDomain::Isaac,"EntityPlayer","RemoveInnateTrinket",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonEntityPlayerRemoveInnateTrinket},
+    {{0x0E02001A,ApiDomain::Isaac,"EntityPlayer","GetInnateCollectibleCount",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonEntityPlayerGetInnateCollectibleCount},
+    {{0x0E02001B,ApiDomain::Isaac,"EntityPlayer","GetInnateTrinketCount",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonEntityPlayerGetInnateTrinketCount},
+    {{0x0E02001C,ApiDomain::Isaac,"EntityPlayer","SetInnateCollectibleCount",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonEntityPlayerSetInnateCollectibleCount},
+    {{0x0E02001D,ApiDomain::Isaac,"EntityPlayer","SetInnateTrinketCount",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonEntityPlayerSetInnateTrinketCount},
     {{0x0E020016,ApiDomain::Isaac,"EntityPlayer","AddInnateCollectible",{},0,ThreadAffinity::ManagedCallback,
       ApiMaturity::Experimental},RepentogonEntityPlayerAddInnateCollectible},
     {{0x04020001,ApiDomain::Room,"Room","SetWaterAmount",{},0,ThreadAffinity::ManagedCallback,

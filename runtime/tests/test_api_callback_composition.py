@@ -65,6 +65,8 @@ int main(){lua_State L;assert(::Api100ItemPoolGetCard(&L)==1);if(L.result!=1||in
 #include <cstdio>
 #include <cstring>
 using namespace isaac::runtime;using u8=std::uint8_t;
+// No extension verifier is registered here; exercise the real entry/relay guard.
+namespace isaac::runtime::status_effect{bool VerifiedNativeEntry(std::uintptr_t,std::uintptr_t,const std::uint8_t*,std::size_t)noexcept{return false;}}
 alignas(16) static std::array<unsigned char,256> image{};
 alignas(16) static std::array<unsigned char,relay::kSlotBytes> slot{};
 static std::uintptr_t fallback{};
@@ -99,13 +101,15 @@ auto saved=fallback;fallback=0;assert(EntityMethodByExpectedBytes(offsets[i],gua
 #include <stdexcept>
 using namespace isaac::runtime;
 struct lua_State{};
+// No extension verifier is registered here; exercise the real entry/relay guard.
+namespace isaac::runtime::status_effect{bool VerifiedNativeEntry(std::uintptr_t,std::uintptr_t,const std::uint8_t*,std::size_t)noexcept{return false;}}
 alignas(16) static std::array<unsigned char,256> image{};
 alignas(16) static std::array<unsigned char,relay::kSlotBytes> slot{};
 static std::uintptr_t fallback{};
 namespace LuaRuntime{std::uintptr_t EngineModuleBase(){return reinterpret_cast<std::uintptr_t>(image.data());}}
 namespace isaac::runtime{std::uintptr_t EntryRelayFallbackEntry(HookId)noexcept{return fallback;}}
 static int luaL_error(lua_State*,const char*message){throw std::runtime_error(message);}
-constexpr std::uintptr_t kApi100ItemPoolGetPillOffset=64,kApi200GameEndOffset=96,kApi200GameStartStageTransitionOffset=160,kNativePlayerInitOffset=192,kGameDevolveEnemyOffset=224;
+constexpr std::uintptr_t kApi100ItemPoolGetPillOffset=64,kApi200GameEndOffset=96,kApi200GameStartStageTransitionOffset=160,kNativePlayerInitOffset=192,kGameDevolveEnemyOffset=224,kGameSpawnExOffset=240;
 #define __SWITCH__ 1
 namespace isaac::runtime::api100_native{BODY}
 int main(){lua_State L;const std::array<std::uint8_t,16> guard={0xff,0xc3,0,0xd1,0xfd,0x7b,1,0xa9,0xfd,0x43,0,0x91,0xf3,0x13,0,0xf9};

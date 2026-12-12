@@ -168,6 +168,7 @@ static void Extensions(lua_State* state) noexcept {
     lua_pushcfunction(state,Reenter);lua_setglobal(state,"_reenter");
 }
 static const RepentogonCallbackBinding expected[]={
+{1493,"MC_GET_BOSS_THEMATIC_ITEM"},
 {1128,"MC_PLAYER_HEALTH_TYPE_CHANGE"},
 {1092,"MC_PRE_PLAYER_APPLY_INNATE_COLLECTIBLE_NUM"},
 {1116,"MC_PRE_REPLACE_SPRITESHEET"},
@@ -189,6 +190,13 @@ static const RepentogonCallbackBinding expected[]={
 {1063,"MC_GET_FOLLOWER_PRIORITY"},
 {1011,"MC_POST_GRID_ROCK_DESTROY"},
 {1012,"MC_GRID_HURT_DAMAGE"},{1017,"MC_PRE_GRID_HURT"},{1018,"MC_POST_GRID_HURT"},
+    {1054,"MC_POST_ADD_INNATE_COLLECTIBLE"},
+    {1055,"MC_POST_ADD_INNATE_TRINKET"},
+    {1056,"MC_POST_REMOVE_INNATE_COLLECTIBLE"},
+    {1057,"MC_POST_REMOVE_INNATE_TRINKET"},
+{1465,"MC_PRE_STATUS_EFFECT_APPLY"},{1466,"MC_POST_STATUS_EFFECT_APPLY"},
+{1025,"MC_POST_FIRE_SPLIT_TEAR"},
+    {1027,"MC_PRE_HISTORYHUD_RENDER"},{1028,"MC_POST_HISTORYHUD_RENDER"},{1029,"MC_POST_HISTORYHUD_RECOMPUTE"},
 {1264,"MC_PRE_PLAYERHUD_TRINKET_RENDER"},
 {1354,"MC_POST_PLAYER_REMOVE_CARD"},{1355,"MC_POST_PLAYER_REMOVE_PILL"},
 {1360,"MC_POST_PLAYER_DROP_CARD"},{1361,"MC_POST_PLAYER_DROP_PILL"},
@@ -223,6 +231,11 @@ static const RepentogonCallbackBinding expected[]={
 {1079,"MC_POST_PLAYERHUD_RENDER_ACTIVE_ITEM"},
 {1216,"MC_PRE_COMPLETION_MARKS_RENDER"},
 {1217,"MC_POST_COMPLETION_MARKS_RENDER"},
+    {1328,"MC_CAN_SELECT_CHARACTER"},
+    {1329,"MC_PRE_RENDER_CHARACTER_SELECT_PAGE"},
+    {1330,"MC_POST_RENDER_CHARACTER_SELECT_PAGE"},
+    {1331,"MC_PRE_RENDER_CHARACTER_SELECT_PORTRAIT"},
+    {1332,"MC_POST_RENDER_CHARACTER_SELECT_PORTRAIT"},
 {1333,"MC_PRE_RENDER_CUSTOM_CHARACTER_MENU"},
 {1334,"MC_PRE_PICKUP_GET_LOOT_LIST"},
 {1335,"MC_PRE_PICKUP_UPDATE_GHOST_PICKUPS"},
@@ -298,6 +311,7 @@ static const RepentogonCallbackBinding expected[]={
 {1219,"MC_POST_PAUSE_SCREEN_RENDER"},
 {1224,"MC_EVALUATE_CUSTOM_CACHE"},
 {1225,"MC_EVALUATE_FAMILIAR_MULTIPLIER"},
+{1226,"MC_EVALUATE_STAT"},
 {1014,"MC_PRE_ADD_TRINKET"},
 {1015,"MC_TRY_ADD_TO_BAG_OF_CRAFTING"},
 {1231,"MC_POST_PLAYER_COLLISION"},
@@ -429,6 +443,8 @@ static const RepentogonCallbackBinding expected[]={
 {1308,"MC_POST_BACKWARDS_ROOM_RESTORE"},
     {1490,"MC_EVALUATE_TEAR_HIT_PARAMS"},
     {1289,"MC_EVALUATE_MULTI_SHOT_PARAMS"},
+    {1047,"MC_COMPLETION_MARK_GET"},
+    {1048,"MC_POST_COMPLETION_MARK_GET"},
     {1049,"MC_PRE_COMPLETION_EVENT"},
     {1052,"MC_POST_COMPLETION_EVENT"},
     {1249,"MC_POST_LASER_COLLISION"},
@@ -717,6 +733,8 @@ for _,id in ipairs({1127,1042}) do
 end
 )lua";
     }else if(mode=="catalog"){
+        script+="assert(EvaluateStatStage.TEARS_UP==0 and EvaluateStatStage.FLAT_TEARS==1 and EvaluateStatStage.DAMAGE_UP==2 and EvaluateStatStage.FLAT_DAMAGE==3 and EvaluateStatStage.PRE_FLAT_DAMAGE==4)\n";
+        script+="assert(type(Isaac.SetCompletionMark)=='function' and type(Isaac.FillCompletionMarks)=='function' and type(Isaac.ClearCompletionMarks)=='function')\n";
         script+="assert(type(EntityConfig.GetEntity)=='function' and type(MenuManager.GetActiveMenu)=='function' and type(RoomTransition.GetVersusScreenSprite)=='function');assert(type(Isaac.GetGiantBookIdByName)=='function' and type(Isaac.GetEntitySubTypeByName)=='function')\n";
         script+=R"lua(
 local names={'SPECIAL_ROOMS','BASEMENT','CELLAR','BURNING_BASEMENT','CAVES','CATACOMBS','FLOODED_CAVES','DEPTHS','NECROPOLIS','DANK_DEPTHS','WOMB','UTERO','SCARRED_WOMB','BLUE_WOMB','SHEOL','CATHEDRAL','DARK_ROOM','CHEST'}
@@ -1039,7 +1057,12 @@ local f;f=function()m:RemoveCallback(1400,f);calls=calls+1 end;m:AddCallback(140
             assert(std::size(expected)>0);
             for(const auto& c:expected){
                 assert(Listening(c.id));
-                send(c.id,(c.id==1050||c.id==1051)?EventKind::Entity:EventKind::Global);
+                if(c.id==1331||c.id==1332) {
+                    auto color=DefaultEngineColorMod();
+                    Event portrait{c.id,EventKind::Global,Address(entity),0,&offset};
+                    portrait.chargeBar=&offset;portrait.color=&color;
+                    Dispatch(portrait);
+                } else send(c.id,(c.id==1050||c.id==1051)?EventKind::Entity:EventKind::Global);
             }
             Check();assert(Number("calls")==std::size(expected)&&g_ExtendedCallbackEnabledCount==std::size(expected));
         }else if(mode=="reverie"){

@@ -6,13 +6,13 @@ struct lua_State;
 
 namespace isaac::runtime {
 
-// Retained text-mode ImGui compatibility for mods that build custom menus.
+// Retained ImGui compatibility for mods that build custom menus.
 //
 // Reverie's Make Good Omissions uses the REPENTOGON ImGui API as a configuration
 // surface. This implementation keeps that element graph alive between frames and
-// provides real navigation, editing, callbacks, notifications, and text drawing.
+// provides navigation, editing, callbacks, notifications, text and plot/bar geometry.
 // It deliberately implements only the element and callback families used by that
-// menu; unsupported REPENTOGON widget families fail at registration time instead
+// menu and the restored plot/bar families; unsupported widgets fail at registration instead
 // of pretending to work.
 //
 // Parent integration:
@@ -82,6 +82,26 @@ struct ImGuiDrawHooks {
     void (*drawText)(void* user, const char* text, float x, float y, float scale,
                      const float* rgba){};
 };
+
+struct ImGuiGraphicsPort {
+    // Corners are TL, TR, BL, BR in the active render target's pixels.
+    bool (*drawQuad)(const float* xy8, const float* rgba4) noexcept{};
+    void (*reset)() noexcept{};
+};
+void SetRepentogonImGuiGraphicsPort(const ImGuiGraphicsPort* port) noexcept;
+
+struct ImGuiPointerSample {
+    float x{}, y{};
+    bool valid{}, pressed{};
+};
+using ImGuiPointerReader = ImGuiPointerSample (*)() noexcept;
+void SetRepentogonImGuiPointerReader(ImGuiPointerReader reader) noexcept;
+
+inline ImGuiPointerSample ImGuiPointerFromTouch(std::uint32_t x, std::uint32_t y,
+    bool valid, bool pressed, float width, float height) noexcept {
+    return {static_cast<float>(x)*width/1280.0F,
+            static_cast<float>(y)*height/720.0F,valid,pressed};
+}
 
 struct ImGuiRuntimeMetrics {
     std::uint32_t elementCount{};

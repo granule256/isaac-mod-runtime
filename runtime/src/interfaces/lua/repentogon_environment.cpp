@@ -6,6 +6,7 @@
 #include "interfaces/lua/repentogon_entity_config_api.hpp"
 #include "interfaces/lua/repentogon_grid_entity_api.hpp"
 #include "interfaces/lua/repentogon_history_api.hpp"
+#include "interfaces/lua/repentogon_historyhud_api.hpp"
 #include "interfaces/lua/repentogon_room_level_api.hpp"
 #include "interfaces/lua/repentogon_color_modifier_api.hpp"
 #include "interfaces/lua/repentogon_render_value_api.hpp"
@@ -201,7 +202,7 @@ const RepentogonCatalog& DefaultRepentogonCatalog() noexcept {
         &kRepentogonColorBatch, &kCapsuleBatch, &kRepentogonRenderValueBatch,
         &kRepentogonScoreSheetBatch, &kRepentogonGameStateApiBatch,
         &kRepentogonWeaponMethodsBatch, &kRepentogonEntityBombBatch,
-        &kRepentogonGridEntityBatch, &kRepentogonHistoryBatch,
+        &kRepentogonGridEntityBatch, &kRepentogonHistoryBatch, &kRepentogonHistoryHudBatch,
         &kRepentogonEntityConfigBatch, &kRepentogonRoomLevelBatch};
     static constexpr RepentogonCatalog catalog{nullptr,std::size(batches),"0.0.0",batches};
     static constexpr RepentogonCatalog empty{};

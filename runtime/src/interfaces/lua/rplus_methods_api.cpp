@@ -1,3 +1,4 @@
+#include "interfaces/lua/repentogon_entity_api.hpp"
 #include "interfaces/lua/rplus_methods_api.hpp"
 #include "interfaces/lua/rplus_methods_guards.hpp"
 #include "interfaces/lua/isaac_api.hpp"
@@ -36,7 +37,9 @@ template<std::size_t N> void CheckGuard(lua_State* state,Cache& cache,
     const auto base=LuaRuntime::EngineModuleBase();
     if(cache.base!=base||!cache.valid){cache.base=base;
         cache.valid=base&&base<=UINTPTR_MAX-offset-N&&engine_call::VerifyEntryBytes(
-            base+offset,bytes.data(),N,engine_memory::EngineMemoryReadable);}
+            base+offset,bytes.data(),N,engine_memory::EngineMemoryReadable);
+        if(!cache.valid)cache.valid=status_effect::VerifiedNativeEntry(base,offset,bytes.data(),N);
+    }
     if(!cache.valid)luaL_error(state,"native method guard mismatch");
 }
 template<class Function,std::size_t N> Function Native(lua_State* state,RPlusMethodsNative id,

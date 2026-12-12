@@ -1,3 +1,4 @@
+#include "interfaces/lua/repentogon_entity_api.hpp"
 #include "interfaces/lua/repentogon_callbacks.hpp"
 #include "interfaces/lua/callback_table_api.hpp"
 #include "application/callback/callback_registry.hpp"
@@ -466,7 +467,8 @@ void RegisterCallbackBootstrap(lua_State* state,lua_CFunction invoke,lua_CFuncti
     lua_pushliteral(state,"Param");
     lua_pushcclosure(state,RunNativeDefaultCallbacks,2);
     if(g_ExtendedCallbackCount)lua_pushcfunction(state,NormalizeItemConfigCallbackFilter);else lua_pushnil(state);
-    lua_call(state,8,5);
+    lua_pushcfunction(state,status_effect::CombineReturn);
+    lua_call(state,9,5);
     lua_pushvalue(state,-1);stored->runRef=luaL_ref(state,LUA_REGISTRYINDEX);
     lua_pushvalue(state,-4);stored->tableRef=luaL_ref(state,LUA_REGISTRYINDEX);
     lua_pushvalue(state,-3);stored->unloadRef=luaL_ref(state,LUA_REGISTRYINDEX);

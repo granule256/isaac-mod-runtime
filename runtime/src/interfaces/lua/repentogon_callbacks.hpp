@@ -34,7 +34,7 @@ enum class EventKind {
     NativeBatch2, PostUseItem, RoomDescriptorPair, BackwardsRoom, TearHitParams, BombDamage, BombTearflagEffects, TearflagEffects
 };
 enum class NativeCallbackArgumentKind : std::uint8_t {
-    Integer, Boolean, Float, Entity, Grid, ItemConfig, Color, Vector, EngineString, RoomConfig, GridDesc, IntegerList
+    Integer, Boolean, Float, Entity, Grid, ItemConfig, Color, Vector, EngineString, RoomConfig, GridDesc, IntegerList, HistoryHud
 };
 struct NativeCallbackArgument {
     NativeCallbackArgumentKind kind{NativeCallbackArgumentKind::Integer};
@@ -84,6 +84,9 @@ struct NativeCallbackArguments {
     void AddGridDesc(std::uintptr_t value) noexcept {
         Push({NativeCallbackArgumentKind::GridDesc, value, 0, 0});
     }
+    void AddHistoryHud(std::uintptr_t value) noexcept {
+        Push({NativeCallbackArgumentKind::HistoryHud,value,0,0});
+    }
     void AddIntegerList(std::uintptr_t values,std::uint8_t length) noexcept {
         Push({NativeCallbackArgumentKind::IntegerList,values,length,0});
     }
@@ -92,6 +95,10 @@ private:
     void Push(NativeCallbackArgument value) noexcept {
         if (count < kMaximum) items[count++] = value;
     }
+};
+struct HistoryHudHideSink {
+    void* user{};
+    void (*add)(void*,std::int64_t,bool) noexcept{};
 };
 struct Event {
     std::uint32_t id{};
@@ -118,6 +125,7 @@ struct Event {
     const NativeCallbackArguments* nativeArguments{};
     Vector* outputVector{};
     std::uintptr_t otherDescriptor{};
+    const HistoryHudHideSink* historyHudHide{};
 };
 struct Result {
     bool hasBoolean{}, boolean{}, hasOffset{}; Vector offset{};
