@@ -31,7 +31,9 @@ int main(){static_cast<void>(kScriptTemplate);static_cast<void>(&HarnessHasColle
  tear.CollisionDamage=7.5;assert(tear.CollisionDamage==7.5);laser.CollisionDamage=9;assert(laser.CollisionDamage==9)
  tear.FallingSpeed=-4;tear.FallingAcceleration=.125;assert(tear.FallingSpeed==-4 and tear.FallingAcceleration==.125)
  pickup.AutoUpdatePrice=false;assert(pickup.AutoUpdatePrice==false);pickup.AutoUpdatePrice=0;assert(pickup.AutoUpdatePrice==true)
- pickup.Price=15;assert(pickup.Price==15)
+ pickup.Price=15;assert(pickup.Price==15 and pickup.AutoUpdatePrice)
+ pickup.Price=-1000;assert(pickup.Price==-1000 and not pickup.AutoUpdatePrice)
+ pickup.AutoUpdatePrice=true;assert(pickup.AutoUpdatePrice)
  pickup.Price=-2;assert(pickup.Price==-2)
  pickup.ShopItemId=-1;pickup.OptionsPickupIndex=-7
  assert(pickup.ShopItemId==-1 and pickup.OptionsPickupIndex==-7)
@@ -46,7 +48,7 @@ int main(){static_cast<void>(kScriptTemplate);static_cast<void>(&HarnessHasColle
  _fields_ok=1
  end))lua";
  if(LuaRuntime::InitializeFromBuffer(s.data(),s.size(),"@rplus-fields.lua")!=LuaRuntime::LuaInitResult::Success)return 1;LuaRuntime::DispatchPostUpdate();if(LuaRuntime::TakeCallbackError())return 2;
- if(bombs!=1||tears!=1||damageCalls!=2||pickupPriceCalls!=2||g_Entities[kSizeOnly][0x457]!=1)return 3;
+ if(bombs!=1||tears!=1||damageCalls!=2||pickupPriceCalls!=3||g_Entities[kSizeOnly][0x457]!=1)return 3;
  float priceSideEffect{};std::int32_t price{},shop{},options{};
  memcpy(&priceSideEffect,g_Entities[kPickup].data()+0x324,4);
  memcpy(&price,g_Entities[kPickup].data()+0x564,4);memcpy(&shop,g_Entities[kPickup].data()+0x56c,4);memcpy(&options,g_Entities[kPickup].data()+0x55c,4);
@@ -66,7 +68,7 @@ int main(){static_cast<void>(kScriptTemplate);static_cast<void>(&HarnessHasColle
  end))lua";
  if(LuaRuntime::InitializeFromBuffer(guarded,std::strlen(guarded),"@pickup-price-guard.lua")!=LuaRuntime::LuaInitResult::Success)return 7;
  LuaRuntime::DispatchPostUpdate();if(LuaRuntime::TakeCallbackError())return 8;
- return pickupPriceCalls==2&&before==g_Entities[kPickup]?0:9;
+ return pickupPriceCalls==3&&before==g_Entities[kPickup]?0:9;
 }'''
 class EntityFieldConsumerTests(unittest.TestCase):
  def test_flags_high_bits_native_side_effects_and_fields(self):

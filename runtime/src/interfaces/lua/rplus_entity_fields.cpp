@@ -118,7 +118,13 @@ bool TryWriteRPlusEntityField(lua_State* state,std::uintptr_t entity,const char*
                 luaL_error(state,"EntityPickup.Price native setter is unavailable");
             fn=engine_call::AsFunction<Fn>(base+kEntityPickupSetPriceOffset);
         }
-        fn(engine_memory::AsObject(entity),value);return true;
+        fn(engine_memory::AsObject(entity),value);
+        // Switch recalculates automatic prices before the next collision,
+        // after the mod has already displayed a free pickup.
+        constexpr std::int32_t kPriceFree = -1000;
+        if (value == kPriceFree)
+            Write(state,entity,kEntityPickupAutoUpdatePriceOffset,std::uint8_t{0});
+        return true;
     }
     if(kind==CallbackEntityClass::Pickup&&(!std::strcmp(field,"ShopItemId")||!std::strcmp(field,"OptionsPickupIndex"))) {
         const auto offset=!std::strcmp(field,"ShopItemId")?kEntityPickupShopItemIdOffset:kEntityPickupOptionsIndexOffset;
