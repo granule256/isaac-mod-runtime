@@ -41,9 +41,10 @@ struct NativeStore {
     void (*increase)(void*, int mark, int player, std::int32_t delta) noexcept{};
 };
 
-// Game-thread-only producer context. A shared Greed counter cannot reveal
-// whether its producer requested mark 7 or 11; retain the actual request while
-// crossing the native entry and restore it on recursive setters/records.
+// Game-thread-only producer context, restored across recursive setters/records.
+// This describes the outer request ONLY. The native counter callback must use
+// the fixed PC inverse map, including its shared Greed counter alias; PC does
+// not use producer context or difficulty to choose its callback mark.
 struct NativeCompletionContext { int mark{-1}, player{-1}; };
 inline NativeCompletionContext g_NativeCompletionContext;
 class NativeCompletionScope {

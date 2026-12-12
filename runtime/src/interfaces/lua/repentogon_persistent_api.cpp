@@ -7,12 +7,19 @@
 #include "infrastructure/memory/engine_field_access.hpp"
 #include "lua_runtime.hpp"
 #include "application/repentogon/achievement_state.hpp"
+#include "application/repentogon/completion_achievement_tracker.hpp"
+#include "application/callback/extended_callback_runtime.hpp"
+#include "interfaces/lua/repentogon_environment.hpp"
+#include "lua_runtime_state.hpp"
 #include "interfaces/lua/api100_native.hpp"
 #include "infrastructure/call/engine_call_access.hpp"
 #include "program/xml_data_store.hpp"
 #include "runtime_constants.hpp"
 
 #include <cstdint>
+#include <charconv>
+#include <cstdio>
+#include <limits>
 
 extern "C" {
 #include <lauxlib.h>
@@ -25,6 +32,10 @@ constexpr std::uint32_t kPersistentGameDataCollectionOffset = 0xa68;
 constexpr std::uint32_t kEventCounterMax = 522;
 constexpr std::uint32_t kCollectibleMax = 732;
 AchievementState g_Achievements;
+completion_achievements::Tracker g_CompletionTracker;
+lua_State* g_CompletionTrackerState{};
+char g_CompletionPgdGetterKey;
+void TrackUnlockedAchievement(int id) noexcept;
 api100_native::Cache g_UnlockedEntry{}, g_TryUnlockEntry{};
 #if !defined(__SWITCH__)
 RepentogonAchievementNativeTestBindings g_AchievementNativeTest{};
@@ -147,6 +158,7 @@ int UnlockCustomAchievement(lua_State* state, int id,
                                    Attribute(record, "sourceid"), &changed);
     if (!status.ok()) return luaL_error(state, "Custom achievement state write failed (%d)",
                                         static_cast<int>(status.code()));
+    if (changed) TrackUnlockedAchievement(id);
     if (changed && !skipPopup && visible) {
         // Persistence succeeded first. The native overlay may be busy, in which
         // case Pump keeps this notification queued for the protected frame hook.
@@ -162,11 +174,170 @@ int UnlockCustomAchievement(lua_State* state, int id,
     lua_pushboolean(state, changed);
     return 1;
 }
+
+using TrackerNodes=std::vector<completion_achievements::Node>;
+std::string AchievementKey(const xml_data::XmlRecord& record) {
+    std::string key(Attribute(record,"name"));key.push_back('\0');key+=Attribute(record,"sourceid");return key;
+}
+std::string_view Field(std::span<const xml_data::XmlAttribute> attributes,const char* name) {
+    for(auto i=attributes.rbegin();i!=attributes.rend();++i)if(i->name==name)return i->value;
+    return {};
+}
+bool Integer(std::string_view text,int& out) noexcept {
+    if(text.empty())return false;
+    const auto result=std::from_chars(text.data(),text.data()+text.size(),out);
+    return result.ec==std::errc{} && result.ptr==text.data()+text.size();
+}
+int TrackerMark(std::string_view name) noexcept {
+    constexpr std::pair<std::string_view,int> names[]={
+        {"MOMS_HEART",0},{"ISAAC",1},{"SATAN",2},{"BOSS_RUSH",3},{"BLUE_BABY",4},
+        {"LAMB",5},{"MEGA_SATAN",6},{"ULTRA_GREED",7},{"HUSH",9},{"ULTRA_GREEDIER",11},
+        {"DELIRIUM",12},{"MOTHER",13},{"BEAST",14},{"MomsHeart",0},{"Isaac",1},{"Satan",2},
+        {"BossRush",3},{"BlueBaby",4},{"???",4},{"????",4},{"Lamb",5},{"MegaSatan",6},
+        {"UltraGreed",7},{"Greed",7},{"GREED",7},{"Hush",9},{"UltraGreedier",11},
+        {"Greedier",11},{"GREEDIER",11},{"Delirium",12},{"Mother",13},{"Beast",14}};
+    for(const auto& [key,value]:names)if(key==name)return value;
+    return 0; // PC reversemarksenum[name] value-initializes missing keys.
+}
+bool TrackerCondition(completion_achievements::Node& node,
+                      std::span<const xml_data::XmlAttribute> attributes,
+                      std::string_view value) {
+    int count=1;
+    if(!Field(attributes,"count").empty() && (!Integer(Field(attributes,"count"),count)||count<1))return false;
+    node.initial=1-count;
+    const auto character=Field(attributes,"conditioncharacter");
+    if(!character.empty()) {
+        bool found{};
+        for(std::size_t i=1;i<=xml_data::CountEntries(xml_data::XmlNodeType::Player);++i) {
+            const auto* player=xml_data::FindEntryByOrder(xml_data::XmlNodeType::Player,static_cast<int>(i));
+            if(player && Field(player->attributes,"name")==character){node.character=player->id;found=true;}
+        }
+        if(!found)return false;
+    }
+    const auto type=Field(attributes,"conditiontype");
+    if(type=="completionmark") {node.mark=TrackerMark(value);return node.mark>=0;}
+    if(type!="achievement" || value.empty())return false;
+    std::size_t start{};
+    while(start<value.size()) {
+        const auto end=value.find(',',start);
+        const auto token=value.substr(start,end==value.npos?value.size()-start:end-start);
+        int id{};const xml_data::XmlRecord* dependency{};
+        if(Integer(token,id))dependency=xml_data::FindEntryById(xml_data::XmlNodeType::Achievement,id);
+        else {const std::string name(token);dependency=xml_data::FindAchievementByName(name.c_str());}
+        if(!dependency)return false;
+        node.dependencies.push_back(AchievementKey(*dependency));
+        if(end==value.npos)break;
+        start=end+1;if(start==value.size())return false;
+    }
+    if(node.dependencies.empty() || node.dependencies.size()>static_cast<std::size_t>(INT32_MAX))return false;
+    const auto initial=std::int64_t(node.initial)-static_cast<std::int64_t>(node.dependencies.size()-1);
+    if(initial<INT32_MIN)return false;
+    node.initial=static_cast<std::int32_t>(initial);return true;
+}
+TrackerNodes BuildTrackerNodes() {
+    TrackerNodes nodes;
+    const auto count=xml_data::CountEntries(xml_data::XmlNodeType::Achievement);
+    for(std::size_t i=1;i<=count;++i) {
+        const auto* record=xml_data::FindEntryByOrder(xml_data::XmlNodeType::Achievement,static_cast<int>(i));
+        if(!record || record->id<xml_data::kFirstCustomAchievementId ||
+           !*Attribute(*record,"name") || !*Attribute(*record,"sourceid"))continue;
+        completion_achievements::Node root;root.id=record->id;root.key=AchievementKey(*record);
+        const auto* children=record->FindChildren("condition");
+        if(children && !children->entries.empty()) {
+            int countValue=1;
+            const auto raw=Field(record->attributes,"count");
+            bool valid=raw.empty() || (Integer(raw,countValue)&&countValue>0);
+            for(const auto& child:children->entries) {
+                completion_achievements::Node condition;
+                condition.key=root.key;condition.key.append("\0condition\0",11);
+                for(const char* field:{"conditiontype","conditionvalue","conditioncharacter"}) {
+                    condition.key+=Field(child.attributes,field);condition.key.push_back('\0');
+                }
+                root.dependencies.push_back(condition.key);
+                if(!TrackerCondition(condition,child.attributes,Field(child.attributes,"conditionvalue"))) {condition.mark=-1;condition.dependencies.clear();}
+                nodes.push_back(std::move(condition));
+            }
+            const auto initial=2LL-countValue-static_cast<std::int64_t>(root.dependencies.size());
+            if(!valid || initial<INT32_MIN){root.dependencies.clear();root.mark=-1;}
+            else root.initial=static_cast<std::int32_t>(initial);
+        // InitAchievs always overwrites the root conditionvalue with the child
+        // dependency list, which is empty when no condition children exist.
+        } else if(!TrackerCondition(root,record->attributes,{})) {root.mark=-1;root.dependencies.clear();}
+        nodes.push_back(std::move(root));
+    }
+    return nodes;
+}
+bool TrackerEnabled() noexcept {
+    return g_CompletionTrackerState && LuaRuntime::IsOnGameThread() &&
+        RepentogonEnvironmentActive() && g_ExtendedCallbackDelivery;
+}
+void TrackerError(Status status) noexcept {
+    if(status.ok())return;
+    char text[96]{};const auto n=std::snprintf(text,sizeof(text),"Completion achievement tracker failed (%u)",static_cast<unsigned>(status.code()));
+    if(n>0)LuaRuntime::RecordLuaErrorText(text,static_cast<std::size_t>(n));
+}
+int TrackerWritable(lua_State* state) {
+    lua_settop(state,0);lua_rawgetp(state,LUA_REGISTRYINDEX,&g_CompletionPgdGetterKey);lua_call(state,0,1);
+    const auto object=PersistentObject(state);std::uint8_t readonly{};
+    if(!engine_memory::ReadField(object,1,&readonly,engine_memory::EngineMemoryReadable))
+        return luaL_error(state,"Achievement tracker readonly flag unavailable");
+    lua_pushboolean(state,!readonly);return 1;
+}
+bool TrackerCanWrite() noexcept {
+    auto* state=g_CompletionTrackerState;const int top=lua_gettop(state);
+    lua_pushcfunction(state,TrackerWritable);
+    const int result=lua_pcall(state,0,1,0);
+    const bool allowed=result==LUA_OK && lua_toboolean(state,-1);
+    if(result!=LUA_OK)LuaRuntime::ReportCallbackError(state);
+    lua_settop(state,top);return allowed;
+}
+int UnlockTracked(lua_State* state) {
+    const int id=static_cast<int>(lua_tointeger(state,1));lua_settop(state,0);
+    lua_rawgetp(state,LUA_REGISTRYINDEX,&g_CompletionPgdGetterKey);lua_call(state,0,1);lua_pushinteger(state,id);
+    return RepentogonPersistentGameDataTryUnlock(state);
+}
+completion_achievements::Port TrackerPort() noexcept {
+    return {nullptr,[](void*,int id,bool* value) noexcept {
+        const auto* record=xml_data::FindEntryById(xml_data::XmlNodeType::Achievement,id);
+        return record?g_Achievements.Unlocked(SessionSaveFilePort(),Attribute(*record,"name"),Attribute(*record,"sourceid"),value)
+                     :Status{StatusCode::NotFound};
+    },[](void*,int id) noexcept {
+        auto* state=g_CompletionTrackerState;const int top=lua_gettop(state);
+        lua_pushcfunction(state,UnlockTracked);lua_pushinteger(state,id);
+        const int result=lua_pcall(state,1,1,0);
+        if(result!=LUA_OK)LuaRuntime::ReportCallbackError(state);
+        lua_settop(state,top);
+        return result==LUA_OK?Status::Ok():Status{StatusCode::IoFailure};
+    }};
+}
+void TrackUnlockedAchievement(int id) noexcept {
+    if(!TrackerEnabled() || !TrackerCanWrite())return;
+    const auto* record=xml_data::FindEntryById(xml_data::XmlNodeType::Achievement,id);
+    if(!record)return;
+    const auto key=AchievementKey(*record);const auto nodes=BuildTrackerNodes();
+    TrackerError(g_CompletionTracker.Achievement(SessionSaveFilePort(),nodes,key,TrackerPort()));
+}
 }
 
 void ResetRepentogonAchievementState() noexcept {
     g_Achievements.Reset();
+    g_CompletionTracker.Reset();g_CompletionTrackerState=nullptr;
     ResetRepentogonAchievementNotifications();
+}
+void PrepareRepentogonCompletionTracker(lua_State* state) noexcept {
+    if(g_CompletionTrackerState!=state)g_CompletionTracker.Reset();
+    if(!state){g_CompletionTrackerState=nullptr;return;}
+    // Cache the registered engine facade, rather than consulting a mod-replaced
+    // global when a native completion arrives later. Registry ownership is VM-local.
+    lua_getglobal(state,"Isaac");lua_getfield(state,-1,"GetPersistentGameData");
+    if(!lua_isfunction(state,-1))luaL_error(state,"Achievement tracker PGD getter unavailable");
+    lua_rawsetp(state,LUA_REGISTRYINDEX,&g_CompletionPgdGetterKey);lua_pop(state,1);
+    g_CompletionTrackerState=state;
+}
+void RepentogonTrackCompletionMark(void*,int mark,int player) noexcept {
+    if(!TrackerEnabled() || mark<0 || mark>=15 || player< -1 || !TrackerCanWrite())return;
+    const auto nodes=BuildTrackerNodes();
+    TrackerError(g_CompletionTracker.Mark(SessionSaveFilePort(),nodes,mark,player,TrackerPort()));
 }
 #if !defined(__SWITCH__)
 void SetRepentogonAchievementNativeTestBindings(RepentogonAchievementNativeTestBindings value) noexcept {

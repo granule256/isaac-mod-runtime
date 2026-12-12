@@ -1,6 +1,7 @@
 // `EntityRef` 的实现（口径、布局证据与"还没做什么"都写在 `entity_ref_api.hpp`）。
 
 #include "interfaces/lua/entity_ref_api.hpp"
+#include "interfaces/lua/entity_lifetime.hpp"
 #include "interfaces/lua/api700_player.hpp"
 #include "interfaces/lua/vector_api.hpp"
 #include "infrastructure/memory/engine_field_access.hpp"
@@ -44,6 +45,36 @@ T ReadAt(const std::uint8_t* storage, std::size_t offset) {
     return value;
 }
 
+void FinishEntityRef(lua_State* state, int tokenIndex) {
+    if (tokenIndex != 0) {
+        lua_pushvalue(state, tokenIndex);
+        lua_setuservalue(state, -2);
+    }
+    luaL_getmetatable(state, kEntityRefMetatable);
+    lua_setmetatable(state, -2);
+    if (tokenIndex != 0) lua_remove(state, tokenIndex);
+}
+
+std::uintptr_t ValidateEntityRefActor(lua_State* state, int index,
+                                    LuaRuntime::EntityRefHandle* handle) noexcept {
+    const auto entity = ReadAt<std::uintptr_t>(handle->storage, kRefEntityOffset);
+    if (entity == 0) return 0;
+    // The uservalue owns the ORIGINAL token, even after D2 removes it from
+    // the address map. Never look up a replacement token while reading a ref.
+    lua_getuservalue(state, index);
+    const auto* token = lua_type(state, -1) == LUA_TUSERDATA &&
+            lua_rawlen(state, -1) == sizeof(LuaRuntime::EntityLifetimeToken)
+        ? static_cast<const LuaRuntime::EntityLifetimeToken*>(lua_touserdata(state, -1))
+        : nullptr;
+    const bool alive = token && token->entity == entity && EntityLifetimeAlive(token);
+    lua_pop(state, 1);
+    if (alive) return entity;
+    // Keep scalar/vector snapshots, but never pass a retired actor to Lua or
+    // back to native code. Only our owned copy is changed.
+    WriteAt(handle->storage, kRefEntityOffset, std::uintptr_t{});
+    return 0;
+}
+
 } // namespace
 
 int CreateEntityRefHandle(lua_State* state) {
@@ -51,13 +82,19 @@ int CreateEntityRefHandle(lua_State* state) {
     if (argumentCount > 1) {
         return luaL_error(state, "EntityRef accepts an optional entity");
     }
+    const auto actor = argumentCount == 1 && !lua_isnoneornil(state, 1)
+        ? EntityPointerArgument(state, 1) : std::uintptr_t{};
+    // Root the token before allocating the reference userdata, like Entity
+    // handles do, so allocation/GC cannot silently change the captured lifetime.
+    const auto* lifetime = actor ? PushEntityLifetimeToken(state, actor) : nullptr;
+    const int tokenIndex = actor ? lua_gettop(state) : 0;
     auto* handle = static_cast<LuaRuntime::EntityRefHandle*>(
         lua_newuserdata(state, sizeof(LuaRuntime::EntityRefHandle)));
     std::memset(handle->storage, 0, sizeof(handle->storage));
-    if (argumentCount == 1 && !lua_isnoneornil(state, 1)) {
+    if (argumentCount == 1 && !lua_isnoneornil(state, 1) && EntityLifetimeAlive(lifetime)) {
         // `EntityPointerArgument` 是**不抛错**的出口（拿不到就 0）：PC 允许 `EntityRef(nil)`，
         // 而那与"空引用"同义；这里也照此降级，不把模组打断。
-        const std::uintptr_t entity = EntityPointerArgument(state, 1);
+        const std::uintptr_t entity = actor;
         if (entity != 0) {
             WriteAt(handle->storage, kRefEntityOffset, entity);
             // `Type`/`Variant` 从实体上读（判可读的那套在 `isaac_api.cpp`，所以走它导出的入口）。
@@ -84,8 +121,7 @@ int CreateEntityRefHandle(lua_State* state) {
             }
         }
     }
-    luaL_getmetatable(state, kEntityRefMetatable);
-    lua_setmetatable(state, -2);
+    FinishEntityRef(state, tokenIndex);
     return 1;
 }
 
@@ -97,6 +133,7 @@ int EntityRefIndex(lua_State* state) {
         return 1;
     }
     const char* key = lua_tostring(state, 2);
+    const auto actor = ValidateEntityRefActor(state, 1, handle);
     if(std::strcmp(key,"Position")==0){const auto v=ReadAt<LuaRuntime::VectorHandle>(handle->storage,0x10);PushLuaVector(state,v.x,v.y);return 1;}
     if(std::strcmp(key,"IsFriendly")==0||std::strcmp(key,"IsCharmed")==0){const unsigned mask=key[2]=='F'?2U:1U;lua_pushboolean(state,(ReadAt<std::uint32_t>(handle->storage,0x20)&mask)!=0);return 1;}
     if (std::strcmp(key, "Type") == 0) {
@@ -112,13 +149,11 @@ int EntityRefIndex(lua_State* state) {
     if (std::strcmp(key,"SpawnerType")==0){lua_pushinteger(state,ReadAt<std::int32_t>(handle->storage,kRefSpawnerTypeOffset));return 1;}
     if (std::strcmp(key,"SpawnerVariant")==0){lua_pushinteger(state,ReadAt<std::uint32_t>(handle->storage,kRefSpawnerVariantOffset));return 1;}
     if (std::strcmp(key, "Entity") == 0) {
-        const std::uintptr_t entity =
-            ReadAt<std::uintptr_t>(handle->storage, kRefEntityOffset);
-        if (entity == 0) {
+        if (actor == 0) {
             lua_pushnil(state);
             return 1;
         }
-        PushEntityCallbackArgument(state, entity);
+        PushEntityCallbackArgument(state, actor);
         return 1;
     }
     lua_pushnil(state);
@@ -126,6 +161,10 @@ int EntityRefIndex(lua_State* state) {
 }
 
 void PushEntityRefArgument(lua_State* state, std::uintptr_t engineRef) noexcept {
+    const auto actor = engineRef ? ReadAt<std::uintptr_t>(
+        static_cast<const std::uint8_t*>(engine_memory::AsObject(engineRef)), kRefEntityOffset) : 0;
+    if (actor) static_cast<void>(PushEntityLifetimeToken(state, actor));
+    const int tokenIndex = actor ? lua_gettop(state) : 0;
     auto* handle = static_cast<LuaRuntime::EntityRefHandle*>(
         lua_newuserdata(state, sizeof(LuaRuntime::EntityRefHandle)));
     std::memset(handle->storage, 0, sizeof(handle->storage));
@@ -137,8 +176,7 @@ void PushEntityRefArgument(lua_State* state, std::uintptr_t engineRef) noexcept 
         // EntityRef后续引用树寿命仍不据此声称完整等价，未在此发布未核公开字段。
         std::memcpy(handle->storage,source,0x30);
     }
-    luaL_getmetatable(state, kEntityRefMetatable);
-    lua_setmetatable(state, -2);
+    FinishEntityRef(state, tokenIndex);
 }
 
 void* EntityRefBufferAt(lua_State* state, int index) noexcept {
@@ -147,7 +185,9 @@ void* EntityRefBufferAt(lua_State* state, int index) noexcept {
     if (raw == nullptr) {
         return nullptr;
     }
-    return static_cast<LuaRuntime::EntityRefHandle*>(raw)->storage;
+    auto* handle = static_cast<LuaRuntime::EntityRefHandle*>(raw);
+    static_cast<void>(ValidateEntityRefActor(state, index, handle));
+    return handle->storage;
 }
 
 } // namespace isaac::runtime

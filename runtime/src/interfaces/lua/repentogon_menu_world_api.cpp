@@ -16,6 +16,7 @@
 #include "interfaces/lua/json_api.hpp"
 #include "ports/save_file_port.hpp"
 #include "program/xml_data_store.hpp"
+#include "interfaces/lua/repentogon_persistent_api.hpp"
 
 #include <array>
 #include <cstdint>
@@ -989,7 +990,7 @@ completion_marks::Decision CompletionDispatch(void*, std::uint32_t id, int mark,
     return {result.failed, result.hasBoolean, result.boolean};
 }
 completion_marks::Callbacks CompletionCallbacks() noexcept {
-    return {nullptr, CompletionListening, CompletionDispatch, nullptr};
+    return {nullptr, CompletionListening, CompletionDispatch, RepentogonTrackCompletionMark};
 }
 
 int CompletionOutcome(lua_State* state, completion_marks::Outcome result,
@@ -1328,6 +1329,7 @@ int RegisterRepentogonMenuWorldApi(lua_State* state) {
     if (state == nullptr) {
         return 0;
     }
+    PrepareRepentogonCompletionTracker(state);
     for (const auto* owner :
          {"MenuManager", "CollectionMenu", "SaveMenu", "MainMenu",
           "RoomTransition", "Ambush", "NightmareScene", "PauseMenu"}) {

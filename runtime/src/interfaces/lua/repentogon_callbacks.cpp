@@ -35,6 +35,7 @@
 #include "interfaces/lua/repentogon_room_config_api.hpp"
 #include "interfaces/lua/repentogon_xml_data_api.hpp"
 #include "interfaces/lua/repentogon_game_state_data.hpp"
+#include "interfaces/lua/repentogon_entity_state_data.hpp"
 #include "interfaces/lua/repentogon_room_placement_api.hpp"
 #include "interfaces/lua/repentogon_generator_api.hpp"
 #include "interfaces/lua/repentogon_imgui_api.hpp"
@@ -203,6 +204,8 @@ constexpr RepentogonCallbackBinding kCallbacks[]={
     {1270,"MC_POST_BOSS_INTRO_SHOW"},
     {1280,"MC_PRE_BOSS_SELECT"},
     {1300,"MC_POST_GLOWING_HOURGLASS_SAVE"},
+    {1314,"MC_ENTITY_SAVE"},
+    {1315,"MC_ENTITY_RESTORE"},
     {1301,"MC_POST_GLOWING_HOURGLASS_LOAD"},
     {1302,"MC_PRE_GLOWING_HOURGLASS_SAVE"},
     {1303,"MC_PRE_GLOWING_HOURGLASS_LOAD"},
@@ -341,6 +344,8 @@ constexpr RepentogonCallbackBinding kCallbacks[]={
     {1049,"MC_PRE_COMPLETION_EVENT"},
     {1052,"MC_POST_COMPLETION_EVENT"},
     {1249,"MC_POST_LASER_COLLISION"},
+    {1471,"MC_PRE_CHALLENGE_DONE"},
+    {1286,"MC_POST_TRIGGER_BED_SLEEP_EFFECT"},
     {1472,"MC_POST_CHALLENGE_DONE"},
     {1076,"MC_PRE_ITEM_OVERLAY_SHOW"},
     {1134,"MC_POST_ITEM_OVERLAY_SHOW"},
@@ -428,7 +433,7 @@ constexpr RepentogonCallbackBinding kCallbacks[]={
     {1495,"MC_POST_SHUFFLE_COSTUMES"},
 };
 constexpr auto kCallbackCount=sizeof(kCallbacks)/sizeof(kCallbacks[0]);
-static_assert(kCallbackCount==373);
+static_assert(kCallbackCount==377);
 constexpr RepentogonEnumBinding kEnums[]={
     {"AnimRenderFlags","GLITCH",1<<1},
     {"AnimRenderFlags","COLOROFFSET_CHAMPION",1<<4},
@@ -1343,6 +1348,22 @@ constexpr RepentogonApiBinding kApis[]={
       ApiMaturity::Experimental},RepentogonSaveStateManagerGetGameData},
     {{0x0E02D001,ApiDomain::Isaac,"SaveStateManager","ClearGameData",{},0,ThreadAffinity::ManagedCallback,
       ApiMaturity::Experimental},RepentogonSaveStateManagerClearGameData},
+    {{0x0E02D002,ApiDomain::Isaac,"EntitySaveStateManager","GetEntityData",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonEntityStateGetEntityData},
+    {{0x0E02D003,ApiDomain::Isaac,"EntitySaveStateManager","GetEntitySaveStateData",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonEntityStateGetSavedData},
+    {{0x0E02D004,ApiDomain::Isaac,"EntitySaveStateManager","TryGetEntityData",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonEntityStateTryGetEntityData},
+    {{0x0E02D005,ApiDomain::Isaac,"EntitySaveStateManager","TryGetEntitySaveStateData",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonEntityStateTryGetSavedData},
+    {{0x0E02D006,ApiDomain::Isaac,"SaveStateManager","GetEntityData",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonEntityStateGetEntityData},
+    {{0x0E02D007,ApiDomain::Isaac,"SaveStateManager","GetEntitySaveStateData",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonEntityStateGetSavedData},
+    {{0x0E02D008,ApiDomain::Isaac,"SaveStateManager","TryGetEntityData",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonEntityStateTryGetEntityData},
+    {{0x0E02D009,ApiDomain::Isaac,"SaveStateManager","TryGetEntitySaveStateData",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonEntityStateTryGetSavedData},
     {{0x0E02B000,ApiDomain::Isaac,"RoomConfig","GetRoomByStageTypeAndVariant",{},0,ThreadAffinity::ManagedCallback,
       ApiMaturity::Experimental},RepentogonRoomConfigGetRoomByStageTypeAndVariant},
     {{0x0E02C004,ApiDomain::Isaac,"Isaac","GetGiantBookIdByName",{},0,ThreadAffinity::ManagedCallback,
@@ -1486,6 +1507,7 @@ void Reset() noexcept {
     g_States.fill(nullptr);
     ResetRepentogonTimerApi();
     ResetRepentogonGameStateData();
+    ResetRepentogonEntityStateData();
     ResetRepentogonAchievementState();
     ResetRepentogonCustomCompletionMarks();
     ClearRepentogonMenuInputMask();
@@ -1531,6 +1553,7 @@ int Initialize(lua_State* state) {
     static_cast<void>(RegisterRepentogonRoomConfigApi(state));
     static_cast<void>(RegisterRepentogonXmlDataApi(state));
     static_cast<void>(RegisterRepentogonGameStateData(state));
+    RegisterRepentogonEntityStateData(state);
     static_cast<void>(RegisterRepentogonRoomPlacementApi(state));
     RegisterRepentogonGeneratorViews(state);
     static_cast<void>(RegisterRepentogonBatchRoomApi(state));

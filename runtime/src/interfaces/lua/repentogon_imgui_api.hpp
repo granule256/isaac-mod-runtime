@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include "interfaces/lua/repentogon_imgui_input.hpp"
 
 struct lua_State;
 
@@ -48,7 +49,8 @@ struct ImGuiInputFrame {
     bool back{};
     bool previousTab{};
     bool nextTab{};
-    // Wall-clock elapsed since the previous update; used only to expire notifications.
+    // Wall-clock elapsed since the previous update; also the host fallback for
+    // settings time. Production settings use their monotonic render clock.
     std::uint32_t elapsedMilliseconds{};
 };
 
@@ -93,7 +95,24 @@ void SetRepentogonImGuiGraphicsPort(const ImGuiGraphicsPort* port) noexcept;
 struct ImGuiPointerSample {
     float x{}, y{};
     bool valid{}, pressed{};
+    float wheelX{}, wheelY{};
+    bool doubleClicked{};
 };
+using ImGuiKeyReader = imgui_input::Snapshot (*)() noexcept;
+void SetRepentogonImGuiKeyReader(ImGuiKeyReader reader) noexcept;
+using ImGuiClockReader=std::uint64_t (*)() noexcept;
+void SetRepentogonImGuiClockReader(ImGuiClockReader reader) noexcept;
+
+// HID coordinates share the existing pointer canvas conversion. Cumulative
+// wheel totals preserve events read by Lua queries before the renderer runs.
+struct ImGuiMouseSample {
+    std::int32_t x{},y{};
+    std::int64_t wheelX{},wheelY{};
+    bool valid{},pressed{};
+};
+using ImGuiMouseReader = ImGuiMouseSample (*)() noexcept;
+void SetRepentogonImGuiMouseReader(ImGuiMouseReader reader) noexcept;
+
 using ImGuiPointerReader = ImGuiPointerSample (*)() noexcept;
 void SetRepentogonImGuiPointerReader(ImGuiPointerReader reader) noexcept;
 
@@ -117,6 +136,11 @@ int RepentogonIsaacRenderToWorld(lua_State* state);
 // Releases retained Lua callback references and clears the menu graph. Safe to
 // call more than once. The parent should call this before closing the Lua state.
 void ResetRepentogonImGui(lua_State* state) noexcept;
+
+// Flush changed reached-window/dock settings through the active profile port.
+// Lifecycle boundaries flush immediately; the clock also honors PC's five-second
+// first-dirty deadline, with no file I/O on ordinary clean frames.
+[[nodiscard]] bool FlushRepentogonImGuiSettings() noexcept;
 
 void SetRepentogonImGuiVisible(bool visible) noexcept;
 [[nodiscard]] bool RepentogonImGuiVisible() noexcept;

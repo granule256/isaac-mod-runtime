@@ -11,7 +11,7 @@ struct UseItemImageWord {std::uintptr_t source{};std::uint32_t original{};};
 struct UseItemImageOverlay {
     std::uintptr_t source{};
     std::uint32_t original{};
-    std::array<UseItemImageWord,2> additional{};
+    std::array<UseItemImageWord,4> additional{};
 };
 
 // An integration authenticates its installed code before the whole-function

@@ -17,12 +17,14 @@
 #include "interfaces/lua/entity_lifetime.hpp"
 #include "interfaces/lua/compatibility_adapter_runtime.hpp"
 #include "interfaces/lua/repentogon_environment.hpp"
+#include "interfaces/lua/repentogon_entity_state_data.hpp"
 #include "interfaces/lua/repentogon_pickup_loot_list.hpp"
 #include "interfaces/lua/rplus_methods_api.hpp"
 #include "application/callback/extended_callback_runtime.hpp"
 #include "application/repentogon/repentogon_settings.hpp"
 #include "infrastructure/native/world_content_mutations.hpp"
 #include "lua_runtime.hpp"
+#include "interfaces/lua/grid_hurt_source_argument.hpp"
 #include "notice_integrity_native.hpp"
 #include "notice_runtime_bindings.hpp"
 #include "native_player_init.hpp"
@@ -2516,6 +2518,9 @@ int PrepareRuntime(lua_State* state) {
 #endif
     RegisterModApi(state);
     isaac::runtime::CompleteRepentogonEnvironment(state);
+    // Native tagged files still need their private data owner when extension
+    // APIs/callback delivery are OFF. This does not expose public capabilities.
+    isaac::runtime::PrepareRepentogonEntityStateData(state);
     isaac::runtime::console::SetAutocompleteDispatch(&DispatchConsoleAutocomplete);
     lua_newtable(state);
     lua_pushcfunction(state,GetConsoleControls);lua_setfield(state,-2,"GetControls");
@@ -2558,6 +2563,7 @@ LuaInitResult ResetAfterFailure(lua_State* state, LuaInitResult result) {
     isaac::runtime::console::SetAutocompleteDispatch(nullptr);
     isaac::runtime::SuspendRepentogonEnvironment(state);
     isaac::runtime::ResetRepentogonImGui(state);
+    isaac::runtime::ResetRepentogonEntityStateData();
     lua_close(state);
     isaac::runtime::EndRepentogonEnvironment(state);
     g_LuaState = nullptr;
@@ -5615,7 +5621,7 @@ if(id==1028||id==1029)return;
     const bool entityRender=(id>=1080&&id<=1089)||id==1038||id==1039||id==1151||id==1152;
     const bool nativeVector=id==1040||id==1293||id==1295||id==1297;
     const bool gridPre=id>=1400&&id<=1462&&(id&1)==0;
-    const bool pre=id==1191||id==1220||id==1287||id==1285||id==1248||id==1288||id==1483||id==1263||id==1065||id==1473||id==1474||id==1475||entityRender||nativeVector||gridPre||(id>=1160&&id<=1169)||id==1026||id==1030||id==1218||id==1201||id==1216||id==1069||id==1070||id==1484||id==1481||id==1064||id==1050||id==1051||id==1012||id==1123||id==1004||id==1118||id==1119||id==1110||id==1111||id==1131||(id>=1171&&id<=1183&&(id&1U))||id==1265||id==1266||id==1267||id==1335||id==1338||id==1212||id==1240||id==1281||id==1282||id==1350||id==1352||id==1356||id==1358||id==1486||id==1491||id==1494;
+    const bool pre=id==1471||id==1191||id==1220||id==1287||id==1285||id==1248||id==1288||id==1483||id==1263||id==1065||id==1473||id==1474||id==1475||entityRender||nativeVector||gridPre||(id>=1160&&id<=1169)||id==1026||id==1030||id==1218||id==1201||id==1216||id==1069||id==1070||id==1484||id==1481||id==1064||id==1050||id==1051||id==1012||id==1123||id==1004||id==1118||id==1119||id==1110||id==1111||id==1131||(id>=1171&&id<=1183&&(id&1U))||id==1265||id==1266||id==1267||id==1335||id==1338||id==1212||id==1240||id==1281||id==1282||id==1350||id==1352||id==1356||id==1358||id==1486||id==1491||id==1494;
     if(!pre)return;
     if(lua_isboolean(state,-1)) {
         context.result.hasBoolean=true;context.result.boolean=lua_toboolean(state,-1)!=0;
@@ -6067,9 +6073,7 @@ isaac::runtime::repentogon::Result DispatchRepentogonCallback(
                 invoker.arguments.AddBoolean(event.low);
             } else if(event.id==1017||event.id==1018) {
                 invoker.arguments.AddInteger(event.second);
-                // Switch Hurt(int) has no EntityRef argument. The pinned PC
-                // LuaCaller maps a null source pointer to nil, not EntityRef().
-                invoker.arguments.AddNil();
+                AddGridHurtSourceArgument(invoker.arguments,event.collider);
             }
             break;
         }
@@ -8929,6 +8933,7 @@ bool ShutdownForModReload() noexcept {
     isaac::runtime::console::SetAutocompleteDispatch(nullptr);
     isaac::runtime::SuspendRepentogonEnvironment(state);
     isaac::runtime::ResetRepentogonImGui(state);
+    isaac::runtime::ResetRepentogonEntityStateData();
     lua_close(state);
     isaac::runtime::EndRepentogonEnvironment(state);
     g_LuaState = nullptr;

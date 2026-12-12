@@ -1,5 +1,10 @@
 #include "interfaces/lua/repentogon_imgui_text_editor.hpp"
 #include "interfaces/lua/repentogon_imgui_api.hpp"
+#include "interfaces/lua/repentogon_imgui_style.hpp"
+#include "interfaces/lua/repentogon_imgui_settings.hpp"
+#include "interfaces/lua/repentogon_imgui_identity.hpp"
+#include "interfaces/lua/repentogon_imgui_docking.hpp"
+#include "interfaces/lua/repentogon_imgui_settings_timer.hpp"
 
 #include "interfaces/lua/font_api.hpp"
 #include "interfaces/lua/remaining_api.hpp"
@@ -34,8 +39,10 @@ extern "C" {
 
 namespace isaac::runtime {
 namespace {
+namespace color_slot=imgui_style;
 
 constexpr std::size_t kMaxElements = 256;
+constexpr std::size_t kMaxWindowDepth = 16;
 constexpr std::size_t kMaxCallbacks = 11;
 constexpr std::size_t kMaxNotifications = 16;
 constexpr std::size_t kNotificationBytes = 128;
@@ -58,6 +65,8 @@ enum class ElementKind : std::uint8_t {
     Checkbox,
     Combobox,
     SliderInteger,
+    InputController,
+    InputKeyboard,
     InputFloat,
     InputInteger,
     DragInteger,
@@ -116,6 +125,17 @@ struct Element {
     bool evaluatedVisible{},pinned{},positionSet{};
     float windowX{},windowY{};
     int windowTab{},windowSelection{-1};
+    std::uint32_t windowFlags{},childFlags{1};
+    bool capturingKey{},collapsed{},appeared{},popupOpen{},geometryObserved{},observedCollapsed{};
+    bool positionRequested{},sizePending{};
+    float requestedX{},requestedY{},requestedWidth{},requestedHeight{};
+    std::uint32_t settingsKey{},reachedWindowFlags{};
+    std::uint64_t identityRevision{};
+    ImGuiViewport controlArea{};
+    float scrollX{},scrollY{},contentWidth{},contentHeight{};
+    ImGuiViewport lastArea{};
+    std::uint64_t focusOrder{};
+    bool scrollToSelection{};
     std::uint64_t generation{};
     bool checked{};
     int selectedIndex{};
@@ -153,6 +173,7 @@ struct FrameLine {
     int focusElement{-1};
     int colorElement{-1};
     int widgetElement{-1};
+    int editorRow{-1};
 };
 
 struct Frame {
@@ -162,11 +183,149 @@ struct Frame {
 
 lua_State* g_state{};
 ImGuiGraphicsPort g_graphics{};
+imgui_settings::Store g_windowSettings;
+imgui_docking::Model g_docking;
+std::array<char,imgui_settings::kMaximumBytes> g_dockIniScratch{};
+bool g_dockShift{};
+imgui_settings::DirtyTimer g_settingsTimer;
+ImGuiClockReader g_clockReader{};
+std::uint64_t g_settingsLastClock{};
+bool g_settingsClockPrimed{};
+void MarkSettingsDirty() noexcept {if(SessionSaveFilePort())g_settingsTimer.Mark();}
+void AdvanceSettings(std::uint64_t milliseconds) noexcept {
+    g_settingsTimer.Advance(milliseconds);
+    if(g_settingsTimer.Due())static_cast<void>(FlushRepentogonImGuiSettings());
+}
+void AdvanceSettingsClock() noexcept {
+#if !defined(__SWITCH__)
+    if(!g_clockReader)return;
+#endif
+    const auto now=g_clockReader?g_clockReader():imgui_settings::MonotonicMilliseconds();
+    const auto elapsed=g_settingsClockPrimed&&now>=g_settingsLastClock?now-g_settingsLastClock:0;
+    g_settingsLastClock=now;g_settingsClockPrimed=true;AdvanceSettings(elapsed);
+}
+namespace docking_ui {void Reset() noexcept;}
+// Native ImGui windows outlive a temporary Lua title/identity change, including
+// NoSavedSettings windows. Keep that session state separate from disk settings.
+struct ReachedWindow {
+    std::uint32_t key{};imgui_settings::Geometry geometry{};bool persist{};
+};
+std::array<ReachedWindow,kMaxElements> g_reachedWindows{};
+std::size_t g_reachedWindowCount{};
+std::uint64_t g_identityRevision{1};
+const imgui_settings::Geometry* ReachedWindowGeometry(std::uint32_t key) noexcept {
+    for(std::size_t i=0;i<g_reachedWindowCount;++i)if(g_reachedWindows[i].key==key)return &g_reachedWindows[i].geometry;
+    return g_windowSettings.Find(key);
+}
 ImGuiPointerReader g_pointerReader{};
+ImGuiKeyReader g_keyReader{};
+ImGuiMouseReader g_mouseReader{};
+ImGuiMouseSample g_readMouse{};
+bool g_usingMouse{},g_mouseWheelPrimed{};
+std::int64_t g_mouseWheelX{},g_mouseWheelY{};
 ImGuiPointerSample g_framePointer{};
+ImGuiViewport g_screenViewport{};
+bool g_pointerHeld{},g_pointerEdge{};
+imgui_input::ClickTracker g_clickTracker{};
+int g_pointerWindow{-1},g_pointerDrag{-1},g_dragMode{},g_dragAxes{},g_wheelWindow{-1};
+float g_dragX{},g_dragY{},g_dragWidth{},g_dragHeight{};
+std::uint64_t g_focusOrder{};
+int g_focusedRenderWindow{-1};
+bool g_windowing{},g_ctrlTabHeld{};
 std::array<Element, kMaxElements> g_elements{};
 std::size_t g_elementCount{};
 bool g_visible{};
+// Public bits match the fixed PC ImGuiWindowFlags/ImGuiChildFlags.
+enum WindowFlag : std::uint32_t {
+    NoTitleBar=1U<<0,NoResize=1U<<1,NoMove=1U<<2,NoScrollbar=1U<<3,
+    NoScrollWithMouse=1U<<4,NoCollapse=1U<<5,AlwaysAutoResize=1U<<6,
+    NoBackground=1U<<7,NoSavedSettings=1U<<8,NoMouseInputs=1U<<9,
+    MenuBar=1U<<10,HorizontalScrollbar=1U<<11,NoFocusOnAppearing=1U<<12,
+    NoBringToFrontOnFocus=1U<<13,AlwaysVerticalScrollbar=1U<<14,
+    AlwaysHorizontalScrollbar=1U<<15,NoNavInputs=1U<<16,NoNavFocus=1U<<17,
+    UnsavedDocument=1U<<18,NoDocking=1U<<19
+};
+std::uint32_t WindowBits(int index) noexcept {
+    if(index<0||static_cast<std::size_t>(index)>=g_elements.size())return 0;
+    const auto& window=g_elements[static_cast<std::size_t>(index)];
+    auto flags=window.windowFlags;
+    if(window.parent<0&&g_docking.Chrome(index))flags|=NoTitleBar|NoResize|NoCollapse;
+    if(window.parent>=0) {
+        flags|=NoTitleBar|NoDocking;
+        if(!((window.childFlags&4)&&!(window.childFlags&16))&&!((window.childFlags&8)&&!(window.childFlags&32)))flags|=NoResize|NoSavedSettings;
+        if(window.childFlags&128)flags|=NoMove;
+        auto parent=window.parent;
+        for(std::size_t depth=0;depth<kMaxElements&&parent>=0&&static_cast<std::size_t>(parent)<g_elementCount;++depth) {
+            const auto& owner=g_elements[static_cast<std::size_t>(parent)];
+            if(owner.kind==ElementKind::Window)flags|=owner.windowFlags&NoMove;
+            parent=owner.parent;
+        }
+    }
+    if(!g_visible)flags|=NoMove|NoNavInputs|NoNavFocus|NoTitleBar|NoResize|NoScrollbar|NoCollapse|NoMouseInputs;
+    return flags;
+}
+
+// Identity changes may be requested every frame. Preserve the old native
+// window's reached geometry in memory; only explicit cold boundaries flush.
+Status StageWindowGeometry(const Element& window) noexcept {
+    if(!window.active||window.kind!=ElementKind::Window||!window.appeared)return Status::Ok();
+    const auto& area=window.lastArea;
+    if(!std::isfinite(area.x)||!std::isfinite(area.y)||!std::isfinite(area.width)||!std::isfinite(area.height))return Status{StatusCode::InvalidArgument};
+    const auto integer=[](float value){return static_cast<int>(std::clamp(std::trunc(value),-32768.0F,32767.0F));};
+    std::size_t index{};
+    while(index<g_reachedWindowCount&&g_reachedWindows[index].key!=window.settingsKey)++index;
+    if(index==g_reachedWindows.size())return Status{StatusCode::CapacityExceeded};
+    if(index==g_reachedWindowCount)++g_reachedWindowCount;
+    g_reachedWindows[index]={window.settingsKey,{integer(area.x),integer(area.y),integer(area.width),integer(area.height),window.collapsed},(window.reachedWindowFlags&NoSavedSettings)==0};
+    return Status::Ok();
+}
+
+void ObserveSettingsGeometry(Element& window,const ImGuiViewport& area,std::uint32_t flags) noexcept {
+    const auto integer=[](float value){return static_cast<int>(std::clamp(std::trunc(value),-32768.0F,32767.0F));};
+    const bool finite=std::isfinite(area.x)&&std::isfinite(area.y)&&std::isfinite(area.width)&&std::isfinite(area.height);
+    bool changed=false;
+    if(finite&&!(flags&NoSavedSettings)) {
+        if(window.geometryObserved) {
+            const auto& old=window.lastArea;
+            changed=integer(old.x)!=integer(area.x)||integer(old.y)!=integer(area.y)||integer(old.width)!=integer(area.width)||integer(old.height)!=integer(area.height)||window.observedCollapsed!=window.collapsed;
+        } else {
+            const auto* saved=g_windowSettings.Find(window.settingsKey);
+            const imgui_settings::Geometry actual{integer(area.x),integer(area.y),integer(area.width),integer(area.height),window.collapsed};
+            changed=!saved||*saved!=actual;
+        }
+    }
+    window.geometryObserved=finite;window.observedCollapsed=window.collapsed;window.lastArea=area;window.reachedWindowFlags=flags;
+    if(changed)MarkSettingsDirty();
+}
+
+void PrepareChildIdentity(int index) noexcept {
+    auto& child=g_elements[static_cast<std::size_t>(index)];
+    if(child.identityRevision==g_identityRevision)return;
+    std::array<int,kMaxElements> chain{};std::size_t count{};int cursor=index;
+    while(cursor>=0&&static_cast<std::size_t>(cursor)<g_elementCount&&count<chain.size()) {
+        chain[count++]=cursor;cursor=g_elements[static_cast<std::size_t>(cursor)].parent;
+    }
+    if(cursor>=0||!count)return;
+    const auto& root=g_elements[static_cast<std::size_t>(chain[count-1])];
+    if(root.kind!=ElementKind::Window)return;
+    imgui_identity::Context context(root.label);
+    while(--count) {
+        const auto& ancestor=g_elements[static_cast<std::size_t>(chain[count-1])];
+        switch(ancestor.kind) {
+            case ElementKind::Window:context.Child(ancestor.label,ancestor.id);break;
+            case ElementKind::TabBar:context.TabBar(ancestor.label,ancestor.id);break;
+            case ElementKind::Tab:context.Tab(ancestor.label,ancestor.id);break;
+            default:return; // These containers cannot render a retained child.
+        }
+    }
+    if(child.settingsKey!=context.window) {
+        static_cast<void>(StageWindowGeometry(child));child.appeared=false;child.geometryObserved=false;
+        child.settingsKey=context.window;
+    }
+    child.identityRevision=g_identityRevision;
+}
+
+
 bool g_visibilityDirty{},g_renderingWindows{};
 std::size_t g_pinnedWindows{};
 std::uint64_t g_elementGeneration{},g_pendingFocusGeneration{};
@@ -175,7 +334,7 @@ void RefreshWindowVisibility() noexcept {
     g_pinnedWindows=0;g_visibilityDirty=true;
     for(std::size_t i=0;i<g_elementCount;++i) {
         const auto& e=g_elements[i];
-        if(e.active&&e.kind==ElementKind::Window&&e.visible&&e.pinned)++g_pinnedWindows;
+        if(e.active&&e.kind==ElementKind::Window&&e.parent<0&&e.visible&&e.pinned)++g_pinnedWindows;
     }
 }
 int g_openWindow{-1};
@@ -207,6 +366,7 @@ void UnrefCallback(int* reference) noexcept {
 }
 
 void ClearRetainedState(bool releaseLuaReferences) noexcept {
+    if(g_state)static_cast<void>(FlushRepentogonImGuiSettings());
     if(g_graphics.reset)g_graphics.reset();
     if(const auto port=imgui_text::Keyboard();port.reset)port.reset();
     for (std::size_t index = 0; index < g_elementCount; ++index) {
@@ -223,6 +383,8 @@ void ClearRetainedState(bool releaseLuaReferences) noexcept {
     g_elementCount = 0;
     g_openWindow = -1;
     g_selected = -1;
+    g_pointerHeld=false;g_mouseWheelPrimed=false;g_clickTracker={};g_pointerDrag=-1;g_pointerWindow=-1;g_focusOrder=0;g_windowing=false;g_ctrlTabHeld=false;
+    docking_ui::Reset();
     g_activeTabIndex = 0;
     g_visible = false;
     g_pinnedWindows=0;g_visibilityDirty=false;g_pendingFocus=-1;
@@ -251,7 +413,7 @@ int FindElementById(std::string_view id) noexcept {
 }
 
 bool ValidElement(int index) noexcept {
-    return index >= 0 && static_cast<std::size_t>(index) < g_elementCount &&
+    return index >= 0 && static_cast<std::size_t>(index) < g_elements.size() && static_cast<std::size_t>(index) < g_elementCount &&
            g_elements[static_cast<std::size_t>(index)].active;
 }
 
@@ -269,6 +431,7 @@ int AddElementRecord(ElementKind kind, std::string id, std::string label, int pa
     element.kind = kind;
     element.id = std::move(id);
     element.label = std::move(label);
+    if(kind==ElementKind::Window)element.settingsKey=imgui_settings::WindowId(element.label);
     element.parent = parent;
     element.active = true;
     element.generation=++g_elementGeneration;
@@ -277,10 +440,13 @@ int AddElementRecord(ElementKind kind, std::string id, std::string label, int pa
 
 bool IsControl(ElementKind kind) noexcept {
     switch (kind) {
+        case ElementKind::Window:
         case ElementKind::Button:
         case ElementKind::Checkbox:
         case ElementKind::Combobox:
         case ElementKind::SliderInteger:
+        case ElementKind::InputController:
+        case ElementKind::InputKeyboard:
         case ElementKind::InputFloat:
         case ElementKind::InputInteger:
         case ElementKind::DragInteger:
@@ -356,6 +522,12 @@ void SetElementCallback(Element& element, CallbackKind kind, int reference) noex
 
 bool CallbackData(lua_State* state, const Element& element) {
     switch (element.kind) {
+        case ElementKind::InputController:
+        case ElementKind::InputKeyboard: {
+            const auto* key=imgui_input::Find(element.intValue);
+            if(!key||key->isaac<0)return false;
+            lua_pushinteger(state,key->isaac);lua_pushstring(state,key->name);return true;
+        }
         case ElementKind::InputText:
         case ElementKind::InputTextMultiline:
             lua_pushlstring(state,element.editor.Text().data(),element.editor.Text().size());return true;
@@ -415,9 +587,13 @@ void InvokeCallback(Element& element, CallbackKind kind) noexcept {
 
     int arguments = 0;
     if (kind == CallbackKind::Edited) {
-        static_cast<void>(CallbackData(g_state, element));
+        if(!CallbackData(g_state, element)) {
+            constexpr char error[]="Pinned PC ImGui key has no imGuiToIsaacKey mapping (including GamepadL3/R3 and F13-F24)";
+            LuaRuntime::RecordLuaErrorText(error,sizeof(error)-1);lua_settop(g_state,base);return;
+        }
         arguments = element.kind == ElementKind::InputColor ? (element.colorAlpha?4:3) :
-            element.kind == ElementKind::Combobox || element.kind == ElementKind::RadioButtons ? 2 : 1;
+            element.kind == ElementKind::Combobox || element.kind == ElementKind::RadioButtons ||
+            element.kind == ElementKind::InputController || element.kind == ElementKind::InputKeyboard ? 2 : 1;
     } else if (kind == CallbackKind::Clicked) {
         lua_pushnumber(g_state, static_cast<lua_Number>(element.clickCount));
         arguments = 1;
@@ -447,6 +623,10 @@ void RequireSupportedCallbackType(lua_State* state, int type) {
 
 ElementKind MapElementType(lua_State* state, int type) {
     switch (type) {
+        case 0:
+            return ElementKind::Window;
+        case 1:
+            return ElementKind::Menu;
         case 2:
             return ElementKind::MenuItem;
         case 6:
@@ -524,10 +704,23 @@ int ContentParent(int window) noexcept {
     return tab >= 0 ? tab : window;
 }
 
+bool InNavigationScope(int index,int content) noexcept {
+    if(!ValidElement(index))return false;
+    const auto& element=g_elements[static_cast<std::size_t>(index)];
+    if(!IsControl(element.kind)||(element.kind==ElementKind::Window&&(element.childFlags&256)))return false;
+    auto parent=element.parent;
+    for(std::size_t depth=0;depth<kMaxElements&&ValidElement(parent);++depth) {
+        if(parent==content)return true;
+        const auto& owner=g_elements[static_cast<std::size_t>(parent)];
+        if(owner.kind!=ElementKind::Window||!(owner.childFlags&256)||(owner.windowFlags&NoNavInputs))return false;
+        parent=owner.parent;
+    }
+    return false;
+}
 int FirstControlIn(int parent) noexcept {
     for (std::size_t index = 0; index < g_elementCount; ++index) {
         const Element& element = g_elements[index];
-        if (element.active && element.parent == parent && IsControl(element.kind)) {
+        if (element.active && InNavigationScope(static_cast<int>(index),parent)) {
             return static_cast<int>(index);
         }
     }
@@ -542,7 +735,7 @@ void EnsureWindowSelection() noexcept {
     }
     const int content = ContentParent(g_openWindow);
     Element* selected = ElementAt(g_selected);
-    if (selected == nullptr || selected->parent != content || !IsControl(selected->kind)) {
+    if (selected == nullptr || !InNavigationScope(g_selected,content)) {
         g_selected = FirstControlIn(content);
     }
 }
@@ -561,18 +754,22 @@ int NextControlIn(int content, int current, int direction) noexcept {
             cursor = 0;
         }
         const Element& element = g_elements[static_cast<std::size_t>(cursor)];
-        if (element.active && element.parent == content && IsControl(element.kind)) {
+        if (element.active && InNavigationScope(cursor,content)) {
             return cursor;
         }
     }
     return -1;
 }
 
+bool IsRootMenuItem(const Element& element) noexcept {
+    const auto* parent=ElementAt(element.parent);
+    return element.kind==ElementKind::MenuItem&&parent&&parent->kind==ElementKind::Menu&&parent->parent<0;
+}
 int RootMenuCount() noexcept {
     int count = 0;
     for (std::size_t index = 0; index < g_elementCount; ++index) {
         const Element& element = g_elements[index];
-        if (element.active && element.kind == ElementKind::MenuItem) {
+        if (element.active && IsRootMenuItem(element)) {
             ++count;
         }
     }
@@ -583,7 +780,7 @@ int RootItemAt(int ordinal) noexcept {
     int found = 0;
     for (std::size_t index = 0; index < g_elementCount; ++index) {
         const Element& element = g_elements[index];
-        if (element.active && element.kind == ElementKind::MenuItem) {
+        if (element.active && IsRootMenuItem(element)) {
             if (found == ordinal) {
                 return static_cast<int>(index);
             }
@@ -626,7 +823,24 @@ void MoveRootSelection(int direction) noexcept {
     g_selected = RootItemAt(ordinal);
 }
 
+int RootWindow(int index) noexcept {
+    int root=index;
+    for(std::size_t depth=0;depth<g_elements.size()&&ValidElement(index);++depth) {
+        const auto& element=g_elements[static_cast<std::size_t>(index)];
+        if(element.kind==ElementKind::Window)root=index;
+        index=element.parent;
+    }
+    return root;
+}
 void FocusWindow(int index) noexcept {
+    while(auto* window=ElementAt(index)) {
+        if(window->kind!=ElementKind::Window||window->parent<0||!(window->childFlags&256))break;
+        auto parent=window->parent;
+        while(ValidElement(parent)&&g_elements[static_cast<std::size_t>(parent)].kind!=ElementKind::Window)parent=g_elements[static_cast<std::size_t>(parent)].parent;
+        if(parent<0)break;
+        index=parent;
+    }
+    if(auto* window=ElementAt(RootWindow(index));window&&!(window->windowFlags&NoBringToFrontOnFocus))window->focusOrder=++g_focusOrder;
     if(g_renderingWindows) {
         g_pendingFocus=index;
         g_pendingFocusGeneration=ValidElement(index)?g_elements[static_cast<std::size_t>(index)].generation:0;
@@ -648,6 +862,12 @@ void OpenLinkedWindow(int menuIndex) noexcept {
     RefreshWindowVisibility();FocusWindow(index);
 }
 void CloseOpenWindow() noexcept {
+    if(auto* window=ElementAt(g_openWindow);window&&window->parent>=0) {
+        auto parent=window->parent;
+        while(ValidElement(parent)&&g_elements[static_cast<std::size_t>(parent)].kind!=ElementKind::Window)parent=g_elements[static_cast<std::size_t>(parent)].parent;
+        FocusWindow(parent);return;
+    }
+    static_cast<void>(FlushRepentogonImGuiSettings());
     if(auto* window=ElementAt(g_openWindow))window->visible=false;
     RefreshWindowVisibility();FocusWindow(-1);
 }
@@ -791,6 +1011,11 @@ bool ActivateSelected() noexcept {
         return false;
     }
     switch (element->kind) {
+        case ElementKind::Window:
+            FocusWindow(g_selected);return true;
+        case ElementKind::InputController:
+        case ElementKind::InputKeyboard:
+            element->capturingKey=true;return true;
         case ElementKind::InputText:
         case ElementKind::InputTextMultiline:
             return OpenTextKeyboard(*element);
@@ -806,8 +1031,9 @@ bool ActivateSelected() noexcept {
         case ElementKind::Checkbox:
             SetCheckboxValue(*element, !element->checked);
             return true;
-        case ElementKind::RadioButtons:
         case ElementKind::Combobox:
+            element->popupOpen=!element->popupOpen;return true;
+        case ElementKind::RadioButtons:
             if (element->optionCount > 0) {
                 const int next =
                     (element->selectedIndex + 1) % static_cast<int>(element->optionCount);
@@ -1028,7 +1254,12 @@ void AddControlLine(Frame& content, int elementIndex) {
     const std::string_view label = StripLeadingPrivateIcon(ControlLabel(elementIndex));
 
     switch (element.kind) {
-
+        case ElementKind::InputController:
+        case ElementKind::InputKeyboard: {
+            const auto* key=imgui_input::Find(element.intValue);
+            std::snprintf(body,sizeof(body),"[ %s ] %.*s: %s",element.capturingKey?"Press key (Esc cancels)":"Change",static_cast<int>(label.size()),label.data(),key?key->name:"None");
+            break;
+        }
         case ElementKind::InputText:
         case ElementKind::InputTextMultiline: {
             AddTextLine(content,style,elementIndex,selected,label);
@@ -1050,6 +1281,7 @@ void AddControlLine(Frame& content, int elementIndex) {
                 }
                 if(editor.Text().empty()&&!element.hint.empty())CopyClipped(element.hint,view.visibleColumns,text,sizeof(text));
                 AddTextLine(content,style,elementIndex,false,text);
+                if(content.count)content.lines[content.count-1].editorRow=static_cast<int>(row);
             }
             if(element.editingText) {
                 const auto position=editor.Position();
@@ -1140,7 +1372,7 @@ void AddControlLine(Frame& content, int elementIndex) {
 void BuildRootFrame(Frame& frame) {
     for (std::size_t index = 0; index < g_elementCount; ++index) {
         const Element& menu = g_elements[index];
-        if (!menu.active || menu.kind != ElementKind::Menu) {
+        if (!menu.active || menu.kind != ElementKind::Menu || menu.parent>=0) {
             continue;
         }
         const std::string_view title = StripLeadingPrivateIcon(menu.label);
@@ -1148,6 +1380,7 @@ void BuildRootFrame(Frame& frame) {
         std::snprintf(line, sizeof(line), "== %.*s ==", static_cast<int>(title.size()),
                       title.data());
         AddFormattedLine(frame, LineStyle::Title, -1, "%s", line);
+        if(frame.count)frame.lines[frame.count-1].colorElement=static_cast<int>(index);
         for (std::size_t childIndex = 0; childIndex < g_elementCount; ++childIndex) {
             const Element& child = g_elements[childIndex];
             if (!child.active || child.parent != static_cast<int>(index) ||
@@ -1196,7 +1429,7 @@ void BuildTabHeader(Frame& frame, int window) {
         }
         used += std::min(static_cast<std::size_t>(appended), sizeof(line) - used - 1);
     }
-    AddFormattedLine(frame, LineStyle::Header, -1, "%s", line);
+    AddFormattedLine(frame, LineStyle::Header, tabBar, "%s", line);
 }
 
 void BuildWindowContent(Frame& content, int parent) {
@@ -1219,10 +1452,18 @@ void BuildWindowContent(Frame& content, int parent) {
             case ElementKind::SeparatorText:
                 AddTextLine(content, LineStyle::Header, -1, false, element.label);
                 break;
-            case ElementKind::SameLine:
-            case ElementKind::Menu:
-            case ElementKind::MenuItem:
             case ElementKind::Window:
+                if(content.count<content.lines.size()) {
+                    AddFormattedLine(content,LineStyle::Normal,-1,"");
+                    content.lines[content.count-1].widgetElement=static_cast<int>(index);
+                    content.lines[content.count-1].focusElement=static_cast<int>(index);
+                }
+                break;
+            case ElementKind::Menu:
+                if(WindowBits(g_openWindow)&MenuBar)AddTextLine(content,LineStyle::Header,static_cast<int>(index),false,element.label);
+                break;
+            case ElementKind::SameLine:
+            case ElementKind::MenuItem:
             case ElementKind::TabBar:
             case ElementKind::Tab:
             case ElementKind::Invalid:
@@ -1244,29 +1485,9 @@ std::size_t SelectedContentLine(const Frame& content) noexcept {
     return 0;
 }
 
-void AppendVisibleContent(Frame& frame, const Frame& content, std::size_t maximumRows) {
-    if (content.count <= maximumRows) {
-        for (std::size_t index = 0; index < content.count; ++index) {
-            frame.lines[frame.count++] = content.lines[index];
-        }
-        return;
-    }
-    const std::size_t selected = SelectedContentLine(content);
-    std::size_t start = selected > maximumRows / 3 ? selected - maximumRows / 3 : 0;
-    if (start + maximumRows > content.count) {
-        start = content.count - maximumRows;
-    }
-    if (start > 0) {
-        AddFormattedLine(frame, LineStyle::Help, -1, "  ^ more above ^");
-    }
-    const std::size_t available = frame.lines.size() - frame.count;
-    const std::size_t rows = std::min(maximumRows, available);
-    for (std::size_t index = 0; index < rows && start + index < content.count; ++index) {
-        frame.lines[frame.count++] = content.lines[start + index];
-    }
-    if (start + rows < content.count && frame.count < frame.lines.size()) {
-        AddFormattedLine(frame, LineStyle::Help, -1, "  v more below v");
-    }
+void AppendVisibleContent(Frame& frame, const Frame& content, std::size_t) {
+    const auto rows=std::min(content.count,frame.lines.size()-frame.count);
+    for(std::size_t index=0;index<rows;++index)frame.lines[frame.count++]=content.lines[index];
 }
 
 void AppendSelectedHelp(Frame& frame) {
@@ -1325,12 +1546,12 @@ void AppendNotifications(Frame& frame) {
     }
 }
 
-void InvokeRenderCallbacks() {
+void InvokeRenderCallbacks(bool rootCallback=true) {
     const auto window=g_openWindow;
     if(!ValidElement(window))return;
     const auto generation=g_elements[static_cast<std::size_t>(window)].generation;
     const auto alive=[&] {return ValidElement(window)&&g_elements[static_cast<std::size_t>(window)].generation==generation;};
-    InvokeCallback(g_elements[static_cast<std::size_t>(window)],CallbackKind::Render);
+    if(rootCallback)InvokeCallback(g_elements[static_cast<std::size_t>(window)],CallbackKind::Render);
     if(!alive())return;
     const auto bar=ActiveTabBar(window);
     if(ValidElement(bar))InvokeCallback(g_elements[static_cast<std::size_t>(bar)],CallbackKind::Render);
@@ -1342,7 +1563,7 @@ void InvokeRenderCallbacks() {
     const auto count=g_elementCount;
     for(std::size_t index=0;index<count&&index<g_elementCount;++index) {
         auto& element=g_elements[index];
-        if(element.active&&element.parent==content&&static_cast<int>(index)!=bar)InvokeCallback(element,CallbackKind::Render);
+        if(element.active&&element.kind!=ElementKind::Window&&element.parent==content&&static_cast<int>(index)!=bar)InvokeCallback(element,CallbackKind::Render);
         if(!alive())return;
     }
 }
@@ -1356,7 +1577,11 @@ Frame BuildFrame(const ImGuiViewport& viewport, bool notifications = true) {
         char line[kLineBytes]{};
         std::snprintf(line, sizeof(line), "== %.*s ==", static_cast<int>(title.size()),
                       title.data());
-        AddFormattedLine(frame, LineStyle::Title, -1, "%s", line);
+        if(!(WindowBits(g_openWindow)&NoTitleBar)) {
+            AddFormattedLine(frame, LineStyle::Title, -1, "%s%s", line,
+                (WindowBits(g_openWindow)&UnsavedDocument)?" *":"");
+        }
+        if(g_elements[static_cast<std::size_t>(g_openWindow)].collapsed)return frame;
         BuildTabHeader(frame, g_openWindow);
 
         Frame content{};
@@ -1366,10 +1591,10 @@ Frame BuildFrame(const ImGuiViewport& viewport, bool notifications = true) {
             static_cast<std::size_t>(usableHeight / (kRowSpacing * std::max(viewport.scale, 0.5F))),
             5, 24);
         AppendVisibleContent(frame, content, maximumRows);
-        if (content.count == 0) {
+        if (content.count == 0&&g_elements[static_cast<std::size_t>(g_openWindow)].parent<0) {
             AddFormattedLine(frame, LineStyle::Help, -1, "  This page has no controls.");
         }
-        AppendSelectedHelp(frame);
+        if(g_elements[static_cast<std::size_t>(g_openWindow)].parent<0)AppendSelectedHelp(frame);
         for(std::size_t index=0;index<frame.count;++index)
             if(frame.lines[index].colorElement<0)frame.lines[index].colorElement=g_openWindow;
     } else {
@@ -1561,24 +1786,24 @@ GraphicDimensions GraphicSize(const Element& element,const ImGuiViewport& clip,f
 }
 
 bool DrawGraphic(int index,const ImGuiViewport& clip,float x,float y,float scale,
-                 const ImGuiDrawHooks& hooks) noexcept {
+                 const ImGuiDrawHooks& hooks,const ImGuiViewport* layout=nullptr,bool mouse=true) noexcept {
     const auto& element=g_elements[static_cast<std::size_t>(index)];
-    const auto dimensions=GraphicSize(element,clip,scale,y);
+    const auto dimensions=GraphicSize(element,layout?*layout:clip,scale,y);
     const auto width=dimensions.width,height=dimensions.height;
-    const bool hovered=g_framePointer.valid&&g_framePointer.x>=x&&g_framePointer.x<x+width&&
+    const bool hovered=mouse&&g_framePointer.valid&&g_framePointer.x>=x&&g_framePointer.x<x+width&&
         g_framePointer.y>=y&&g_framePointer.y<y+height;
-    const auto background=GraphicColor(index,7,{0.16F,0.29F,0.48F,0.54F});
+    const auto background=GraphicColor(index,color_slot::FrameBg,{0.16F,0.29F,0.48F,0.54F});
     bool drawn=GraphicRect(clip,x,y,width,height,background);
     const float left=x+2*scale,top=y+2*scale;
     const float innerWidth=std::max(width-4*scale,0.0F),innerHeight=std::max(height-4*scale,0.0F);
     if(element.kind==ElementKind::ProgressBar) {
         const auto progress=std::clamp(element.floatValue,0.0F,1.0F);
         drawn=GraphicRect(clip,left,top,innerWidth*progress,innerHeight,
-            GraphicColor(index,40,{0.90F,0.70F,0,1}))||drawn;
+            GraphicColor(index,color_slot::PlotHistogram,{0.90F,0.70F,0,1}))||drawn;
         char percentage[32]{};std::snprintf(percentage,sizeof(percentage),"%d%%",static_cast<int>(progress*100+0.01F));
         const auto* rawOverlay=element.hint=="__DEFAULT__"?percentage:element.hint.c_str();
         char overlay[kLineBytes]{};CopyPixelClipped(rawOverlay,innerWidth,scale*kNormalScale,overlay,sizeof(overlay));
-        const auto color=GraphicColor(index,0,ColorForStyle(LineStyle::Normal));
+        const auto color=GraphicColor(index,color_slot::Text,ColorForStyle(LineStyle::Normal));
         if(hooks.drawText)hooks.drawText(hooks.user,overlay,left,top,scale*kNormalScale,color.data());
         else drawn=DrawNativeText(overlay,left,top,scale*kNormalScale,color.data())||drawn;
     } else if(!element.plotValues.empty()) {
@@ -1591,9 +1816,9 @@ bool DrawGraphic(int index,const ImGuiViewport& clip,float x,float y,float scale
         }
         const auto inverseScale=high!=low?1.0F/(high-low):0.0F;
         const auto fraction=[low,inverseScale](float value){return std::clamp((value-low)*inverseScale,0.0F,1.0F);};
-        const auto type=element.kind==ElementKind::PlotLines?38:40;
-        const auto color=GraphicColor(index,type,type==38?std::array<float,4>{0.61F,0.61F,0.61F,1}:std::array<float,4>{0.90F,0.70F,0,1});
-        const auto hoverColor=GraphicColor(index,type+1,type==38?std::array<float,4>{1,0.43F,0.35F,1}:std::array<float,4>{1,0.60F,0,1});
+        const auto type=element.kind==ElementKind::PlotLines?color_slot::PlotLines:color_slot::PlotHistogram;
+        const auto color=GraphicColor(index,type,type==color_slot::PlotLines?std::array<float,4>{0.61F,0.61F,0.61F,1}:std::array<float,4>{0.90F,0.70F,0,1});
+        const auto hoverColor=GraphicColor(index,type+1,type==color_slot::PlotLines?std::array<float,4>{1,0.43F,0.35F,1}:std::array<float,4>{1,0.60F,0,1});
         const float hoverFraction=innerWidth>0?std::clamp((g_framePointer.x-left)/innerWidth,0.0F,0.999F):0;
         const auto count=element.plotValues.size();
         const auto samples=std::min(count,static_cast<std::size_t>(std::max(1.0F,
@@ -1637,9 +1862,22 @@ bool DrawGraphic(int index,const ImGuiViewport& clip,float x,float y,float scale
         if(hovered&&(element.kind==ElementKind::PlotHistogram||count>1)) {
             const auto at=std::min(static_cast<std::size_t>(hoverFraction*(element.kind==ElementKind::PlotLines?count-1:count)),count-1);
             const auto lines=element.kind==ElementKind::PlotLines&&at+1<count?2U:1U;
-            const auto tooltipColor=GraphicColor(index,0,ColorForStyle(LineStyle::Normal));
+            const auto tooltipColor=GraphicColor(index,color_slot::Text,ColorForStyle(LineStyle::Normal));
+            char tooltipLines[2][96]{};float tooltipWidth{};
             for(unsigned line=0;line<lines;++line) {
-                char text[96]{};std::snprintf(text,sizeof(text),"%zu: %8.4g",at+line,static_cast<double>(element.plotValues[at+line]));
+                std::snprintf(tooltipLines[line],sizeof(tooltipLines[line]),"%zu: %8.4g",at+line,static_cast<double>(element.plotValues[at+line]));
+                tooltipWidth=std::max(tooltipWidth,TextExtent(tooltipLines[line],scale*kNormalScale));
+            }
+            const float tx=g_framePointer.x+8,ty=g_framePointer.y+8,tw=tooltipWidth+8*scale,th=lines*kRowSpacing*scale+8*scale;
+            const auto background=GraphicColor(index,color_slot::PopupBg,{0,0,0,0});
+            if(background[3]>0)drawn=GraphicRect(g_screenViewport,tx,ty,tw,th,background)||drawn;
+            const auto border=GraphicColor(index,color_slot::Border,{0,0,0,0});
+            if(border[3]>0) {
+                GraphicRect(g_screenViewport,tx,ty,tw,scale,border);GraphicRect(g_screenViewport,tx,ty+th-scale,tw,scale,border);
+                GraphicRect(g_screenViewport,tx,ty,scale,th,border);GraphicRect(g_screenViewport,tx+tw-scale,ty,scale,th,border);
+            }
+            for(unsigned line=0;line<lines;++line) {
+                const char* text=tooltipLines[line];
                 if(hooks.drawText)hooks.drawText(hooks.user,text,g_framePointer.x+12,g_framePointer.y+12+line*kRowSpacing,scale*kNormalScale,tooltipColor.data());
                 else drawn=DrawNativeText(text,g_framePointer.x+12,g_framePointer.y+12+line*kRowSpacing,scale*kNormalScale,tooltipColor.data())||drawn;
             }
@@ -1648,7 +1886,7 @@ bool DrawGraphic(int index,const ImGuiViewport& clip,float x,float y,float scale
     if(element.kind!=ElementKind::ProgressBar&&!element.hint.empty()) {
         char overlay[kLineBytes]{};CopyPixelClipped(element.hint,innerWidth,scale*kNormalScale,overlay,sizeof(overlay));
         const auto at=left+std::max((innerWidth-TextExtent(overlay,scale*kNormalScale))/2,0.0F);
-        const auto color=GraphicColor(index,0,ColorForStyle(LineStyle::Normal));
+        const auto color=GraphicColor(index,color_slot::Text,ColorForStyle(LineStyle::Normal));
         if(hooks.drawText)hooks.drawText(hooks.user,overlay,at,top,scale*kNormalScale,color.data());
         else drawn=DrawNativeText(overlay,at,top,scale*kNormalScale,color.data())||drawn;
     }
@@ -1686,19 +1924,24 @@ void CopyPixelClipped(std::string_view text,float available,float scale,char* ou
     output[low?ends[low-1]:0]=0;
 }
 
-void ApplyWindowSize(Element& window,ImGuiViewport& area) {
-    if(!window.sizeRequested)return;
+void ApplyWindowSize(Element& window,ImGuiViewport& area,bool explicitRequest=false) {
+    const bool child=window.parent>=0;
+    const bool always=(window.windowFlags&AlwaysAutoResize)!=0&&!explicitRequest&&!window.collapsed;
+    const bool autoX=always||(child&&(window.childFlags&(1U<<4)));
+    const bool autoY=always||(child&&(window.childFlags&(1U<<5)));
+    if(!window.sizeRequested&&!autoX&&!autoY)return;
+    if(autoX||autoY)window.autoFitFrames=2;
     const float scale=std::max(area.scale,0.25F);
     const float limitWidth=area.width,limitHeight=area.height;
     if(window.width>0)area.width=window.width;
     else if(window.autoWidth>0)area.width=window.autoWidth;
     if(window.height>0)area.height=window.height;
     else if(window.autoHeight>0)area.height=window.autoHeight;
-    if(window.autoFitFrames&&(window.width<=0||window.height<=0)) {
+    if(window.autoFitFrames&&(autoX||autoY||window.width<=0||window.height<=0)) {
         // Measure retained content before clipping it to the current window.
         // Only the two auto-fit frames following an explicit request do this.
         Frame content{};BuildWindowContent(content,ContentParent(g_openWindow));
-        float width=TextExtent(window.label.c_str(),scale*kTitleScale),height=0;
+        float width=child?0:TextExtent(window.label.c_str(),scale*kTitleScale),height=0;
         for(std::size_t i=0;i<content.count;++i) {
             const auto& line=content.lines[i];
             const auto* element=ElementAt(line.widgetElement>=0?line.widgetElement:line.focusElement);
@@ -1716,91 +1959,399 @@ void ApplyWindowSize(Element& window,ImGuiViewport& area) {
             }
             width=std::max(width,rowWidth);height+=rowHeight;
         }
-        window.autoWidth=std::clamp(width+56*scale,64*scale,std::max(64*scale,limitWidth));
-        window.autoHeight=std::clamp(height+88*scale,108*scale,std::max(108*scale,limitHeight));
+        const float padding=child?((window.childFlags&128)?8.0F:(window.childFlags&(1U|2U))?16.0F:0.0F):56.0F;
+        const float verticalPadding=child&&(window.childFlags&128)?6.0F:padding;
+        const float minimum=child?4.0F:64.0F;
+        window.autoWidth=std::clamp(width+padding*scale,minimum*scale,std::max(minimum*scale,limitWidth));
+        window.autoHeight=std::clamp(height+(child?verticalPadding:88.0F)*scale,(child?4.0F:108.0F)*scale,std::max((child?4.0F:108.0F)*scale,limitHeight));
         --window.autoFitFrames;
     }
-    area.width=window.width>0?window.width:window.autoWidth;
-    area.height=window.height>0?window.height:window.autoHeight;
+    area.width=autoX?window.autoWidth:(window.width>0?window.width:window.autoWidth);
+    area.height=autoY?window.autoHeight:(window.height>0?window.height:window.autoHeight);
 }
 
-bool DrawFrame(const ImGuiViewport& viewport, const Frame& frame,
-               const ImGuiDrawHooks& hooks) noexcept {
-    const float x = viewport.x + 28.0F * std::max(viewport.scale, 0.25F);
-    float y = viewport.y + 24.0F * std::max(viewport.scale, 0.25F);
-    std::uint32_t drawn = 0;
-    if(ValidElement(g_openWindow)) {
-        const auto background=GraphicColor(g_openWindow,2,{0,0,0,0});
-        if(background[3]>0&&GraphicRect(viewport,viewport.x,viewport.y,viewport.width,viewport.height,background))++drawn;
-        const auto title=GraphicColor(g_openWindow,g_visible?11:10,{0,0,0,0});
-        if(title[3]>0&&GraphicRect(viewport,viewport.x,viewport.y,viewport.width,kRowSpacing*std::max(viewport.scale,0.25F)+24,title))++drawn;
-    }
-    for (std::size_t index = 0; index < frame.count; ++index) {
-        const FrameLine& line = frame.lines[index];
-        const float viewportScale=std::max(viewport.scale,0.25F);
-        if(y>=viewport.y+viewport.height)break;
-        if(line.widgetElement>=0&&ValidElement(line.widgetElement)) {
-            const auto& element=g_elements[static_cast<std::size_t>(line.widgetElement)];
-            if(DrawGraphic(line.widgetElement,viewport,x,y,viewportScale,hooks))++drawn;
-            char caption[kLineBytes]{};
-            std::snprintf(caption,sizeof(caption),"%s",element.label.c_str());
-            const auto color=GraphicColor(line.widgetElement,0,ColorForStyle(LineStyle::Normal));
-            const auto dimensions=GraphicSize(element,viewport,viewportScale,y);
-            const auto labelX=x+dimensions.width+4*viewportScale;
-            char clippedCaption[kLineBytes]{};
-            CopyPixelClipped(caption,viewport.x+viewport.width-labelX-8*viewportScale,viewportScale*kNormalScale,clippedCaption,sizeof(clippedCaption));
-            if(hooks.drawText)hooks.drawText(hooks.user,clippedCaption,labelX,y,viewportScale*kNormalScale,color.data());
-            else if(clippedCaption[0])static_cast<void>(DrawNativeText(clippedCaption,labelX,y,viewportScale*kNormalScale,color.data()));
-            y+=dimensions.height+4*viewportScale;continue;
+bool Hit(float x,float y,float width,float height) noexcept {
+    return g_framePointer.valid&&g_framePointer.x>=g_screenViewport.x&&g_framePointer.y>=g_screenViewport.y&&
+        g_framePointer.x<g_screenViewport.x+g_screenViewport.width&&g_framePointer.y<g_screenViewport.y+g_screenViewport.height&&
+        g_framePointer.x>=x&&g_framePointer.y>=y&&
+        g_framePointer.x<x+width&&g_framePointer.y<y+height;
+}
+bool GraphicBorder(const ImGuiViewport& clip,float x,float y,float width,float height,
+                   float thickness,const std::array<float,4>& color) noexcept {
+    if(color[3]<=0)return false;
+    bool drawn=GraphicRect(clip,x,y,width,thickness,color);
+    drawn=GraphicRect(clip,x,y+height-thickness,width,thickness,color)||drawn;
+    drawn=GraphicRect(clip,x,y,thickness,height,color)||drawn;
+    return GraphicRect(clip,x+width-thickness,y,thickness,height,color)||drawn;
+}
+void DrawTooltip(int owner,const ImGuiViewport& clip,const ImGuiDrawHooks& hooks,float scale) {
+    const auto* element=ElementAt(owner);if(!element||element->tooltip.empty())return;
+    const float x=g_framePointer.x+12*scale,y=g_framePointer.y+12*scale;
+    const float width=TextExtent(element->tooltip.c_str(),scale*kNormalScale)+8*scale;
+    GraphicRect(clip,x-4*scale,y-4*scale,width,kRowSpacing*scale+8*scale,GraphicColor(owner,color_slot::PopupBg,{0,0,0,0.9F}));
+    GraphicBorder(clip,x-4*scale,y-4*scale,width,kRowSpacing*scale+8*scale,scale,GraphicColor(owner,color_slot::Border,{0,0,0,0}));
+    const auto color=GraphicColor(owner,color_slot::Text,ColorForStyle(LineStyle::Normal));
+    if(hooks.drawText)hooks.drawText(hooks.user,element->tooltip.c_str(),x,y,scale*kNormalScale,color.data());
+    else DrawNativeText(element->tooltip.c_str(),x,y,scale*kNormalScale,color.data());
+}
+void InteractWindow(Element& window,ImGuiViewport& area,float scale) noexcept {
+    const auto flags=WindowBits(g_openWindow);
+    if(flags&NoMouseInputs)return;
+    const bool child=window.parent>=0;
+    const bool target=g_pointerWindow<0||g_pointerWindow==g_openWindow||child;
+    const bool resizeX=child?(window.childFlags&4)&&!(window.childFlags&16)&&!(flags&NoResize):!(flags&(NoResize|AlwaysAutoResize));
+    const bool resizeY=child?(window.childFlags&8)&&!(window.childFlags&32)&&!(flags&NoResize):!(flags&(NoResize|AlwaysAutoResize));
+    if(g_pointerEdge&&target&&Hit(area.x,area.y,area.width,area.height)) {
+        FocusWindow(g_openWindow);
+        if((resizeX&&Hit(area.x+area.width-10*scale,area.y,10*scale,area.height))||
+           (resizeY&&Hit(area.x,area.y+area.height-10*scale,area.width,10*scale))) {
+            g_pointerDrag=g_openWindow;g_dragMode=2;
+            g_dragAxes=(resizeX&&Hit(area.x+area.width-10*scale,area.y,10*scale,area.height)?1:0)|
+                (resizeY&&Hit(area.x,area.y+area.height-10*scale,area.width,10*scale)?2:0);
+        } else if(!(flags&NoTitleBar)&&Hit(area.x,area.y,area.width,44*scale)) {
+            if(g_framePointer.doubleClicked&&!(flags&NoCollapse))window.collapsed=!window.collapsed;
+            else if(!(flags&NoMove)){g_pointerDrag=g_openWindow;g_dragMode=1;}
         }
-        auto color = ColorForStyle(line.style);
-        const auto* control=ElementAt(line.focusElement);
-        const float available=std::max(viewport.x+viewport.width-x-8*viewportScale,4*viewportScale);
-        float itemWidth=available,rowHeight=kRowSpacing*viewportScale;
-        if(control&&IsControl(control->kind)) {
-            const float defaultWidth=control->kind==ElementKind::Button
-                ?TextExtent(line.text.data(),viewportScale*kNormalScale)+8*viewportScale
-                :std::max(std::floor(viewport.width*0.65F),1.0F);
-            itemWidth=ItemExtent(control->width*viewportScale,available,defaultWidth);
-            if(control->kind==ElementKind::Button)rowHeight=ItemExtent(control->height*viewportScale,viewport.y+viewport.height-y,rowHeight);
-            const bool hovered=g_framePointer.valid&&g_framePointer.x>=x&&g_framePointer.x<x+itemWidth&&g_framePointer.y>=y&&g_framePointer.y<y+rowHeight;
-            const bool active=hovered&&g_framePointer.pressed;
-            const int base=control->kind==ElementKind::Button?21:7;
-            const int style=base+(active?2:hovered?1:0);
-            const auto background=GraphicColor(line.focusElement,style,{0,0,0,0});
-            if(background[3]>0&&GraphicRect(viewport,x,y,itemWidth,rowHeight,background))++drawn;
-            if(control->kind==ElementKind::Checkbox&&control->checked) {
-                const auto check=GraphicColor(line.focusElement,18,{0,0,0,0});
-                if(check[3]>0&&GraphicRect(viewport,x+5*viewportScale,y+4*viewportScale,7*viewportScale,7*viewportScale,check))++drawn;
+        g_dragX=g_framePointer.x;g_dragY=g_framePointer.y;
+        g_dragWidth=area.width;g_dragHeight=area.height;
+    }
+    if(g_pointerDrag==g_openWindow&&g_pointerHeld) {
+        if(g_dragMode==1&&!(flags&NoMove)) {
+            window.windowX=area.x+g_framePointer.x-g_dragX;
+            window.windowY=area.y+g_framePointer.y-g_dragY;window.positionSet=true;
+            area.x=window.windowX;area.y=window.windowY;
+            g_dragX=g_framePointer.x;g_dragY=g_framePointer.y;
+        } else if(g_dragMode==2) {
+            window.sizeRequested=true;
+            if(resizeX&&(g_dragAxes&1))window.width=area.width=std::max(48*scale,g_dragWidth+g_framePointer.x-g_dragX);
+            if(resizeY&&(g_dragAxes&2))window.height=area.height=std::max(48*scale,g_dragHeight+g_framePointer.y-g_dragY);
+        }
+    }
+    if(g_wheelWindow==g_openWindow&&Hit(area.x,area.y,area.width,area.height)&&!(flags&NoScrollWithMouse)) {
+        window.scrollY-=g_framePointer.wheelY*3*kRowSpacing*scale;
+        if(flags&(HorizontalScrollbar|AlwaysHorizontalScrollbar))window.scrollX-=g_framePointer.wheelX*3*kRowSpacing*scale;
+    }
+}
+
+bool DrawFrame(const ImGuiViewport& original, const Frame& frame,
+               const ImGuiDrawHooks& hooks,const ImGuiViewport* parentClip=nullptr) noexcept {
+    const auto viewport=original;
+    auto clip=original;
+    if(parentClip) {
+        clip.x=std::max(original.x,parentClip->x);clip.y=std::max(original.y,parentClip->y);
+        clip.width=std::max(0.0F,std::min(original.x+original.width,parentClip->x+parentClip->width)-clip.x);
+        clip.height=std::max(0.0F,std::min(original.y+original.height,parentClip->y+parentClip->height)-clip.y);
+    }
+    const auto outerClip=clip;
+    auto* window=ElementAt(g_openWindow);
+    const float viewportScale=std::max(viewport.scale,0.25F);
+    const auto flags=WindowBits(g_openWindow);
+    const bool child=window&&window->parent>=0;
+    const bool popupMouse=!(flags&NoMouseInputs)&&(g_pointerWindow<0||g_pointerWindow==g_openWindow||child);
+    bool popupHit=false;
+    for(std::size_t i=0;i<g_elementCount;++i) {
+        const auto& element=g_elements[i];const auto& area=element.controlArea;
+        if(element.active&&(element.kind==ElementKind::Combobox||element.kind==ElementKind::Menu)&&element.popupOpen&&element.parent==ContentParent(g_openWindow)&&
+            Hit(area.x,area.y+area.height,area.width,(element.kind==ElementKind::Menu?12:std::min(element.optionCount,static_cast<std::size_t>(12)))*area.height))popupHit=true;
+    }
+    const bool mouse=popupMouse&&!popupHit;
+    const float padding=child?((window->childFlags&128)?4.0F:(window->childFlags&(1U|2U))?8.0F:0.0F):28.0F;
+    const float paddingY=child&&((window->childFlags&128)!=0)?3.0F:padding;
+    float x=viewport.x+padding*viewportScale-(window?window->scrollX:0);
+    float y=viewport.y+(child?paddingY:g_docking.Chrome(g_openWindow)?68.0F:24.0F)*viewportScale;
+    std::uint32_t drawn{};
+    const auto Paint=[&](float left,float top,float width,float height,int owner,int slot,
+                         std::array<float,4> fallback=std::array<float,4>{0,0,0,0}) {
+        const auto color=GraphicColor(owner,slot,fallback);
+        if(color[3]>0&&GraphicRect(clip,left,top,width,height,color))++drawn;
+    };
+    if(window) {
+        ObserveSettingsGeometry(*window,viewport,flags);
+        const auto childFlags=window->childFlags;
+        if(!(flags&NoBackground)) {
+            Paint(viewport.x,viewport.y,viewport.width,window->collapsed?44*viewportScale:viewport.height,g_openWindow,
+                child?((childFlags&128)?color_slot::FrameBg:color_slot::ChildBg):color_slot::WindowBg);
+            if(!child||(childFlags&(1U|128U))) {
+                GraphicBorder(clip,viewport.x+viewportScale,viewport.y+viewportScale,viewport.width,viewport.height,
+                    viewportScale,GraphicColor(g_openWindow,color_slot::BorderShadow,{0,0,0,0}));
+                GraphicBorder(clip,viewport.x,viewport.y,viewport.width,window->collapsed?44*viewportScale:viewport.height,
+                    viewportScale,GraphicColor(g_openWindow,color_slot::Border,{0,0,0,0}));
             }
         }
-        auto owner=line.colorElement>=0?line.colorElement:line.focusElement;
-        for(std::size_t depth=0;depth<g_elements.size()&&ValidElement(owner);++depth) {
-            const auto& element=g_elements[static_cast<std::size_t>(owner)];
-            if(element.hasTextColor){color=element.textColor;break;}
-            owner=element.parent;
-        }
-        const float scale = ScaleForStyle(line.style) * std::max(viewport.scale, 0.25F);
-        char clipped[kLineBytes]{};
-        const char* text=line.text.data();
-        if(control&&control->width!=0) {
-            const auto characters=static_cast<std::size_t>(std::clamp(itemWidth/(7.0F*scale),1.0F,static_cast<float>(kLineBytes)));
-            CopyClipped(text,characters,clipped,sizeof(clipped));text=clipped;
-        }
-        bool success = false;
-        if (hooks.drawText != nullptr) {
-            hooks.drawText(hooks.user, text, x, y, scale, color.data());
-            success = line.text[0] != '\0';
-        } else {
-            success = DrawNativeText(text, x, y, scale, color.data());
-        }
-        if (success) {
-            ++drawn;
-        }
-        y += rowHeight;
+        if(!(flags&NoTitleBar))Paint(viewport.x,viewport.y,viewport.width,44*viewportScale,g_openWindow,
+            window->collapsed?color_slot::TitleBgCollapsed:(g_focusedRenderWindow==g_openWindow?color_slot::TitleBgActive:color_slot::TitleBg));
     }
-    g_metrics.lastTextCommands = drawn;
-    return drawn != 0;
+    float totalHeight{},totalWidth{};
+    for(std::size_t i=0;i<frame.count;++i) {
+        const auto& line=frame.lines[i];const auto* element=ElementAt(line.widgetElement>=0?line.widgetElement:line.focusElement);
+        float height=kRowSpacing*viewportScale;
+        if(element&&line.widgetElement>=0)height=element->kind==ElementKind::Window
+            ?ItemExtent(element->height*viewportScale,viewport.height,120*viewportScale):GraphicSize(*element,viewport,viewportScale,y+totalHeight).height+4*viewportScale;
+        if(element&&element->kind==ElementKind::Button&&element->height>0)height=element->height*viewportScale;
+        totalHeight+=height;
+        totalWidth=std::max(totalWidth,TextExtent(line.text.data(),viewportScale*ScaleForStyle(line.style)));
+    }
+    if(window&&!window->collapsed) {
+        window->contentHeight=totalHeight;window->contentWidth=totalWidth;
+        window->scrollY=std::clamp(window->scrollY,0.0F,std::max(0.0F,totalHeight-viewport.height+48*viewportScale));
+        window->scrollX=std::clamp(window->scrollX,0.0F,std::max(0.0F,totalWidth-viewport.width+2*padding*viewportScale));
+        x=viewport.x+padding*viewportScale-window->scrollX;
+        if(window->scrollToSelection) {
+            const float selected=static_cast<float>(SelectedContentLine(frame))*kRowSpacing*viewportScale;
+            const float available=std::max(viewport.height-72*viewportScale,kRowSpacing*viewportScale);
+            if(selected<window->scrollY)window->scrollY=selected;
+            if(selected>window->scrollY+available)window->scrollY=selected-available;
+            window->scrollToSelection=false;
+        }
+    }
+    bool passedTitle=false;
+    for(std::size_t index=0;index<frame.count;++index) {
+        const FrameLine& line=frame.lines[index];
+        const bool title=line.style==LineStyle::Title;
+        if(!title&&!passedTitle){
+            if(window)y-=window->scrollY;
+            const float top=viewport.y+((flags&NoTitleBar)?0:44*viewportScale);
+            clip.y=std::max(outerClip.y,top);clip.height=std::max(0.0F,outerClip.y+outerClip.height-clip.y);
+            passedTitle=true;
+        }
+        const auto* widget=ElementAt(line.widgetElement);
+        const bool alwaysChild=widget&&widget->kind==ElementKind::Window&&(widget->childFlags&64);
+        if(y>=viewport.y+viewport.height&&!alwaysChild) {
+            y+=widget?(widget->kind==ElementKind::Window?ItemExtent(widget->height*viewportScale,viewport.height,120*viewportScale):GraphicSize(*widget,viewport,viewportScale,y).height+4*viewportScale):kRowSpacing*viewportScale;
+            continue;
+        }
+        if(line.widgetElement>=0&&ValidElement(line.widgetElement)) {
+            auto& element=g_elements[static_cast<std::size_t>(line.widgetElement)];
+            if(element.kind==ElementKind::Window) {
+                const auto previousWindow=g_openWindow,previousTab=g_activeTabIndex,previousSelection=g_selected;
+                auto area=viewport;area.x=x;area.y=y;
+                area.width=(element.childFlags&16)?viewport.x+viewport.width-x:
+                    ItemExtent(element.width*viewportScale,viewport.x+viewport.width-x,viewport.width-2*padding*viewportScale);
+                area.height=(element.childFlags&32)?viewport.height:
+                    ItemExtent(element.height*viewportScale,viewport.y+viewport.height-y,120*viewportScale);
+                g_openWindow=line.widgetElement;g_activeTabIndex=element.windowTab;
+                g_selected=(element.childFlags&256)&&InNavigationScope(previousSelection,ContentParent(g_openWindow))?previousSelection:element.windowSelection;
+                const auto generation=element.generation;InvokeRenderCallbacks();
+                if(element.active&&element.generation==generation) {
+                    PrepareChildIdentity(line.widgetElement);
+                    ApplyWindowSize(element,area);InteractWindow(element,area,viewportScale);
+                    const auto content=BuildFrame(area,false);
+                    if(area.width>0&&area.height>0){drawn+=DrawFrame(area,content,hooks,&clip)?1:0;element.appeared=true;}
+                    element.evaluatedVisible=true;element.windowSelection=g_selected;element.windowTab=g_activeTabIndex;
+                }
+                const auto childSelection=g_selected;
+                g_openWindow=previousWindow;g_activeTabIndex=previousTab;
+                g_selected=(element.childFlags&256)&&
+                    (InNavigationScope(previousSelection,ContentParent(line.widgetElement))||g_pendingFocus==RootWindow(line.widgetElement))&&
+                    InNavigationScope(childSelection,ContentParent(previousWindow))?childSelection:previousSelection;
+                y+=area.height+4*viewportScale;continue;
+            }
+            if(y+GraphicSize(element,viewport,viewportScale,y).height<viewport.y){y+=GraphicSize(element,viewport,viewportScale,y).height+4*viewportScale;continue;}
+            if(DrawGraphic(line.widgetElement,clip,x,y,viewportScale,hooks,&viewport,mouse))++drawn;
+            const auto color=GraphicColor(line.widgetElement,color_slot::Text,ColorForStyle(LineStyle::Normal));
+            const auto dimensions=GraphicSize(element,viewport,viewportScale,y);
+            const auto labelX=x+dimensions.width+4*viewportScale;
+            char clipped[kLineBytes]{};CopyPixelClipped(element.label,viewport.x+viewport.width-labelX-8*viewportScale,viewportScale*kNormalScale,clipped,sizeof(clipped));
+            if(y>=clip.y&&y+kRowSpacing*viewportScale<=clip.y+clip.height) {
+                if(hooks.drawText)hooks.drawText(hooks.user,clipped,labelX,y,viewportScale*kNormalScale,color.data());
+                else if(clipped[0])DrawNativeText(clipped,labelX,y,viewportScale*kNormalScale,color.data());
+            }
+            y+=dimensions.height+4*viewportScale;continue;
+        }
+        auto* control=ElementAt(line.focusElement);
+        const float available=std::max(viewport.x+viewport.width-x-8*viewportScale,4*viewportScale);
+        float itemWidth=available,rowHeight=kRowSpacing*viewportScale;
+        bool hovered=false,active=false;
+        if(control&&IsControl(control->kind)) {
+            const float defaultWidth=control->kind==ElementKind::Button?TextExtent(line.text.data(),viewportScale*kNormalScale)+8*viewportScale:std::max(std::floor(viewport.width*0.65F),1.0F);
+            itemWidth=ItemExtent(control->width*viewportScale,available,defaultWidth);
+            if(control->kind==ElementKind::Button)rowHeight=ItemExtent(control->height*viewportScale,viewport.y+viewport.height-y,rowHeight);
+            hovered=mouse&&Hit(clip.x,clip.y,clip.width,clip.height)&&Hit(x,y,itemWidth,rowHeight);active=hovered&&g_framePointer.pressed;
+            const bool keyInput=control->kind==ElementKind::InputController||control->kind==ElementKind::InputKeyboard;
+            const int base=control->kind==ElementKind::Button?color_slot::Button:color_slot::FrameBg;
+            Paint(x,y,itemWidth,rowHeight,line.focusElement,
+                control->kind==ElementKind::Checkbox&&control->checked&&!hovered?color_slot::CheckboxSelectedBg:base+(active?2:hovered?1:0),
+                GraphicColor(line.focusElement,base,{0,0,0,0}));
+            control->controlArea={x,y,itemWidth,rowHeight,viewportScale};
+            GraphicBorder(clip,x,y,itemWidth,rowHeight,viewportScale,GraphicColor(line.focusElement,color_slot::Border,{0,0,0,0}));
+            GraphicBorder(clip,x+viewportScale,y+viewportScale,itemWidth,rowHeight,viewportScale,GraphicColor(line.focusElement,color_slot::BorderShadow,{0,0,0,0}));
+            if(keyInput)Paint(x,y,60*viewportScale,rowHeight,line.focusElement,color_slot::Button+(active?2:hovered?1:0));
+            if((control->kind==ElementKind::Checkbox&&control->checked)||control->kind==ElementKind::RadioButtons) {
+                if(control->kind!=ElementKind::RadioButtons||control->selectedIndex>=0)
+                    Paint(x+5*viewportScale,y+4*viewportScale,7*viewportScale,7*viewportScale,line.focusElement,color_slot::CheckMark);
+            }
+            if(control->kind==ElementKind::SliderInteger||control->kind==ElementKind::SliderFloat) {
+                const double value=control->kind==ElementKind::SliderInteger?control->intValue:
+                    control->kind==ElementKind::InputColor?control->colorValue[control->colorChannel]:control->floatValue;
+                const double minimum=control->kind==ElementKind::InputColor?0:control->minimum;
+                const double maximum=control->kind==ElementKind::InputColor?1:control->maximum;
+                const float fraction=maximum>minimum?static_cast<float>(std::clamp((value-minimum)/(maximum-minimum),0.0,1.0)):0;
+                Paint(x+fraction*std::max(0.0F,itemWidth-8*viewportScale),y+2*viewportScale,8*viewportScale,rowHeight-4*viewportScale,line.focusElement,active?color_slot::SliderGrabActive:color_slot::SliderGrab);
+            }
+            if((control->kind==ElementKind::InputInteger||control->kind==ElementKind::InputFloat)&&control->step>0) {
+                for(int button=0;button<2;++button) {
+                    const float at=x+itemWidth-(2-button)*16*viewportScale;
+                    const bool over=mouse&&Hit(at,y,16*viewportScale,rowHeight);
+                    Paint(at,y,16*viewportScale,rowHeight,line.focusElement,color_slot::Button+(over?(g_pointerHeld?2:1):0));
+                }
+            }
+            if(line.focusElement==g_selected&&g_visible)GraphicBorder(clip,x-viewportScale,y-viewportScale,itemWidth+2*viewportScale,rowHeight+2*viewportScale,
+                viewportScale,GraphicColor(line.focusElement,color_slot::NavCursor,{0,0,0,0}));
+            if(hovered&&g_pointerEdge) {
+                g_selected=line.focusElement;FocusWindow(g_openWindow);
+                if(control->kind==ElementKind::SliderInteger||control->kind==ElementKind::SliderFloat) {
+                    const float value=control->minimum+(control->maximum-control->minimum)*std::clamp((g_framePointer.x-x)/itemWidth,0.0F,1.0F);
+                    if(control->kind==ElementKind::SliderInteger)SetSliderValue(*control,static_cast<int>(std::lround(value)));else SetFloatValue(*control,value);
+                } else if((control->kind==ElementKind::InputInteger||control->kind==ElementKind::InputFloat)&&g_framePointer.x>=x+itemWidth-32*viewportScale)
+                    EditNumeric(*control,g_framePointer.x<x+itemWidth-16*viewportScale?-1:1);
+                else ActivateSelected();
+                if(!ValidElement(line.focusElement))continue;
+            }
+        }
+        if(y+rowHeight<clip.y){y+=rowHeight;continue;}
+        auto owner=line.colorElement>=0?line.colorElement:line.focusElement;
+        const auto* element=ElementAt(owner);
+        if(element&&(element->kind==ElementKind::Separator||element->kind==ElementKind::SeparatorText)) {
+            const float at=element->kind==ElementKind::SeparatorText?x+TextExtent(line.text.data(),viewportScale*kNormalScale)+4*viewportScale:x;
+            Paint(at,y+rowHeight/2,std::max(0.0F,viewport.x+viewport.width-at-8*viewportScale),viewportScale,owner,color_slot::Separator);
+        }
+        if(element&&element->kind==ElementKind::Menu&&((flags&MenuBar)||!window)) {
+            Paint(x,y,itemWidth,rowHeight,owner,color_slot::MenuBarBg);
+            auto& menu=g_elements[static_cast<std::size_t>(owner)];menu.controlArea={x,y,itemWidth,rowHeight,viewportScale};
+            const bool over=mouse&&Hit(clip.x,clip.y,clip.width,clip.height)&&Hit(x,y,itemWidth,rowHeight);
+            if(over||menu.popupOpen)Paint(x,y,TextExtent(menu.label.c_str(),viewportScale*kNormalScale)+8*viewportScale,rowHeight,owner,
+                menu.popupOpen?color_slot::HeaderActive:color_slot::HeaderHovered);
+            if(over&&g_pointerEdge){menu.popupOpen=!menu.popupOpen;if(window)FocusWindow(g_openWindow);}
+        }
+        if(element&&element->kind==ElementKind::MenuItem) {
+            const bool over=mouse&&Hit(x,y,itemWidth,rowHeight);
+            if(over||owner==g_selected)Paint(x,y,itemWidth,rowHeight,owner,
+                over?(g_pointerHeld?color_slot::HeaderActive:color_slot::HeaderHovered):color_slot::Header);
+        }
+        if(control&&control->kind==ElementKind::TabBar) {
+            float at=x+TextExtent("Tabs: ",viewportScale*kNormalScale);
+            const auto count=TabCount(line.focusElement);
+            for(int tabIndex=0;tabIndex<count;++tabIndex) {
+                const auto tab=TabAt(line.focusElement,tabIndex);const auto& tabElement=g_elements[static_cast<std::size_t>(tab)];
+                const bool selected=tabIndex==g_activeTabIndex,focused=g_focusedRenderWindow==g_openWindow;
+                const float width=TextExtent(tabElement.label.c_str(),viewportScale*kNormalScale)+(selected?4:2)*7*viewportScale*kNormalScale;
+                const bool over=mouse&&Hit(at,y,width,rowHeight);
+                Paint(at,y,width,rowHeight,tab,over?color_slot::TabHovered:
+                    focused?(selected?color_slot::TabSelected:color_slot::Tab):(selected?color_slot::TabDimmedSelected:color_slot::TabDimmed));
+                if(selected)Paint(at,y,width,viewportScale,tab,focused?color_slot::TabSelectedOverline:color_slot::TabDimmedSelectedOverline);
+                if(over&&g_pointerEdge) {g_activeTabIndex=tabIndex;g_selected=FirstControlIn(ContentParent(g_openWindow));FocusWindow(g_openWindow);}
+                at+=width;
+            }
+        }
+        if(element&&IsTextInput(element->kind)&&element->editingText&&line.editorRow>=0) {
+            const auto selection=element->editor.Selection();const auto& view=element->editor.View();
+            const auto caretLine=element->editor.VisibleLine(static_cast<std::size_t>(line.editorRow));
+            const auto begin=std::max(selection.begin,caretLine.begin+view.firstColumn),end=std::min(selection.end,caretLine.end);
+            if(end>begin)Paint(x+static_cast<float>(begin-caretLine.begin-view.firstColumn)*7*viewportScale*kNormalScale,y,
+                static_cast<float>(end-begin)*7*viewportScale*kNormalScale,rowHeight,owner,color_slot::TextSelectedBg);
+            const auto caret=element->editor.Caret();
+            if(caret>=caretLine.begin+view.firstColumn&&caret<=caretLine.end)
+                Paint(x+static_cast<float>(caret-caretLine.begin-view.firstColumn)*7*viewportScale*kNormalScale,y,
+                    viewportScale,rowHeight,owner,color_slot::InputTextCursor);
+        }
+        const float scale=ScaleForStyle(line.style)*viewportScale;
+        const bool hint=line.editorRow>=0&&element&&IsTextInput(element->kind)&&element->editor.Text().empty()&&!element->hint.empty();
+        auto color=GraphicColor(owner,line.style==LineStyle::Help||hint?color_slot::TextDisabled:color_slot::Text,ColorForStyle(line.style));
+        char clipped[kLineBytes]{};const char* text=line.text.data();
+        if(control&&control->width!=0) {CopyClipped(text,static_cast<std::size_t>(std::clamp(itemWidth/(7.0F*scale),1.0F,static_cast<float>(kLineBytes))),clipped,sizeof(clipped));text=clipped;}
+        else {CopyPixelClipped(text,available,scale,clipped,sizeof(clipped));text=clipped;}
+        float textX=x;
+        if(textX<clip.x) {
+            const auto skip=static_cast<std::size_t>(std::ceil((clip.x-textX)/(7.0F*scale)));
+            const char* start=text;std::size_t removed{};
+            while(*start&&removed<skip){start+=std::min(Utf8CodepointBytes(static_cast<unsigned char>(*start)),std::strlen(start));++removed;}
+            text=start;textX+=static_cast<float>(removed)*7*scale;
+        }
+        if(y>=clip.y&&y+rowHeight<=clip.y+clip.height) {
+            if(hooks.drawText){hooks.drawText(hooks.user,text,textX,y,scale,color.data());if(*text)++drawn;}
+            else if(DrawNativeText(text,textX,y,scale,color.data()))++drawn;
+        }
+        if(title&&(flags&UnsavedDocument)) {
+            const auto marker=GraphicColor(g_openWindow,color_slot::UnsavedMarker,color);
+            const auto markerX=x+TextExtent(text,scale)-TextExtent("*",scale);
+            if(hooks.drawText)hooks.drawText(hooks.user,"*",markerX,y,scale,marker.data());
+            else DrawNativeText("*",markerX,y,scale,marker.data());
+        }
+        if(hovered)DrawTooltip(line.focusElement,original,hooks,viewportScale);
+        y+=rowHeight;
+    }
+    for(std::size_t i=0;i<g_elementCount;++i) {
+        auto& popup=g_elements[i];const bool menu=popup.kind==ElementKind::Menu;
+        if(!popup.active||(!menu&&popup.kind!=ElementKind::Combobox)||!popup.popupOpen||
+           (window?popup.parent!=ContentParent(g_openWindow):popup.parent>=0))continue;
+        std::array<int,kMaxElements> menuItems{};std::size_t count=popup.optionCount;
+        if(menu) {
+            count=0;
+            for(std::size_t childIndex=0;childIndex<g_elementCount;++childIndex)
+                if(g_elements[childIndex].active&&g_elements[childIndex].kind==ElementKind::MenuItem&&g_elements[childIndex].parent==static_cast<int>(i))menuItems[count++]=static_cast<int>(childIndex);
+        }
+        const auto area=popup.controlArea;const auto rows=std::min(count,static_cast<std::size_t>(12));
+        Paint(area.x,area.y+area.height,area.width,rows*area.height,static_cast<int>(i),color_slot::PopupBg);
+        GraphicBorder(clip,area.x,area.y+area.height,area.width,rows*area.height,viewportScale,
+            GraphicColor(static_cast<int>(i),color_slot::Border,{0,0,0,0}));
+        for(std::size_t choice=0;choice<rows;++choice) {
+            const float top=area.y+(choice+1)*area.height;
+            const auto owner=menu?menuItems[choice]:static_cast<int>(i);
+            const bool over=popupMouse&&Hit(clip.x,clip.y,clip.width,clip.height)&&Hit(area.x,top,area.width,area.height);
+            if(over||(!menu&&static_cast<int>(choice)==popup.selectedIndex))Paint(area.x,top,area.width,area.height,owner,
+                over?(g_pointerHeld?color_slot::HeaderActive:color_slot::HeaderHovered):color_slot::Header);
+            const auto textColor=GraphicColor(owner,color_slot::Text,ColorForStyle(LineStyle::Normal));
+            const char* text=menu?g_elements[static_cast<std::size_t>(owner)].label.c_str():popup.options[choice].c_str();
+            if(hooks.drawText)hooks.drawText(hooks.user,text,area.x,top,viewportScale*kNormalScale,textColor.data());
+            else DrawNativeText(text,area.x,top,viewportScale*kNormalScale,textColor.data());
+            if(over&&g_pointerEdge) {
+                if(menu){auto& entry=g_elements[static_cast<std::size_t>(owner)];++entry.clickCount;InvokeCallback(entry,CallbackKind::Clicked);if(ValidElement(owner))OpenLinkedWindow(owner);}
+                else SetComboboxValue(popup,static_cast<int>(choice));
+                if(ValidElement(static_cast<int>(i)))g_elements[i].popupOpen=false;
+                break;
+            }
+        }
+    }
+    clip=outerClip;
+    if(window&&g_windowing&&g_focusedRenderWindow==g_openWindow)
+        GraphicBorder(clip,viewport.x,viewport.y,viewport.width,viewport.height,3*viewportScale,
+            GraphicColor(g_openWindow,color_slot::NavWindowingHighlight,{0,0,0,0}));
+    if(window&&!window->collapsed) {
+        const bool vertical=!(flags&NoScrollbar)&&((flags&AlwaysVerticalScrollbar)||window->contentHeight>viewport.height);
+        const bool horizontal=!(flags&NoScrollbar)&&((flags&AlwaysHorizontalScrollbar)||((flags&HorizontalScrollbar)&&window->contentWidth>viewport.width));
+        for(int axis=0;axis<2;++axis)if(axis?horizontal:vertical) {
+            const float length=axis?viewport.width:viewport.height;
+            const float content=axis?window->contentWidth:window->contentHeight;
+            const float scroll=axis?window->scrollX:window->scrollY;
+            const float grip=std::clamp(length*length/std::max(content,length),12*viewportScale,length);
+            const float offset=content>length?scroll/(content-length)*(length-grip):0;
+            const float left=axis?viewport.x:viewport.x+viewport.width-8*viewportScale;
+            const float top=axis?viewport.y+viewport.height-8*viewportScale:viewport.y;
+            Paint(left,top,axis?length:8*viewportScale,axis?8*viewportScale:length,g_openWindow,14);
+            const bool hovered=mouse&&Hit(left,top,axis?length:8*viewportScale,axis?8*viewportScale:length);
+            Paint(left+(axis?offset:0),top+(axis?0:offset),axis?grip:8*viewportScale,axis?8*viewportScale:grip,g_openWindow,15+(hovered?(g_pointerHeld?2:1):0));
+            if(hovered&&g_pointerHeld) {
+                auto& position=axis?window->scrollX:window->scrollY;
+                position=std::clamp(((axis?g_framePointer.x-left:g_framePointer.y-top)-grip/2)/std::max(length-grip,1.0F),0.0F,1.0F)*std::max(0.0F,content-length);
+            }
+        }
+        const bool resizable=child?(window->childFlags&(4U|8U))&&!(flags&NoResize):!(flags&(NoResize|AlwaysAutoResize));
+        if(resizable) {
+            const bool right=mouse&&Hit(viewport.x+viewport.width-10*viewportScale,viewport.y,10*viewportScale,viewport.height);
+            const bool bottom=mouse&&Hit(viewport.x,viewport.y+viewport.height-10*viewportScale,viewport.width,10*viewportScale);
+            const bool dragging=g_pointerHeld&&g_pointerDrag==g_openWindow&&g_dragMode==2;
+            const auto border=GraphicColor(g_openWindow,dragging?color_slot::SeparatorActive:color_slot::SeparatorHovered,{0,0,0,0});
+            if(border[3]>0&&(right||(dragging&&(g_dragAxes&1))))GraphicRect(clip,viewport.x+viewport.width-viewportScale,viewport.y,viewportScale,viewport.height,border);
+            if(border[3]>0&&(bottom||(dragging&&(g_dragAxes&2))))GraphicRect(clip,viewport.x,viewport.y+viewport.height-viewportScale,viewport.width,viewportScale,border);
+            const bool hovered=mouse&&Hit(viewport.x+viewport.width-10*viewportScale,viewport.y+viewport.height-10*viewportScale,10*viewportScale,10*viewportScale);
+            const auto color=GraphicColor(g_openWindow,color_slot::ResizeGrip+(hovered?(g_pointerHeld?2:1):0),{0,0,0,0});
+            if(color[3]>0)GraphicQuad(clip,{viewport.x+viewport.width-3*viewportScale,viewport.y+viewport.height-10*viewportScale,
+                viewport.x+viewport.width,viewport.y+viewport.height-10*viewportScale,
+                viewport.x+viewport.width-10*viewportScale,viewport.y+viewport.height,
+                viewport.x+viewport.width,viewport.y+viewport.height},color);
+        }
+    }
+    g_metrics.lastTextCommands=drawn;return drawn!=0;
 }
 
 void InstallEnumTable(lua_State* state, const char* name,
@@ -1812,6 +2363,8 @@ void InstallEnumTable(lua_State* state, const char* name,
     }
     lua_setglobal(state, name);
 }
+
+#include "interfaces/lua/repentogon_imgui_docking_view.hpp"
 
 int LuaCreateMenu(lua_State* state) {
     const std::string_view id = CheckText(state, 1, "ImGui.CreateMenu");
@@ -1831,7 +2384,17 @@ int LuaCreateMenu(lua_State* state) {
     return 0;
 }
 
+void CheckWindowDepth(lua_State* state,int parent) {
+    std::size_t depth=1;
+    for(std::size_t i=0;i<kMaxElements&&ValidElement(parent);++i) {
+        const auto& element=g_elements[static_cast<std::size_t>(parent)];
+        if(element.kind==ElementKind::Window&&++depth>kMaxWindowDepth)
+            luaL_error(state,"ImGui window nesting capacity is exhausted");
+        parent=element.parent;
+    }
+}
 int LuaCreateWindow(lua_State* state) {
+    static_cast<void>(g_windowSettings.Load(SessionSaveFilePort()));
     const std::string_view id = CheckText(state, 1, "ImGui.CreateWindow");
     if (id.empty()) {
         return luaL_error(state, "ImGui.CreateWindow requires a non-empty id");
@@ -1846,6 +2409,7 @@ int LuaCreateWindow(lua_State* state) {
     const int parent = lua_isnoneornil(state, 3)
                            ? -1
                            : RequireParent(state, 3, "ImGui.CreateWindow");
+    CheckWindowDepth(state,parent);
     const int window = AddElementRecord(ElementKind::Window, std::string(id),
                                         std::string(title), parent);
     if (window < 0) {
@@ -1878,6 +2442,7 @@ int LuaAddElement(lua_State* state) {
     const std::string_view id = CheckText(state, 2, "ImGui.AddElement");
     const int type = static_cast<int>(luaL_checkinteger(state, 3));
     const ElementKind kind = MapElementType(state, type);
+    if(kind==ElementKind::Window)CheckWindowDepth(state,parent);
     const std::string_view label =
         lua_isnoneornil(state, 4) ? std::string_view{}
                                   : CheckText(state, 4, "ImGui.AddElement");
@@ -1948,12 +2513,14 @@ void SetPlotValues(Element& element,const float* values,std::size_t count) {
     }
 }
 
+void ChangeWindowIdentity(Element& element,std::string_view label);
 int LuaUpdateData(lua_State* state) {
     const int elementIndex = RequireElementId(state, 1, "ImGui.UpdateData");
     const int dataType = static_cast<int>(luaL_checkinteger(state, 2));
     Element& element = g_elements[static_cast<std::size_t>(elementIndex)];
     switch (dataType) {
         case 0:
+            ChangeWindowIdentity(element,CheckText(state,3,"ImGui.UpdateData"));
             element.label = std::string(CheckText(state, 3, "ImGui.UpdateData"));
             return 0;
         case 1:
@@ -1970,6 +2537,8 @@ int LuaUpdateData(lua_State* state) {
                 case ElementKind::Combobox:
                     element.selectedIndex = static_cast<int>(luaL_checkinteger(state, 3));
                     return 0;
+                case ElementKind::InputController:
+                case ElementKind::InputKeyboard:
                 case ElementKind::DragInteger:
                 case ElementKind::InputInteger:
                 case ElementKind::SliderInteger:
@@ -2322,8 +2891,10 @@ int LuaGetVisible(lua_State* state) {
 }
 int LuaSetVisible(lua_State* state) {
     const auto index=RequireElementId(state,1,"ImGui.SetVisible");luaL_checktype(state,2,LUA_TBOOLEAN);
-    auto& e=g_elements[static_cast<std::size_t>(index)];e.visible=lua_toboolean(state,2)!=0;
-    if(e.kind==ElementKind::Window){RefreshWindowVisibility();if(e.visible)FocusWindow(index);else if(g_openWindow==index)FocusWindow(-1);}
+    auto& e=g_elements[static_cast<std::size_t>(index)];
+    if(e.kind==ElementKind::Window&&e.visible&&!lua_toboolean(state,2))static_cast<void>(FlushRepentogonImGuiSettings());
+    e.visible=lua_toboolean(state,2)!=0;
+    if(e.kind==ElementKind::Window){RefreshWindowVisibility();if(e.visible&&e.parent<0&&!(e.windowFlags&NoFocusOnAppearing))FocusWindow(index);else if(!e.visible&&g_openWindow==index)FocusWindow(-1);}
     return 0;
 }
 int LuaSetWindowPinned(lua_State* state) {
@@ -2335,10 +2906,40 @@ int LuaGetWindowPinned(lua_State* state) {
     const auto index=RequireWindow(state,2,"ImGui.GetWindowPinned");
     lua_pushboolean(state,g_elements[static_cast<std::size_t>(index)].pinned);return 1;
 }
+int LuaAddKeyInput(lua_State* state,ElementKind kind) {
+    const char* owner=kind==ElementKind::InputKeyboard?"ImGui.AddInputKeyboard":"ImGui.AddInputController";
+    const auto parent=RequireParent(state,1,owner);const auto id=CheckText(state,2,owner);
+    if(id.empty()||FindElementById(id)>=0)return luaL_error(state,"%s requires a new non-empty id",owner);
+    const auto label=luaL_optstring(state,3,"");
+    const auto value=static_cast<int>(luaL_optinteger(state,5,0));
+    const auto callback=CheckCallback(state,4,owner);
+    const auto index=AddElementRecord(kind,std::string(id),label,parent);
+    if(index<0){int ref=callback;UnrefCallback(&ref);return luaL_error(state,"ImGui element capacity is exhausted");}
+    auto& element=g_elements[static_cast<std::size_t>(index)];element.intValue=value;
+    SetElementCallback(element,CallbackKind::Edited,callback);return 1;
+}
+int LuaAddInputController(lua_State* state){return LuaAddKeyInput(state,ElementKind::InputController);}
+int LuaAddInputKeyboard(lua_State* state){return LuaAddKeyInput(state,ElementKind::InputKeyboard);}
+int LuaGetWindowFlags(lua_State* state) {
+    lua_pushinteger(state,g_elements[static_cast<std::size_t>(RequireWindow(state,1,"ImGui.GetWindowFlags"))].windowFlags);return 1;
+}
+int LuaSetWindowFlags(lua_State* state) {
+    const auto index=RequireWindow(state,1,"ImGui.SetWindowFlags");
+    // Exact fixed-PC filter: strtol("0000000011111111111111111111111",...,2).
+    g_elements[static_cast<std::size_t>(index)].windowFlags=static_cast<std::uint32_t>(luaL_checkinteger(state,2))&0x7fffffU;return 0;
+}
+int LuaGetWindowChildFlags(lua_State* state) {
+    lua_pushinteger(state,static_cast<std::int32_t>(g_elements[static_cast<std::size_t>(RequireWindow(state,1,"ImGui.GetWindowChildFlags"))].childFlags));return 1;
+}
+int LuaSetWindowChildFlags(lua_State* state) {
+    const auto index=RequireWindow(state,1,"ImGui.SetWindowChildFlags");
+    g_elements[static_cast<std::size_t>(index)].childFlags=static_cast<std::uint32_t>(luaL_checkinteger(state,2));return 0;
+}
+
 int LuaSetWindowPosition(lua_State* state) {
     const auto index=RequireWindow(state,1,"ImGui.SetWindowPosition");
     const auto x=static_cast<float>(luaL_checknumber(state,2)),y=static_cast<float>(luaL_checknumber(state,3));
-    auto& e=g_elements[static_cast<std::size_t>(index)];e.windowX=x;e.windowY=y;e.positionSet=true;return 0;
+    auto& e=g_elements[static_cast<std::size_t>(index)];e.requestedX=x;e.requestedY=y;e.positionRequested=true;return 0;
 }
 int LuaSetTextColor(lua_State* state) {
     auto& element=g_elements[static_cast<std::size_t>(RequireElementId(state,1,"ImGui.SetTextColor"))];
@@ -2358,6 +2959,7 @@ int LuaRemoveColor(lua_State* state) {
 int LuaSetColor(lua_State* state) {
     auto& element=g_elements[static_cast<std::size_t>(RequireElementId(state,1,"ImGui.SetColor"))];
     const auto type=static_cast<std::int32_t>(luaL_checkinteger(state,2));
+    if(type<0||type>=color_slot::Count)return luaL_error(state,"ImGui.SetColor: invalid native ImGuiCol index");
     std::array<float,4> color{};
     for(unsigned i=0;i<4;++i)color[i]=static_cast<float>(i==3?luaL_optnumber(state,6,1):luaL_checknumber(state,3+i));
     if(type==0){element.hasTextColor=true;element.textColor=color;return 0;}
@@ -2368,9 +2970,12 @@ int LuaSetSize(lua_State* state) {
     auto& element=g_elements[static_cast<std::size_t>(RequireElementId(state,1,"ImGui.SetSize"))];
     const auto width=static_cast<float>(luaL_checknumber(state,2)),height=static_cast<float>(luaL_checknumber(state,3));
     if(!std::isfinite(width)||!std::isfinite(height))return luaL_error(state,"ImGui size must be finite");
+    if(element.kind==ElementKind::Window&&element.parent<0) {
+        element.requestedWidth=width;element.requestedHeight=height;element.sizePending=true;return 0;
+    }
     if(element.width>0)element.autoWidth=element.width;
     if(element.height>0)element.autoHeight=element.height;
-    element.width=width;element.height=height;element.sizeRequested=true;
+    element.width=width;element.height=height;element.sizeRequested=true;element.sizePending=true;
     element.autoFitFrames=2;
     if(IsTextInput(element.kind)) {
         const auto columns=element.width>0?static_cast<std::size_t>(std::clamp(element.width/7,1.0F,static_cast<float>(kLineBytes))):48;
@@ -2400,14 +3005,24 @@ int LuaAddProgressBar(lua_State* state){return LuaAddGraphic(state,ElementKind::
 int LuaAddPlotLines(lua_State* state){return LuaAddGraphic(state,ElementKind::PlotLines,"ImGui.AddPlotLines");}
 int LuaAddPlotHistogram(lua_State* state){return LuaAddGraphic(state,ElementKind::PlotHistogram,"ImGui.AddPlotHistogram");}
 ImGuiPointerSample ReadImGuiPointer() noexcept {
+    g_usingMouse=false;g_readMouse={};
     if(g_pointerReader)return g_pointerReader();
     const auto touch=ReadTouchPointer();
+    if(g_mouseReader)g_readMouse=g_mouseReader();
     float width=1280,height=720;
     const bool dimensions=ReadFloatGlobalSlot(kIsaacScreenWidthSlotOffset,&width)&&
         ReadFloatGlobalSlot(kIsaacScreenHeightSlotOffset,&height)&&width>0&&height>0;
+    if(g_readMouse.valid&&!touch.pressed) {
+        g_usingMouse=true;
+        // Same reference HID canvas as the existing touch-to-overlay conversion;
+        // signed coordinates preserve the native mouse's off-screen positions.
+        return {static_cast<float>(g_readMouse.x)*(dimensions?width:1280)/1280.0F,
+            static_cast<float>(g_readMouse.y)*(dimensions?height:720)/720.0F,true,g_readMouse.pressed};
+    }
     return ImGuiPointerFromTouch(touch.rawX,touch.rawY,
         dimensions&&(touch.pressed||g_TouchPointerTouchFrames.load()!=0),touch.pressed,width,height);
 }
+
 int LuaGetMousePosition(lua_State* state) {
     const auto pointer=ReadImGuiPointer();
     const auto invalid=g_visible&&!pointer.valid;
@@ -2431,9 +3046,19 @@ int LuaRemoveCallback(lua_State* state) {
     if(type>=0&&static_cast<std::size_t>(type)<e.callbackRefs.size())UnrefCallback(&e.callbackRefs[static_cast<std::size_t>(type)]);
     return 1;
 }
+void ChangeWindowIdentity(Element& element,std::string_view label) {
+    ++g_identityRevision;
+    if(element.kind!=ElementKind::Window||element.parent>=0)return;
+    const auto key=imgui_settings::WindowId(label);
+    if(key!=element.settingsKey) {
+        static_cast<void>(StageWindowGeometry(element));
+        element.settingsKey=key;element.appeared=false;element.geometryObserved=false;
+        element.positionSet=false;element.sizeRequested=false;
+    }
+}
 int LuaUpdateText(lua_State* state) {
     auto& e=g_elements[static_cast<std::size_t>(RequireElementId(state,1,"ImGui.UpdateText"))];
-    e.label=std::string(CheckText(state,2,"ImGui.UpdateText"));return 1;
+    const auto label=CheckText(state,2,"ImGui.UpdateText");ChangeWindowIdentity(e,label);e.label=std::string(label);return 1;
 }
 int LuaAddText(lua_State* state) {
     const auto parent=RequireParent(state,1,"ImGui.AddText");
@@ -2454,6 +3079,9 @@ int LuaRemoveElement(lua_State* state) {
         const auto parent=g_elements[i].parent;
         if(!removed[i]&&parent>=0&&removed[static_cast<std::size_t>(parent)]){removed[i]=true;changed=true;}
     }}
+    for(std::size_t i=0;i<g_elementCount;++i)if(removed[i]&&g_elements[i].kind==ElementKind::Window) {
+        static_cast<void>(FlushRepentogonImGuiSettings());break;
+    }
     for(std::size_t i=0;i<g_elementCount;++i){
         auto& e=g_elements[i];
         if(removed[i]){for(auto& ref:e.callbackRefs)UnrefCallback(&ref);e=Element{};}
@@ -2473,6 +3101,7 @@ int LuaShow(lua_State* state) {
     if (lua_gettop(state) > 1) {
         return luaL_error(state, "ImGui.Show accepts no arguments");
     }
+    if(!g_visible)g_mouseWheelPrimed=false;
     g_visible = true;
     return 0;
 }
@@ -2481,6 +3110,7 @@ int LuaHide(lua_State* state) {
     if (lua_gettop(state) != 0) {
         return luaL_error(state, "ImGui.Hide accepts no arguments");
     }
+    if(g_visible)static_cast<void>(FlushRepentogonImGuiSettings());
     g_visible = false;
     return 0;
 }
@@ -2496,6 +3126,12 @@ int LuaIsVisible(lua_State* state) {
 void InstallImGuiTable(lua_State* state) {
     lua_newtable(state);
     const luaL_Reg functions[] = {
+        {"AddInputController",LuaAddInputController},
+        {"AddInputKeyboard",LuaAddInputKeyboard},
+        {"GetWindowFlags",LuaGetWindowFlags},
+        {"SetWindowFlags",LuaSetWindowFlags},
+        {"GetWindowChildFlags",LuaGetWindowChildFlags},
+        {"SetWindowChildFlags",LuaSetWindowChildFlags},
         {"AddInputColor",LuaAddInputColor},
         {"AddInputText",LuaAddInputText},
         {"AddInputTextMultiline",LuaAddInputTextMultiline},
@@ -2603,6 +3239,13 @@ int RegisterRepentogonImGuiApi(lua_State* state) noexcept {
         g_state = state;
     }
 
+    g_windowSettings.Reset();
+    g_reachedWindowCount=0;
+    g_docking.Reset();
+    static_cast<void>(g_docking.TakeDirty());
+    g_settingsTimer.Reset();g_settingsClockPrimed=false;
+    static_cast<void>(g_windowSettings.Load(SessionSaveFilePort()));
+    if(g_windowSettings.HasDocking())MarkSettingsDirty(); // orphan nodes lack PC Window DockId bindings
     InstallImGuiTable(state);
     InstallEnumTable(
         state, "ImGuiElement",
@@ -2627,6 +3270,8 @@ int RegisterRepentogonImGuiApi(lua_State* state) noexcept {
                      {{"Label", 0}, {"Value", 1}, {"ListValues", 2}, {"Min", 3},
                       {"Max", 4}, {"HintText", 5}, {"ColorValues", 6}});
     InstallEnumTable(state,"ImGuiColor",{{"Text",0},{"TextDisabled",1},{"WindowBg",2},{"ChildBg",3},{"PopupBg",4},{"Border",5},{"BorderShadow",6},{"FrameBg",7},{"FrameBgHovered",8},{"FrameBgActive",9},{"TitleBg",10},{"TitleBgActive",11},{"TitleBgCollapsed",12},{"MenuBarBg",13},{"ScrollbarBg",14},{"ScrollbarGrab",15},{"ScrollbarGrabHovered",16},{"ScrollbarGrabActive",17},{"CheckMark",18},{"SliderGrab",19},{"SliderGrabActive",20},{"Button",21},{"ButtonHovered",22},{"ButtonActive",23},{"Header",24},{"HeaderHovered",25},{"HeaderActive",26},{"Separator",27},{"SeparatorHovered",28},{"SeparatorActive",29},{"ResizeGrip",30},{"ResizeGripHovered",31},{"ResizeGripActive",32},{"Tab",33},{"TabHovered",34},{"TabActive",35},{"TabUnfocused",36},{"TabUnfocusedActive",37},{"PlotLines",38},{"PlotLinesHovered",39},{"PlotHistogram",40},{"PlotHistogramHovered",41},{"TableHeaderBg",42},{"TableBorderStrong",43},{"TableBorderLight",44},{"TableRowBg",45},{"TableRowBgAlt",46},{"TextSelectedBg",47},{"DragDropTarget",48},{"NavHighlight",49},{"NavWindowingHighlight",50},{"NavWindowingDimBg",51},{"ModalWindowDimBg",52}});
+    InstallEnumTable(state,"ImGuiWindowFlags",{{"None",0},{"NoTitleBar",1},{"NoResize",2},{"NoMove",4},{"NoScrollbar",8},{"NoScrollWithMouse",16},{"NoCollapse",32},{"AlwaysAutoResize",64},{"NoBackground",128},{"NoSavedSettings",256},{"NoMouseInputs",512},{"MenuBar",1024},{"HorizontalScrollbar",2048},{"NoFocusOnAppearing",4096},{"NoBringToFrontOnFocus",8192},{"AlwaysVerticalScrollbar",16384},{"AlwaysHorizontalScrollbar",32768},{"NoNavInputs",65536},{"NoNavFocus",131072},{"UnsavedDocument",262144},{"NoDocking",524288},{"NoNav",196608},{"NoDecoration",43},{"NoInputs",197120}});
+    InstallEnumTable(state,"ImGuiChildFlags",{{"None",0},{"Border",1},{"Borders",1},{"AlwaysUseWindowPadding",2},{"ResizeX",4},{"ResizeY",8},{"AutoResizeX",16},{"AutoResizeY",32},{"AlwaysAutoResize",64},{"FrameStyle",128},{"NavFlattened",256}});
     InstallEnumTable(state, "ImGuiNotificationType",
                      {{"INFO", 0}, {"SUCCESS", 1}, {"WARNING", 2}, {"ERROR", 3}});
     return 0;
@@ -2638,9 +3283,43 @@ void ResetRepentogonImGui(lua_State* state) noexcept {
     }
     ClearRetainedState(state != nullptr && state == g_state);
     g_state = nullptr;
+    g_windowSettings.Reset();
+    g_reachedWindowCount=0;
+    g_docking.Reset();
+    static_cast<void>(g_docking.TakeDirty());
+    g_settingsTimer.Reset();g_settingsClockPrimed=false;
+}
+
+bool FlushRepentogonImGuiSettings() noexcept {
+    const auto report=[](Status status) noexcept {
+        g_settingsTimer.Completed(status.ok());
+        if(!status.ok()&&status.code()!=StatusCode::Unsupported) {
+            char error[96]{};const int size=std::snprintf(error,sizeof(error),"ImGui settings persistence failed (status %u)",static_cast<unsigned>(status.code()));
+            if(size>0)LuaRuntime::RecordLuaErrorText(error,std::min(static_cast<std::size_t>(size),sizeof(error)-1));
+        }
+        return status.ok();
+    };
+    auto* storage=SessionSaveFilePort();const auto loaded=g_windowSettings.Load(storage);
+    if(!loaded.ok())return report(loaded);
+    for(std::size_t i=0;i<g_elementCount;++i) {
+        const auto changed=StageWindowGeometry(g_elements[i]);if(!changed.ok())return report(changed);
+    }
+    for(std::size_t i=0;i<g_reachedWindowCount;++i) {
+        const auto& reached=g_reachedWindows[i];if(!reached.persist)continue;
+        const auto changed=g_windowSettings.Put(reached.key,reached.geometry);if(!changed.ok())return report(changed);
+    }
+    std::size_t dockingBytes{};
+    if(!g_docking.WriteIni(g_dockIniScratch.data(),g_dockIniScratch.size(),dockingBytes,
+        [](std::uint32_t key){return imgui_settings::WindowId("#TAB",key);}))return report(Status{StatusCode::CapacityExceeded});
+    const auto docking=g_windowSettings.SetDocking({g_dockIniScratch.data(),dockingBytes});if(!docking.ok())return report(docking);
+    const auto flushed=g_windowSettings.Flush(storage);
+    if(flushed.ok())static_cast<void>(g_docking.TakeDirty());
+    return report(flushed);
 }
 
 void SetRepentogonImGuiVisible(bool visible) noexcept {
+    if(g_visible&&!visible)static_cast<void>(FlushRepentogonImGuiSettings());
+    if(!g_visible&&visible)g_mouseWheelPrimed=false;
     g_visible = visible;
     if (visible) {
         if (ValidElement(g_openWindow)) {
@@ -2652,7 +3331,7 @@ void SetRepentogonImGuiVisible(bool visible) noexcept {
 }
 
 bool RepentogonImGuiNeedsRender() noexcept {
-    return g_state&&(g_visible||g_pinnedWindows!=0||g_visibilityDirty);
+    return g_state&&(g_visible||g_pinnedWindows!=0||g_visibilityDirty||g_settingsTimer.Pending());
 }
 
 bool RepentogonImGuiVisible() noexcept {
@@ -2664,7 +3343,47 @@ bool RepentogonImGuiAvailable() noexcept {
 }
 
 bool UpdateRepentogonImGui(const ImGuiInputFrame& input) noexcept {
+    if(g_clockReader)AdvanceSettingsClock();
+#if defined(__SWITCH__)
+    else AdvanceSettingsClock();
+#else
+    else AdvanceSettings(input.elapsedMilliseconds);
+#endif
     DrainTextKeyboard();
+    UpdateNotificationLifetimes(input.elapsedMilliseconds);
+    const auto keys=g_visible&&g_keyReader?g_keyReader():imgui_input::Snapshot{};
+    g_dockShift=keys.Down(528)||keys.Down(532);
+    const bool ctrl=keys.Down(527)||keys.Down(531);
+    const auto* capture=ElementAt(g_selected);
+    const bool ctrlTab=ctrl&&keys.Down(512)&&!(capture&&capture->capturingKey);
+    const bool switching=ctrlTab&&!g_ctrlTabHeld;
+    if(switching) {
+        const int direction=(keys.Down(528)||keys.Down(532))?-1:1;
+        int cursor=g_openWindow;
+        for(std::size_t i=0;i<g_elementCount;++i) {
+            cursor=(cursor+direction+static_cast<int>(g_elementCount))%static_cast<int>(g_elementCount);
+            const auto& candidate=g_elements[static_cast<std::size_t>(cursor)];
+            if(candidate.active&&candidate.kind==ElementKind::Window&&candidate.parent<0&&candidate.visible&&!(candidate.windowFlags&NoNavFocus)) {FocusWindow(cursor);break;}
+        }
+        g_windowing=true;
+    }
+    g_ctrlTabHeld=ctrlTab;if(!ctrl)g_windowing=false;
+    if(switching)return true;
+    if(const auto* window=ElementAt(g_openWindow);window&&((WindowBits(g_openWindow)&NoNavInputs)||window->collapsed))return false;
+    if(g_visible)if(auto* e=ElementAt(g_selected);e&&e->capturingKey) {
+        const auto& raw=keys;
+        const bool controller=e->kind==ElementKind::InputController;
+        int chosen{};
+        for(int key=512;key<=imgui_input::kGamepadLast;++key)if(raw.Down(key)) {
+            if(key==imgui_input::kEscape){e->capturingKey=false;chosen=0;}
+            else if(key>=(controller?imgui_input::kGamepadFirst:512)&&key<=(controller?imgui_input::kGamepadLast:imgui_input::kKeyboardLast)) {
+                chosen=key;e->capturingKey=false;
+            }
+        }
+        if(chosen){e->intValue=chosen;InvokeCallback(*e,CallbackKind::Edited);}
+        return true;
+    }
+
     if(g_visible)if(auto* e=ElementAt(g_selected);e&&IsTextInput(e->kind)&&e->editingText) {
         if(input.back){e->editingText=false;e->extendingText=false;e->editor.CancelKeyboard();return true;}
         if(input.nextTab)e->extendingText=!e->extendingText;
@@ -2678,13 +3397,11 @@ bool UpdateRepentogonImGui(const ImGuiInputFrame& input) noexcept {
             if(!ValidElement(selected)||g_elements[static_cast<std::size_t>(selected)].generation!=generation||g_selected!=selected)return true;
         }
         if(input.accept)OpenTextKeyboard(*e);
-        UpdateNotificationLifetimes(input.elapsedMilliseconds);
         return input.back||input.nextTab||input.left||input.right||input.up||input.down||input.previousTab||input.accept;
     }
     if (!g_visible) {
         return false;
     }
-    UpdateNotificationLifetimes(input.elapsedMilliseconds);
     bool consumed = false;
 
     if (input.back) {
@@ -2692,7 +3409,7 @@ bool UpdateRepentogonImGui(const ImGuiInputFrame& input) noexcept {
             CloseOpenWindow();
             EnsureRootSelection();
         } else {
-            g_visible = false;
+            static_cast<void>(FlushRepentogonImGuiSettings());g_visible = false;
         }
         consumed = true;
     } else if (ValidElement(g_openWindow)) {
@@ -2717,6 +3434,7 @@ bool UpdateRepentogonImGui(const ImGuiInputFrame& input) noexcept {
             if (next >= 0) {
                 g_selected = next;
             }
+            if(auto* window=ElementAt(g_openWindow))window->scrollToSelection=true;
             consumed = true;
         }
         if (input.left) {
@@ -2745,6 +3463,9 @@ bool UpdateRepentogonImGui(const ImGuiInputFrame& input) noexcept {
     return consumed;
 }
 
+void SetRepentogonImGuiKeyReader(ImGuiKeyReader reader) noexcept {g_keyReader=reader;}
+void SetRepentogonImGuiClockReader(ImGuiClockReader reader) noexcept {g_clockReader=reader;g_settingsClockPrimed=false;}
+void SetRepentogonImGuiMouseReader(ImGuiMouseReader reader) noexcept {if(g_mouseReader!=reader){g_mouseReader=reader;g_mouseWheelPrimed=false;}}
 void SetRepentogonImGuiPointerReader(ImGuiPointerReader reader) noexcept {g_pointerReader=reader;}
 
 void SetRepentogonImGuiGraphicsPort(const ImGuiGraphicsPort* port) noexcept {
@@ -2758,40 +3479,163 @@ bool DrawRepentogonImGui(const ImGuiViewport& viewport) noexcept {
 
 bool DrawRepentogonImGui(const ImGuiViewport& viewport, const ImGuiDrawHooks& hooks) noexcept {
     if(!RepentogonImGuiNeedsRender()||viewport.width<=0||viewport.height<=0)return false;
+    AdvanceSettingsClock();
+    if(!g_visible&&!g_pinnedWindows&&!g_visibilityDirty)return false;
     const auto stackTop=lua_gettop(g_state);
     if(hooks.drawText==nullptr&&stackTop!=0)return false;
-    g_framePointer=ReadImGuiPointer();
-    g_metrics.lastCallbackCalls=0;g_metrics.lastTextCommands=0;
     const auto started=RuntimePerfTick();
+    g_screenViewport=viewport;
+    g_framePointer=ReadImGuiPointer();
+    if(g_mouseReader&&!g_pointerReader) {
+        if(g_mouseWheelPrimed&&g_usingMouse) {
+            g_framePointer.wheelX=static_cast<float>(g_readMouse.wheelX-g_mouseWheelX);
+            g_framePointer.wheelY=static_cast<float>(g_readMouse.wheelY-g_mouseWheelY);
+        }
+        g_mouseWheelX=g_readMouse.wheelX;g_mouseWheelY=g_readMouse.wheelY;g_mouseWheelPrimed=true;
+    }
+    g_pointerEdge=g_framePointer.valid&&g_framePointer.pressed&&!g_pointerHeld;
+    if(g_pointerEdge)g_framePointer.doubleClicked=g_clickTracker.Observe(started,RuntimePerfTicksPerSecond(),
+        g_framePointer.x,g_framePointer.y,6*std::max(viewport.scale,0.25F))||g_framePointer.doubleClicked;
+    const bool released=g_pointerHeld&&(!g_framePointer.valid||!g_framePointer.pressed);
+    g_pointerHeld=g_framePointer.valid&&g_framePointer.pressed;
+    docking_ui::Sync(std::max(viewport.scale,0.25F));
+    docking_ui::RefreshOrder();
+    docking_ui::Input(std::max(viewport.scale,0.25F),released);
+    docking_ui::RefreshOrder();
+    g_pointerWindow=g_framePointer.valid?docking_ui::FrontWindow(g_framePointer.x,g_framePointer.y):-1;
+    g_wheelWindow=g_pointerWindow;
+    std::size_t wheelDepth{};
+    for(std::size_t i=0;i<g_elementCount;++i) {
+        const auto& window=g_elements[i];const auto& box=window.lastArea;
+        if(!window.active||window.kind!=ElementKind::Window||window.parent<0||!window.evaluatedVisible||
+           RootWindow(static_cast<int>(i))!=g_pointerWindow||(WindowBits(static_cast<int>(i))&NoMouseInputs)||!Hit(box.x,box.y,box.width,box.height))continue;
+        std::size_t depth{};auto parent=window.parent;
+        while(ValidElement(parent)&&depth<kMaxElements){++depth;parent=g_elements[static_cast<std::size_t>(parent)].parent;}
+        if(depth>wheelDepth){g_wheelWindow=static_cast<int>(i);wheelDepth=depth;}
+    }
+    while(ValidElement(g_wheelWindow)&&(WindowBits(g_wheelWindow)&NoScrollWithMouse)) {
+        const auto& window=g_elements[static_cast<std::size_t>(g_wheelWindow)];
+        if(window.parent<0||(window.windowFlags&NoScrollbar)){g_wheelWindow=-1;break;}
+        g_wheelWindow=window.parent;
+        while(ValidElement(g_wheelWindow)&&g_elements[static_cast<std::size_t>(g_wheelWindow)].kind!=ElementKind::Window)
+            g_wheelWindow=g_elements[static_cast<std::size_t>(g_wheelWindow)].parent;
+    }
+    g_metrics.lastCallbackCalls=0;g_metrics.lastTextCommands=0;
+    g_focusedRenderWindow=RootWindow(g_openWindow);
     const auto savedWindow=g_openWindow,savedTab=g_activeTabIndex,savedSelection=g_selected;
     const auto savedGeneration=ValidElement(savedWindow)?g_elements[static_cast<std::size_t>(savedWindow)].generation:0;
     if(auto* focused=ElementAt(savedWindow)){focused->windowTab=savedTab;focused->windowSelection=savedSelection;}
     g_renderingWindows=true;g_pendingFocus=-2;g_visibilityDirty=false;
+    // PC submits root PreRender/Begin in creation order, while final draw-list
+    // composition uses focus order. Consume root callback flags before hiding
+    // any dock-tab body, so an earlier tab can become visible in this frame.
+    std::array<std::uint64_t,kMaxElements> rootCallbacks{};
+    for(std::size_t i=0;i<g_elementCount&&i<g_elements.size();++i) {
+        auto& root=g_elements[i];
+        if(!root.active||root.kind!=ElementKind::Window||root.parent>=0||!root.visible||(!g_visible&&!root.pinned))continue;
+        g_openWindow=static_cast<int>(i);g_activeTabIndex=root.windowTab;g_selected=root.windowSelection;
+        rootCallbacks[i]=root.generation;InvokeCallback(root,CallbackKind::Render);
+    }
+    docking_ui::Sync(std::max(viewport.scale,0.25F),false);
+    docking_ui::RefreshOrder();
+    g_openWindow=ValidElement(savedWindow)&&g_elements[static_cast<std::size_t>(savedWindow)].generation==savedGeneration?savedWindow:-1;
+    g_activeTabIndex=savedTab;g_selected=savedSelection;
     bool drawn=false;std::uint32_t commands{};std::size_t visibleOrdinal{};
+    if(g_windowing)GraphicRect(viewport,viewport.x,viewport.y,viewport.width,viewport.height,
+        GraphicColor(savedWindow,color_slot::NavWindowingDimBg,{0,0,0,0}));
+    std::array<std::size_t,kMaxElements> order{};std::size_t windowCount{};
+    for(std::size_t i=0;i<g_elementCount&&i<g_elements.size()&&windowCount<order.size();++i)
+        if(g_elements[i].active&&g_elements[i].kind==ElementKind::Window&&g_elements[i].parent<0)order[windowCount++]=i;
+    for(std::size_t i=1;i<windowCount;++i) {
+        const auto index=order[i];auto j=i;
+        while(j&&docking_ui::Order(order[j-1])>docking_ui::Order(index)){order[j]=order[j-1];--j;}
+        order[j]=index;
+    }
     if(g_visible&&!ValidElement(savedWindow)) {
         const auto frame=BuildFrame(viewport);drawn=DrawFrame(viewport,frame,hooks);commands+=g_metrics.lastTextCommands;
     }
-    for(std::size_t index=0;index<g_elementCount;++index) {
+    for(std::size_t ordinal=0;ordinal<windowCount;++ordinal) {
+        const auto index=order[ordinal];if(index>=g_elements.size())continue;
         auto& initial=g_elements[index];
-        if(!initial.active||initial.kind!=ElementKind::Window)continue;
+        if(!initial.active||initial.kind!=ElementKind::Window||initial.parent>=0)continue;
         initial.evaluatedVisible=initial.visible;
         if(!initial.evaluatedVisible||(!g_visible&&!initial.pinned))continue;
         const auto generation=initial.generation;
+        const bool rootCallbackDone=rootCallbacks[index]==generation;
         g_openWindow=static_cast<int>(index);g_activeTabIndex=initial.windowTab;g_selected=initial.windowSelection;
-        InvokeRenderCallbacks();
+        const bool hiddenDockTab=g_docking.Docked(static_cast<int>(index))&&!g_docking.Presented(static_cast<int>(index));
+        if(hiddenDockTab) {
+            if(!rootCallbackDone)InvokeCallback(initial,CallbackKind::Render);
+            if(initial.active&&initial.generation==generation&&(initial.windowFlags&NoDocking)) {
+                g_docking.Detach(static_cast<int>(index));docking_ui::Adopt(static_cast<int>(index),g_docking.Area(static_cast<int>(index)));
+            }
+        }
+        if(hiddenDockTab&&g_docking.Docked(static_cast<int>(index))&&!g_docking.Presented(static_cast<int>(index))) {
+            if(initial.active&&initial.generation==generation) {
+                const auto area=g_docking.Area(static_cast<int>(index));docking_ui::Adopt(static_cast<int>(index),area);
+                ObserveSettingsGeometry(initial,{area.x,area.y,area.width,area.height,viewport.scale},WindowBits(static_cast<int>(index)));
+                initial.appeared=true;
+            }
+            continue;
+        }
+        InvokeRenderCallbacks(!rootCallbackDone&&!hiddenDockTab);
         if(!ValidElement(static_cast<int>(index))||g_elements[index].generation!=generation)continue;
         auto& window=g_elements[index];g_openWindow=static_cast<int>(index);
+        if(g_docking.Docked(static_cast<int>(index))&&(window.windowFlags&NoDocking)) {
+            g_docking.Detach(static_cast<int>(index));docking_ui::Adopt(static_cast<int>(index),g_docking.Area(static_cast<int>(index)));
+        }
+        const bool firstUse=!window.appeared;
+        if(firstUse) {
+            const auto* saved=ReachedWindowGeometry(window.settingsKey);
+            window.windowX=saved?static_cast<float>(saved->x):viewport.x+60;
+            window.windowY=saved?static_cast<float>(saved->y):viewport.y+60;window.positionSet=true;
+            window.width=saved?static_cast<float>(saved->width):300;
+            window.height=saved?static_cast<float>(saved->height):100;
+            window.sizeRequested=true;window.autoFitFrames=0;
+            window.collapsed=saved&&saved->collapsed;
+            window.appeared=true;
+        }
+        if(!firstUse&&(WindowBits(static_cast<int>(index))&(NoTitleBar|NoCollapse)))window.collapsed=false;
         auto area=viewport;
         area.x=window.positionSet?window.windowX:viewport.x+static_cast<float>(visibleOrdinal)*20.0F;
         area.y=window.positionSet?window.windowY:viewport.y+static_cast<float>(visibleOrdinal)*20.0F;
+        if(!window.positionSet){window.windowX=area.x;window.windowY=area.y;window.positionSet=true;}
         ApplyWindowSize(window,area);
+        if(g_docking.Chrome(static_cast<int>(index))) {
+            const auto docked=g_docking.Area(static_cast<int>(index));docking_ui::Adopt(static_cast<int>(index),docked);
+            area.x=docked.x;area.y=docked.y;area.width=docked.width;area.height=docked.height;
+        }
+        InteractWindow(window,area,std::max(area.scale,0.25F));
+        // PC consumes explicit setters only inside WindowBeginEx's open branch,
+        // after restore/auto-size and native title-bar interaction.
+        if(firstUse||!window.collapsed) {
+            if(window.positionRequested) {
+                area.x=window.windowX=std::trunc(window.requestedX);area.y=window.windowY=std::trunc(window.requestedY);
+                window.positionSet=true;window.positionRequested=false;
+            }
+            if(window.sizePending) {
+                if(window.width>0)window.autoWidth=window.width;
+                if(window.height>0)window.autoHeight=window.height;
+                window.width=std::trunc(window.requestedWidth);window.height=std::trunc(window.requestedHeight);
+                window.sizeRequested=true;window.autoFitFrames=2;
+                auto requestedArea=viewport;requestedArea.x=area.x;requestedArea.y=area.y;
+                ApplyWindowSize(window,requestedArea,true);area.width=requestedArea.width;area.height=requestedArea.height;
+                window.sizePending=false;
+            }
+        }
         ++visibleOrdinal;
         const auto frame=BuildFrame(area, !drawn);drawn=DrawFrame(area,frame,hooks)||drawn;commands+=g_metrics.lastTextCommands;
+        docking_ui::DrawWindow(static_cast<int>(index),viewport,hooks,std::max(viewport.scale,0.25F));
+        g_docking.Observe(static_cast<int>(index),{area.x,area.y,area.width,area.height});
         window.windowTab=g_activeTabIndex;window.windowSelection=g_selected;
     }
+    docking_ui::DrawPreview(viewport,hooks,std::max(viewport.scale,0.25F));
+    if(g_docking.TakeDirty())MarkSettingsDirty();
     g_renderingWindows=false;
     const auto validSaved=ValidElement(savedWindow)&&g_elements[static_cast<std::size_t>(savedWindow)].generation==savedGeneration;
-    g_openWindow=validSaved?savedWindow:-1;g_activeTabIndex=validSaved?savedTab:0;g_selected=validSaved?savedSelection:-1;
+    g_openWindow=validSaved?savedWindow:-1;
+    g_activeTabIndex=validSaved?g_elements[static_cast<std::size_t>(savedWindow)].windowTab:0;
+    g_selected=validSaved?g_elements[static_cast<std::size_t>(savedWindow)].windowSelection:-1;
     if(g_pendingFocus!=-2) {
         const auto validPending=ValidElement(g_pendingFocus)&&g_elements[static_cast<std::size_t>(g_pendingFocus)].generation==g_pendingFocusGeneration;
         FocusWindow(validPending?g_pendingFocus:-1);g_pendingFocus=-2;

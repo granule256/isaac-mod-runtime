@@ -24,6 +24,8 @@ namespace isaac::runtime {
 // Keep the private owner independent of a Mod's replaceable public metatable.
 void BindModObjectHandle(lua_State* state, int object, int handle);
 [[nodiscard]] std::uint32_t ModObjectOwner(lua_State* state, int object) noexcept;
+[[nodiscard]] bool ModObjectPersistenceNamespace(lua_State* state, int object,
+                                                std::uint64_t* value) noexcept;
 void RecordCallbackTableRegistration(std::uint32_t id) noexcept;
 
 // --- 命名回调（PC 的"自定义回调名"）--------------------------------------------

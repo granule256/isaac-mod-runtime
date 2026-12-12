@@ -522,6 +522,13 @@ std::uint32_t ModObjectOwner(lua_State* state, int object) noexcept {
     const auto* handle = ModHandleFromObject(state, object);
     return handle != nullptr ? handle->ownerPacked : 0;
 }
+bool ModObjectPersistenceNamespace(lua_State* state, int object,
+                                   std::uint64_t* value) noexcept {
+    const auto* handle = ModHandleFromObject(state, object);
+    if (!handle || !value) return false;
+    *value = handle->persistenceNamespace;
+    return true;
+}
 void RecordCallbackTableRegistration(std::uint32_t id) noexcept {
     LuaRuntime::RecordCallbackRegistration(id,HasDispatchSite(id));
 }

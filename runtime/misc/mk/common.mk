@@ -302,6 +302,9 @@ ifneq ($(wildcard $(ROOT_SOURCE)/netplay_account_transport.cpp),)
 CPPFILES += netplay_account_transport.cpp
 endif
 CPPFILES += repentogon_custom_cache_helper.cpp repentogon_custom_cache_native_api.cpp repentogon_custom_cache_runner.cpp
+ifneq ($(wildcard $(ROOT_SOURCE)/repentogon_grid_hurt_source_native.cpp),)
+CPPFILES += repentogon_grid_hurt_source_native.cpp
+endif
 ifeq ($(PERSISTENCE_TRACE),1)
 CPPFILES += persistence_trace.cpp
 CPPFILES += manager_update_hook_audit.cpp

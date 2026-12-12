@@ -25,7 +25,9 @@ inline bool ImageMatches(const std::uint8_t* image,std::size_t size)noexcept{
  if(!image||size<kFunction+kLength||size<0x68CF00||std::memcmp(image+0x40,kBuildId.data(),kBuildId.size()))return false;
  UseItemImageOverlay overlay{};
  if(const auto verifier=UseItemImageVerifierSlot();verifier&&!verifier(image,size,&overlay))return false;
- const std::array words{UseItemImageWord{overlay.source,overlay.original},overlay.additional[0],overlay.additional[1]};
+ std::array<UseItemImageWord,5> words{};
+ words[0]={overlay.source,overlay.original};
+ for(std::size_t i=0;i<overlay.additional.size();++i)words[i+1]=overlay.additional[i];
  for(std::size_t i=0;i<words.size();++i)if(words[i].source) {
   const auto source=words[i].source;
   if((source&3U)||source<kFunction||source>kFunction+kLength-4)return false;

@@ -1,4 +1,6 @@
 #include "interfaces/lua/repentogon_save_state_api.hpp"
+#include "interfaces/lua/repentogon_entity_state_data.hpp"
+#include "application/repentogon/entity_save_state_ids.hpp"
 
 #include "interfaces/lua/api100_native.hpp"
 #include "infrastructure/call/engine_call_access.hpp"
@@ -42,7 +44,8 @@ constexpr std::uintptr_t kEntitySaveStateI6 = 0x24;
 constexpr std::uintptr_t kEntitySaveStatePosition = 0x28;
 // Native pickup options index: save_entity 0x455350..0x455354 and
 // restore_entity 0x455930..0x455934. Slots use this same word for prize ID
-// (0x455480..0x455484, 0x455b58..0x455b60). No ESSM ID hijack is installed.
+// (0x455480..0x455484, 0x455b58..0x455b60). An installed ESSM port exposes
+// original words to Lua rather than its private ID and marker.
 constexpr std::uintptr_t kEntitySaveStateI7 = 0x30;
 constexpr std::uintptr_t kEntitySaveStateInitSeed = 0x34;
 constexpr std::uintptr_t kEntitySaveStateDropSeed = 0x38;
@@ -69,9 +72,8 @@ constexpr char kGridDescMetatable[] = "IsaacRuntime.GridEntityDescSaveState";
 // `std::vector<EntitySaveState>::assign(first, last)` on the pinned NRO.
 // The empty self-range is std::vector's own destroy-all path: its inline
 // EntitySaveState teardown decrements both SmartPointer references; any
-// reallocation remains on the game's native allocator path. This build has no
-// ESSM hijack listener subsystem, so there is no reachable ClearStates Lua
-// callback lifecycle to invoke before the native teardown.
+// reallocation remains on the game's native allocator path. An installed ESSM
+// native vector hook owns clearing tracked IDs before this teardown.
 constexpr std::uintptr_t kEntitySaveStateVectorAssignOffset = 0x360fdc;
 constexpr std::array<std::uint8_t, 16> kEntitySaveStateVectorAssignGuard = {
     0xfd, 0x7b, 0xba, 0xa9, 0xfc, 0x6f, 0x01, 0xa9,
@@ -246,7 +248,19 @@ std::uintptr_t EntityStateElement(lua_State* state) {
 
 template <std::uintptr_t Offset, class T = std::uint32_t>
 int GetEntityStateInteger(lua_State* state) {
-    lua_pushinteger(state, Read<T>(state, EntityStateElement(state), Offset,
+    const auto element = EntityStateElement(state);
+    if constexpr (Offset == kEntitySaveStateI7 || Offset == kEntitySaveStateGridSpawnIdx) {
+        save_state_ids::Words original{};
+        const auto status = RepentogonEntityStateOriginal(element, &original);
+        if (status == RepentogonEntityStateLookup::Invalid)
+            return luaL_error(state, "EntitiesSaveState tracking ID is no longer available");
+        if (status == RepentogonEntityStateLookup::Tracked) {
+            lua_pushinteger(state, Offset == kEntitySaveStateI7
+                ? static_cast<lua_Integer>(original.id) : original.marker);
+            return 1;
+        }
+    }
+    lua_pushinteger(state, Read<T>(state, element, Offset,
                                    "EntitiesSaveState field"));
     return 1;
 }
@@ -256,6 +270,18 @@ int SetEntityStateInteger(lua_State* state) {
     const auto element = EntityStateElement(state);
     const auto value = static_cast<std::uint32_t>(
         luaL_checkinteger(state, 2));
+    if constexpr (Offset == kEntitySaveStateI7) {
+        save_state_ids::Words original{};
+        const auto status = RepentogonEntityStateOriginal(element, &original);
+        if (status == RepentogonEntityStateLookup::Invalid)
+            return luaL_error(state, "EntitiesSaveState tracking ID is no longer available");
+        if (status == RepentogonEntityStateLookup::Tracked) {
+            original.id = value;
+            if (!RepentogonUpdateEntityStateOriginal(element, original))
+                return luaL_error(state, "EntitiesSaveState original fields are not writable");
+            return 0;
+        }
+    }
     Write(state, element, Offset, value, "EntitiesSaveState field");
     return 0;
 }

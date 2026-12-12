@@ -5,7 +5,7 @@ from . import test_support
 from .test_repentogon_imgui import DRIVER as BASE,SOURCE
 DRIVER=BASE.replace('    ResetRepentogonImGui(state);',r'''
  if(luaL_dostring(state,R"lua(
- ImGui.Reset();ImGui.CreateWindow('n','Numeric');ImGui.SetVisible('n',true);ImGui.Show()
+ ImGui.Reset();ImGui.CreateWindow('n','Numeric');ImGui.SetWindowSize('n',640,480);ImGui.SetWindowPosition('n',0,0);ImGui.SetVisible('n',true);ImGui.Show()
  edits={}
  ImGui.AddInputInteger('n','input','Input',function(v)edits.input=v end,5,2,10)
  ImGui.AddDragInteger('n','di','DragInt',function(v)edits.di=v end,2,0.5,0,3,'%03d')

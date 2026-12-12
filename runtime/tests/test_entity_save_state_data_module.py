@@ -29,6 +29,15 @@ static void Extensions(lua_State* state) noexcept {
  local loaded=make();assert(loaded.import('Alpha',{1,2},{10,11},json.decode(text),55))
  assert(loaded.getState(ma,10).value==17 and loaded.getState(ma,11).value==23)
  local before=loaded.getState(ma,10)
+ local packed=sm.exportText({1,2},55)
+ local aggregate=make();assert(aggregate.importText({1,2},{10,11},packed,55))
+ assert(aggregate.getState(ma,10).value==17 and aggregate.getState(ma,11).value==23)
+ local savedBefore=aggregate.getState(ma,10)
+ local invalid=json.decode(packed);invalid.Beta.checksum=56
+ savedBefore.value=999
+ assert(aggregate.importText({1,2},{10,11},json.encode(invalid),55))
+ assert(aggregate.getState(ma,10).value==17 and aggregate.getState(ma,10)~=savedBefore)
+ assert(not aggregate.importText({1,2},{10,11},'{',55))
  assert(loaded.import('Alpha',{1,2},{10,11},json.decode(text),56)==false and loaded.getState(ma,10)==before)
  local corrupt=json.decode(text);corrupt.data._links[1].bad=999
  assert(loaded.import('Alpha',{1,2},{10,11},corrupt,55)==false and loaded.getState(ma,10)==before)
@@ -40,6 +49,5 @@ static void Extensions(lua_State* state) noexcept {
  }else if(mode=="off"||mode=="none"){
         script+=''',1)
   with tempfile.TemporaryDirectory() as d:
-   folder=fixture.SOURCE.parent/'src/interfaces/lua'
-   binary=test_support.build_lua_harness(source_root=fixture.SOURCE,workdir=Path(d),harness_source=source,extra_sources=(folder/'entity_save_state_data_module.cpp',folder/'save_state_table_codec.cpp'))
+   binary=test_support.build_lua_harness(source_root=fixture.SOURCE,workdir=Path(d),harness_source=source)
    r=subprocess.run([str(binary),'entity_state_data'],capture_output=True,text=True);self.assertEqual(r.returncode,0,r.stdout+r.stderr)

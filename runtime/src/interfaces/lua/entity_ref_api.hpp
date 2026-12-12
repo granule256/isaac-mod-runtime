@@ -16,6 +16,8 @@ namespace isaac::runtime {
 // SpawnerType按signed32、SpawnerVariant按unsigned32。Lua两字段已补，旧Type/Variant排布纠正；
 // Native输入转发前0x30字节，不再只复制三处。完整原件见dist/apis600-20261016。
 // 构造前缀已静态验证，不等同于完整原生EntityRef引用树/销毁后地址复用已真机验收。
+// Lua拥有值通过uservalue持有创建时的EntityLifetimeToken；退役后getter与原生
+// 参数转换清除副本的Entity指针，保留标量/向量快照，不重新绑定同地址的新实体。
 //
 // ============================================================================
 // `EntityRef`：PC 的"实体引用"值类型

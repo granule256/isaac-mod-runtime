@@ -36,7 +36,7 @@ static void Scene(lua_State* state,bool multiline,std::string_view initial) {
 ImGui.Reset()
 ImGui.CreateMenu('text-menu','Text')
 ImGui.AddElement('text-menu','open-text',ImGuiElement.MenuItem,'Open')
-ImGui.CreateWindow('text-window','Text window')
+ImGui.CreateWindow('text-window','Text window');ImGui.SetWindowSize('text-window',600,500)
 ImGui.LinkWindowToElement('text-window','open-text')
 local function edited(value) assert(type(value)=='string');state.value=value;state.edits=state.edits+1 end
 if multiline then
@@ -163,7 +163,7 @@ state.replacementEdits=0
 local function build(callback,value)
  ImGui.CreateMenu('text-menu','Text')
  ImGui.AddElement('text-menu','open-text',ImGuiElement.MenuItem,'Open')
- ImGui.CreateWindow('text-window','Text window')
+ ImGui.CreateWindow('text-window','Text window');ImGui.SetWindowSize('text-window',600,500)
  ImGui.LinkWindowToElement('text-window','open-text')
  ImGui.AddInputTextMultiline('text-window','field','Field',callback,value,3)
  ImGui.Show()

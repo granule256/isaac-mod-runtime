@@ -30,5 +30,5 @@ class SaveStateTableCodecTests(unittest.TestCase):
  }else if(mode=="off"||mode=="none"){
         script+=''',1)
   with tempfile.TemporaryDirectory() as d:
-   binary=test_support.build_lua_harness(source_root=fixture.SOURCE,workdir=Path(d),harness_source=source,extra_sources=(fixture.SOURCE.parent/'src/interfaces/lua/save_state_table_codec.cpp',))
+   binary=test_support.build_lua_harness(source_root=fixture.SOURCE,workdir=Path(d),harness_source=source)
    r=subprocess.run([str(binary),'table_codec'],capture_output=True,text=True);self.assertEqual(r.returncode,0,r.stdout+r.stderr)
