@@ -6,6 +6,14 @@
 
 namespace isaac::runtime {
 namespace {
+// First access can occur inside Menu_Stats::Render on Switch. Initialize with
+// the module so that path never enters the C++ local-static guard.
+AchievementState sessionAchievements;
+// XML source identifiers cannot contain this control byte.
+constexpr std::string_view kOnlineSource = "\x1f" "Repentance+";
+ISaveFilePort* onlineFiles{};
+unsigned onlineSlot{};
+unsigned onlineRevision{};
 constexpr std::string_view kHeader = "ISACH1\n";
 constexpr std::size_t kMaximumBytes = 1024U * 1024U;
 std::string Key(std::string_view name, std::string_view source) {
@@ -38,7 +46,7 @@ Status AchievementState::Load(ISaveFilePort* files) noexcept {
     auto result = files->GetSaveSlot(&slot);
     if (!result.ok()) return result;
     if (slot > 3) return Status{StatusCode::InvalidState};
-    if (slot == 0) slot = 1; // Upstream also uses slot 1 before selection.
+    if (slot == 0) slot = files == onlineFiles ? onlineSlot : 1; // Upstream also uses slot 1 before selection.
     if (loaded_ && files_ == files && slot_ == slot) return status_;
     Reset();
     files_ = files;
@@ -114,6 +122,65 @@ Status AchievementState::Unlock(ISaveFilePort* files, std::string_view name,
     unlocked_.insert(key);
     *changed = true;
     return Status::Ok();
+}
+
+AchievementState& SessionAchievementState() noexcept {
+    return sessionAchievements;
+}
+
+bool BindOnlineAchievementSlot(unsigned slot) noexcept {
+    ReleaseOnlineAchievementSlot();
+    auto* files = SessionSaveFilePort();
+    unsigned current{};
+    if (!files || slot < 1 || slot > 3 || !files->GetSaveSlot(&current).ok() || current != slot)
+        return false;
+    onlineFiles = files;
+    onlineSlot = slot;
+    return true;
+}
+
+void ReleaseOnlineAchievementSlot() noexcept {
+    onlineFiles = nullptr;
+    onlineSlot = 0;
+}
+
+unsigned OnlineSecretRevision() noexcept { return onlineRevision; }
+
+Status ReadOnlineSecret(int id, bool* unlocked) noexcept {
+    if (id < kFirstOnlineSecret || id > 640) return Status{StatusCode::InvalidArgument};
+    auto* files = SessionSaveFilePort();
+    unsigned current{};
+    if (!files || !files->GetSaveSlot(&current).ok() || current > 3 ||
+        (!current && (!onlineSlot || files != onlineFiles))) return Status{StatusCode::InvalidState};
+    auto& state = SessionAchievementState();
+    auto status = state.Unlocked(files, kOnlineSecretNames[id - kFirstOnlineSecret], kOnlineSource, unlocked);
+    // Winning also proves participation. Store that pair with one durable write.
+    if (status.ok() && id == 638 && !*unlocked)
+        return state.Unlocked(files, kOnlineSecretNames[1], kOnlineSource, unlocked);
+    return status;
+}
+
+Status RecordOnlineEnding(unsigned slot, OnlineEndingKind kind, int ending) noexcept {
+    auto* files = SessionSaveFilePort();
+    unsigned current{};
+    if (!files || files != onlineFiles || slot != onlineSlot || !slot ||
+        !files->GetSaveSlot(&current).ok() || (current != 0 && current != slot))
+        return Status{StatusCode::InvalidState};
+    unsigned index{};
+    if (kind == OnlineEndingKind::FormalDaily) {
+        if (ending == 1) return Status::Ok();
+        index = 2;
+    } else {
+        if (ending < 1 || ending > 14) return Status::Ok();
+        index = ending == 1 ? 0 : 1;
+    }
+    bool unlocked{};
+    const auto prior = ReadOnlineSecret(kFirstOnlineSecret + index, &unlocked);
+    if (!prior.ok() || unlocked) return prior;
+    bool changed{};
+    auto result = SessionAchievementState().Unlock(files, kOnlineSecretNames[index], kOnlineSource, &changed);
+    if (changed) ++onlineRevision;
+    return result;
 }
 
 } // namespace isaac::runtime

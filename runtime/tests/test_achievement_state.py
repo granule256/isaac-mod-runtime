@@ -30,6 +30,39 @@ struct Files:ISaveFilePort {
 };
 int main(){
  Files files;AchievementState state;bool value=true;
+ {
+  SetSessionSaveFilePort(&files);
+  assert(BindOnlineAchievementSlot(2));
+  files.slot=0;
+  assert(RecordOnlineEnding(2, OnlineEndingKind::Ordinary, 1).ok());
+  assert(files.data.count("repentogon-achievements-2.dat")==1);
+  assert(files.data.count("repentogon-achievements-1.dat")==0);
+  assert(ReadOnlineSecret(638,&value).ok()&&value);
+  assert(ReadOnlineSecret(639,&value).ok()&&!value);
+  assert(ReadOnlineSecret(640,&value).ok()&&!value);
+  assert(RecordOnlineEnding(2, OnlineEndingKind::Ordinary, 14).ok());
+  assert(RecordOnlineEnding(2, OnlineEndingKind::FormalDaily, 1).ok());
+  assert(ReadOnlineSecret(640,&value).ok()&&!value);
+  auto writes=files.writes;
+  assert(RecordOnlineEnding(2, OnlineEndingKind::Ordinary, 2).ok()&&files.writes==writes);
+  files.slot=3;
+  assert(!RecordOnlineEnding(2,OnlineEndingKind::Ordinary,2).ok());
+  assert(!RecordOnlineEnding(3,OnlineEndingKind::FormalDaily,2).ok());
+  Files replacement;replacement.slot=0;SetSessionSaveFilePort(&replacement);
+  assert(!RecordOnlineEnding(2,OnlineEndingKind::Ordinary,2).ok()&&replacement.data.empty());
+  SetSessionSaveFilePort(&files);
+  ReleaseOnlineAchievementSlot();
+  assert(BindOnlineAchievementSlot(3));
+  assert(RecordOnlineEnding(3,OnlineEndingKind::FormalDaily,2).ok());
+  assert(ReadOnlineSecret(640,&value).ok()&&value);
+  assert(ReadOnlineSecret(638,&value).ok()&&!value);
+  assert(ReadOnlineSecret(639,&value).ok()&&!value);
+  ReleaseOnlineAchievementSlot();files.slot=2; SessionAchievementState().Reset();
+  assert(ReadOnlineSecret(639,&value).ok()&&value);
+  assert(ReadOnlineSecret(640,&value).ok()&&!value);
+  SetSessionSaveFilePort(nullptr);SessionAchievementState().Reset();
+  files=Files{};
+ }
  assert(state.Unlocked(&files,"First","ModA",&value).ok()&&!value);
  const auto reads=files.reads;
  for(int i=0;i<1000;++i)assert(state.Unlocked(&files,"First","ModA",&value).ok()&&!value);
@@ -55,6 +88,15 @@ int main(){
 
 
 class AchievementStateTests(unittest.TestCase):
+    def test_first_secrets_render_needs_no_local_static_guard(self):
+        with tempfile.TemporaryDirectory() as folder:
+            obj = Path(folder) / 'achievement_state.o'
+            subprocess.run(['c++', '-std=c++17', '-Os', '-I', str(ROOT / 'src'),
+                            '-c', str(ROOT / 'src/application/repentogon/achievement_state.cpp'),
+                            '-o', str(obj)], check=True)
+            symbols = subprocess.check_output(['nm', '-u', str(obj)], text=True)
+            self.assertNotIn('__cxa_guard_release', symbols)
+
     def test_slot_profile_reload_failures_and_cached_queries(self):
         with tempfile.TemporaryDirectory(prefix='achievement-state-') as folder:
             folder = Path(folder)

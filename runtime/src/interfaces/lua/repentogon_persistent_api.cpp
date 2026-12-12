@@ -31,7 +31,6 @@ constexpr std::uint32_t kPersistentGameDataCounterOffset = 0x2a8;
 constexpr std::uint32_t kPersistentGameDataCollectionOffset = 0xa68;
 constexpr std::uint32_t kEventCounterMax = 522;
 constexpr std::uint32_t kCollectibleMax = 732;
-AchievementState g_Achievements;
 completion_achievements::Tracker g_CompletionTracker;
 lua_State* g_CompletionTrackerState{};
 char g_CompletionPgdGetterKey;
@@ -142,7 +141,7 @@ int UnlockNativeAchievement(lua_State* state, std::uintptr_t object,
 int UnlockCustomAchievement(lua_State* state, int id,
                             const xml_data::XmlRecord& record) {
     bool unlocked{};
-    auto status = g_Achievements.Unlocked(SessionSaveFilePort(),
+    auto status = SessionAchievementState().Unlocked(SessionSaveFilePort(),
         Attribute(record, "name"), Attribute(record, "sourceid"), &unlocked);
     if (!status.ok()) return luaL_error(state, "Custom achievement state read failed (%d)",
                                         static_cast<int>(status.code()));
@@ -154,7 +153,7 @@ int UnlockCustomAchievement(lua_State* state, int id,
     const auto* hidden = record.FindAttribute("hidden");
     const bool visible = !hidden || hidden->value == "false";
     bool changed{};
-    status = g_Achievements.Unlock(SessionSaveFilePort(), Attribute(record, "name"),
+    status = SessionAchievementState().Unlock(SessionSaveFilePort(), Attribute(record, "name"),
                                    Attribute(record, "sourceid"), &changed);
     if (!status.ok()) return luaL_error(state, "Custom achievement state write failed (%d)",
                                         static_cast<int>(status.code()));
@@ -299,7 +298,7 @@ int UnlockTracked(lua_State* state) {
 completion_achievements::Port TrackerPort() noexcept {
     return {nullptr,[](void*,int id,bool* value) noexcept {
         const auto* record=xml_data::FindEntryById(xml_data::XmlNodeType::Achievement,id);
-        return record?g_Achievements.Unlocked(SessionSaveFilePort(),Attribute(*record,"name"),Attribute(*record,"sourceid"),value)
+        return record?SessionAchievementState().Unlocked(SessionSaveFilePort(),Attribute(*record,"name"),Attribute(*record,"sourceid"),value)
                      :Status{StatusCode::NotFound};
     },[](void*,int id) noexcept {
         auto* state=g_CompletionTrackerState;const int top=lua_gettop(state);
@@ -320,7 +319,7 @@ void TrackUnlockedAchievement(int id) noexcept {
 }
 
 void ResetRepentogonAchievementState() noexcept {
-    g_Achievements.Reset();
+    SessionAchievementState().Reset();
     g_CompletionTracker.Reset();g_CompletionTrackerState=nullptr;
     ResetRepentogonAchievementNotifications();
 }
@@ -350,6 +349,14 @@ void SetRepentogonAchievementNativeTestBindings(RepentogonAchievementNativeTestB
 int RepentogonPersistentGameDataUnlocked(lua_State* state) {
     const auto object = PersistentObject(state);
     const int id = static_cast<int>(luaL_checkinteger(state, 2));
+    if (id >= kFirstOnlineSecret && id <= 640) {
+        bool unlocked{};
+        const auto status = ReadOnlineSecret(id, &unlocked);
+        if (!status.ok()) return luaL_error(state, "Online achievement read failed (%d)",
+                                            static_cast<int>(status.code()));
+        lua_pushboolean(state, unlocked);
+        return 1;
+    }
     if (id < xml_data::kFirstCustomAchievementId) {
         const auto entry = api100_native::Resolve(state,
             {kPersistentGameDataUnlockedOffset, kPersistentGameDataUnlockedExpectedBytes.data()},
@@ -365,7 +372,7 @@ int RepentogonPersistentGameDataUnlocked(lua_State* state) {
     const auto* record = xml_data::FindEntryById(xml_data::XmlNodeType::Achievement, id);
     bool unlocked{};
     if (record) {
-        const auto status = g_Achievements.Unlocked(SessionSaveFilePort(),
+        const auto status = SessionAchievementState().Unlocked(SessionSaveFilePort(),
             Attribute(*record, "name"), Attribute(*record, "sourceid"), &unlocked);
         if (!status.ok()) return luaL_error(state, "Custom achievement state read failed (%d)",
                                             static_cast<int>(status.code()));

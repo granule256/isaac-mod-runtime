@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ports/save_file_port.hpp"
+#include <array>
 #include <string>
 #include <unordered_set>
 
@@ -23,5 +24,17 @@ private:
     Status status_{};
     std::unordered_set<std::string> unlocked_;
 };
+
+enum class OnlineEndingKind { Ordinary, FormalDaily };
+inline constexpr int kFirstOnlineSecret = 638;
+inline constexpr std::array<const char*, 3> kOnlineSecretNames{
+    "Play Online", "Win Online", "Win Online Daily"};
+
+[[nodiscard]] AchievementState& SessionAchievementState() noexcept;
+[[nodiscard]] bool BindOnlineAchievementSlot(unsigned slot) noexcept;
+void ReleaseOnlineAchievementSlot() noexcept;
+[[nodiscard]] unsigned OnlineSecretRevision() noexcept;
+[[nodiscard]] Status ReadOnlineSecret(int id, bool* unlocked) noexcept;
+[[nodiscard]] Status RecordOnlineEnding(unsigned slot, OnlineEndingKind kind, int ending) noexcept;
 
 } // namespace isaac::runtime

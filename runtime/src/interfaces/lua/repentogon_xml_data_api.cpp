@@ -1,3 +1,4 @@
+#include "application/repentogon/achievement_state.hpp"
 #include "interfaces/lua/repentogon_xml_data_api.hpp"
 #include "interfaces/lua/owner_binding.hpp"
 #include "program/xml_data_store.hpp"
@@ -96,7 +97,14 @@ int RepentogonIsaacGetGiantBookIdByName(lua_State* state) {
 }
 
 int RepentogonIsaacGetAchievementIdByName(lua_State* state) {
-    const auto* record = xml_data::FindAchievementByName(luaL_checkstring(state, 1));
+    const std::string_view name = luaL_checkstring(state, 1);
+    for (unsigned i = 0; i < kOnlineSecretNames.size(); ++i) {
+        if (name == kOnlineSecretNames[i]) {
+            lua_pushinteger(state, kFirstOnlineSecret + i);
+            return 1;
+        }
+    }
+    const auto* record = xml_data::FindAchievementByName(name.data());
     lua_pushinteger(state, record ? record->id : -1);
     return 1;
 }

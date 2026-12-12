@@ -66,7 +66,7 @@ class RepentogonPersistentTests(unittest.TestCase):
 static lua_State* observed;
 static void Capture(lua_State* L) noexcept {observed=L;}
 static unsigned nativeReads{},nativeWrites{};
-static bool NativeUnlocked(std::uintptr_t,int id) {++nativeReads;assert(id<641);return id==-1||id==2;}
+static bool NativeUnlocked(std::uintptr_t,int id) {++nativeReads;assert(id<=637);return id==-1||id==2;}
 static bool NativeTryUnlock(std::uintptr_t,int id) {++nativeWrites;assert(id==2);return true;}
 struct AchievementFiles:ISaveFilePort {
  unsigned slot=2;bool fail=false;
@@ -103,6 +103,11 @@ assert(not pcall(Isaac.GetAchievementIdByName,{}))
 assert(XMLData.GetEntryById(XMLNode.ACHIEVEMENT,id).sourceid=='ModA')
 local p=Isaac.GetPersistentGameData()
 assert(p:Unlocked(-1) and p:Unlocked(2) and not p:Unlocked(-2))
+for i, name in ipairs({'Play Online','Win Online','Win Online Daily'}) do
+ local n = 637 + i
+ assert(Isaac.GetAchievementIdByName(name) == n)
+ assert(not p:Unlocked(n) and not p:TryUnlock(n) and not p:Unlock(n))
+end
 local nativeSeen = 0
 local nativeMod = RegisterMod('native-achievement-callback-test', 1)
 nativeMod:AddCallback(1476, function(_, id)
