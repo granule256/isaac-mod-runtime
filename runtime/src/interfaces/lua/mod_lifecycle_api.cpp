@@ -8,6 +8,14 @@ extern "C" {
 namespace isaac::runtime {
 namespace {
 constexpr char kLoadedMods[] = "IsaacRuntime.LoadedModObjects";
+constexpr char kModIdentities[] = "IsaacRuntime.LoadedModIdentities";
+void PushIdentities(lua_State* state) {
+    lua_getfield(state,LUA_REGISTRYINDEX,kModIdentities);
+    if(lua_istable(state,-1))return;
+    lua_pop(state,1);lua_newtable(state);
+    lua_newtable(state);lua_pushliteral(state,"k");lua_setfield(state,-2,"__mode");lua_setmetatable(state,-2);
+    lua_pushvalue(state,-1);lua_setfield(state,LUA_REGISTRYINDEX,kModIdentities);
+}
 void PushRecords(lua_State* state) {
     lua_getfield(state,LUA_REGISTRYINDEX,kLoadedMods);
     if (lua_istable(state,-1)) return;
@@ -25,6 +33,16 @@ void TrackLoadedMod(lua_State* state,int mod,const char* root,bool embedded) {
     lua_pushstring(state,root?root:"");lua_rawseti(state,-2,2);
     lua_pushboolean(state,embedded);lua_rawseti(state,-2,3);
     lua_rawseti(state,-2,next);lua_pop(state,1);
+    PushIdentities(state);lua_pushvalue(state,mod);lua_pushstring(state,root?root:"");
+    lua_rawset(state,-3);lua_pop(state,1);
+}
+bool PushTrackedModIdentity(lua_State* state,int mod) {
+    mod=lua_absindex(state,mod);
+    lua_getfield(state,LUA_REGISTRYINDEX,kModIdentities);
+    if(!lua_istable(state,-1)){lua_pop(state,1);return false;}
+    lua_pushvalue(state,mod);lua_rawget(state,-2);lua_remove(state,-2);
+    if(lua_type(state,-1)==LUA_TSTRING)return true;
+    lua_pop(state,1);return false;
 }
 namespace {
 void CollectRecords(lua_State* state,int source,int pending,int keep,int seen,const char* root) {
@@ -67,6 +85,8 @@ int UnloadRecords(lua_State* state,const char* root) {
             if(lua_isnil(state,firstError))lua_copy(state,-1,firstError);
             lua_pop(state,1); // 保留失败Mod；PC_UnloadMod抛错时本来就不会执行它的后续清理。
         } else {
+            PushIdentities(state);lua_rawgeti(state,entry,1);lua_pushnil(state);
+            lua_rawset(state,-3);lua_pop(state,1);
             lua_rawgeti(state,entry,2);const auto* modRoot=lua_tostring(state,-1);
             if(modRoot&&*modRoot)RestorePressurePlateAnimationPins(state,modRoot);
             lua_pop(state,1);

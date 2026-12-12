@@ -241,14 +241,7 @@ int GridVectorIndex(lua_State* state) {
 }
 
 std::uintptr_t EntityStateElement(lua_State* state) {
-    if (!LuaRuntime::IsOnGameThread()) {
-        luaL_error(state, "REPENTOGON save-state access requires the game thread");
-    }
-    auto* handle = static_cast<EntityStateHandle*>(
-        luaL_checkudata(state, 1, kEntityStateMetatable));
-    luaL_argcheck(state, lua_rawlen(state, 1) == sizeof(EntityStateHandle),
-                  1, "invalid EntitiesSaveState view");
-    return LiveVectorElement(state, handle, "EntitiesSaveState");
+    return ResolveRepentogonEntitySaveState(state, 1);
 }
 
 template <std::uintptr_t Offset, class T = std::uint32_t>
@@ -552,6 +545,19 @@ void NewMetatable(lua_State* state, const char* name, lua_CFunction index,
 }
 
 }  // namespace
+
+std::uintptr_t ResolveRepentogonEntitySaveState(lua_State* state, int index) {
+    if (!LuaRuntime::IsOnGameThread()) {
+        luaL_error(state, "REPENTOGON save-state access requires the game thread");
+    }
+    index = lua_absindex(state, index);
+    auto* handle = static_cast<EntityStateHandle*>(
+        luaL_checkudata(state, index, kEntityStateMetatable));
+    luaL_argcheck(state,
+                  lua_rawlen(state, index) == sizeof(EntityStateHandle),
+                  index, "invalid EntitiesSaveState view");
+    return LiveVectorElement(state, handle, "EntitiesSaveState");
+}
 
 void RegisterRepentogonSaveStateViews(lua_State* state) {
     if (!state) return;
