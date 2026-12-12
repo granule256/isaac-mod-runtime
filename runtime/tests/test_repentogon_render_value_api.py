@@ -34,12 +34,20 @@ extern "C" {
 
 #include <array>
 #include <cstddef>
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
 
 using namespace isaac::runtime;
 
 using Vec = LuaRuntime::VectorHandle;
+namespace LuaRuntime {
+bool IsOnGameThread() noexcept {return true;}
+int ReportAndRecordLuaError(lua_State* state,const char* format,...) {
+    va_list args;va_start(args,format);lua_pushvfstring(state,format,args);va_end(args);
+    return lua_error(state);
+}
+}
 
 namespace isaac::runtime {
 
@@ -106,7 +114,7 @@ struct ExpectedApi {
     const char* name;
 };
 
-static constexpr std::array<ExpectedApi, 36> kExpectedApis{{
+static constexpr std::array<ExpectedApi, 41> kExpectedApis{{
     {0x0E031000, "Point", "Point"},
     {0x0E031001, "Point", "GetColor"},
     {0x0E031002, "Point", "GetIsWorldSpace"},
@@ -143,6 +151,11 @@ static constexpr std::array<ExpectedApi, 36> kExpectedApis{{
     {0x0E031033, "SourceQuad", "Copy"},
     {0x0E031034, "SourceQuad", "IsUVSpace"},
     {0x0E031035, "SourceQuad", "__tostring"},
+    {0x0E031036, "SourceQuad", "ConvertToPixelSpace"},
+    {0x0E031037, "SourceQuad", "ConvertToUVSpace"},
+    {0x0E031040, "Renderer", "LoadImage"},
+    {0x0E031041, "Image", "GetWidth"},
+    {0x0E031042, "Image", "GetHeight"},
 }};
 
 static void OpenVector(lua_State* state) {
@@ -475,7 +488,7 @@ class RepentogonRenderValueApiTests(unittest.TestCase):
                 includes=includes,
                 header_fingerprint=fingerprint,
             )
-            for source in (harness, API_SOURCE)
+            for source in (harness, API_SOURCE, API_SOURCE.with_name("repentogon_image_api.cpp"))
         ]
         objects += test_support.lua_harness_objects(SOURCE, workdir)
         cls.binary = workdir / "harness"

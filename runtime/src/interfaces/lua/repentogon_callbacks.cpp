@@ -1,4 +1,5 @@
 #include "interfaces/lua/repentogon_callbacks.hpp"
+#include "interfaces/lua/repentogon_trinket_api.hpp"
 #include "interfaces/lua/repentogon_item_custom_tags.hpp"
 #include "interfaces/lua/repentogon_pickup_loot_list.hpp"
 #include "interfaces/lua/repentogon_batch_challenge.hpp"
@@ -72,6 +73,13 @@ constexpr RepentogonCallbackBinding kCallbacks[]={
     {1010,"MC_POST_PLAYER_ADD_HEARTS"},
     {1011,"MC_POST_GRID_ROCK_DESTROY"},
     {1012,"MC_GRID_HURT_DAMAGE"},
+    {1017,"MC_PRE_GRID_HURT"},
+    {1018,"MC_POST_GRID_HURT"},
+    {1264,"MC_PRE_PLAYERHUD_TRINKET_RENDER"},
+    {1354,"MC_POST_PLAYER_REMOVE_CARD"},
+    {1355,"MC_POST_PLAYER_REMOVE_PILL"},
+    {1360,"MC_POST_PLAYER_DROP_CARD"},
+    {1361,"MC_POST_PLAYER_DROP_PILL"},
     {1020,"MC_HUD_UPDATE"},
     {1021,"MC_POST_HUD_UPDATE"},
     {1022,"MC_HUD_RENDER"},
@@ -145,6 +153,7 @@ constexpr RepentogonCallbackBinding kCallbacks[]={
     {1122,"MC_POST_SLOT_UPDATE"},
     {1123,"MC_PRE_SLOT_CREATE_EXPLOSION_DROPS"},
     {1124,"MC_POST_SLOT_CREATE_EXPLOSION_DROPS"},
+    {1130,"MC_PRE_DEVIL_APPLY_ITEMS"},
     {1131,"MC_PRE_DEVIL_APPLY_STAGE_PENALTY"},
     {1132,"MC_PRE_DEVIL_APPLY_SPECIAL_ITEMS"},
     {1133,"MC_POST_DEVIL_CALCULATE"},
@@ -168,6 +177,9 @@ constexpr RepentogonCallbackBinding kCallbacks[]={
     {1218,"MC_PRE_PAUSE_SCREEN_RENDER"},
     {1219,"MC_POST_PAUSE_SCREEN_RENDER"},
     {1224,"MC_EVALUATE_CUSTOM_CACHE"},
+    {1225,"MC_EVALUATE_FAMILIAR_MULTIPLIER"},
+    {1014,"MC_PRE_ADD_TRINKET"},
+    {1015,"MC_TRY_ADD_TO_BAG_OF_CRAFTING"},
     {1231,"MC_POST_PLAYER_COLLISION"},
     {1233,"MC_POST_TEAR_COLLISION"},
     {1235,"MC_POST_FAMILIAR_COLLISION"},
@@ -398,7 +410,7 @@ constexpr RepentogonCallbackBinding kCallbacks[]={
     {1495,"MC_POST_SHUFFLE_COSTUMES"},
 };
 constexpr auto kCallbackCount=sizeof(kCallbacks)/sizeof(kCallbacks[0]);
-static_assert(kCallbackCount==343);
+static_assert(kCallbackCount==354);
 constexpr RepentogonEnumBinding kEnums[]={
     {"AnimRenderFlags","GLITCH",1<<1},
     {"AnimRenderFlags","COLOROFFSET_CHAMPION",1<<4},
@@ -1204,6 +1216,8 @@ constexpr RepentogonApiBinding kApis[]={
       ApiMaturity::Experimental},RepentogonEntityPlayerGetFlippedForm},
     {{0x0E026004,ApiDomain::Isaac,"EntityPickup","IsBlind",{},0,ThreadAffinity::ManagedCallback,
       ApiMaturity::Experimental},RepentogonEntityPickupIsBlind},
+    {{0x0E026005,ApiDomain::Isaac,"EntityPlayer","AddSmeltedTrinket",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonPlayerAddSmeltedTrinket},
     {{0x05010007,ApiDomain::ItemPool,"ItemPool","GetNumItemPools",{},0,ThreadAffinity::ManagedCallback,
       ApiMaturity::Experimental},RepentogonItemPoolGetNumItemPools},
     {{0x05010008,ApiDomain::ItemPool,"ItemPool","GetCollectiblesFromPool",{},0,ThreadAffinity::ManagedCallback,
@@ -1507,6 +1521,10 @@ bool CallbackSpriteAlive(std::uintptr_t address) noexcept {
     return address&&HasSpriteValidator()&&g_NativePort->spriteAlive(address);
 }
 bool HasNativePort() noexcept { return g_ExtendedCallbackDelivery&&g_NativePort!=nullptr; }
+bool HasSmeltedTrinketPort() noexcept {return HasNativePort()&&g_NativePort->addSmeltedTrinket;}
+bool AddSmeltedTrinket(std::uintptr_t player,int id,bool first) {
+    return HasSmeltedTrinketPort()&&g_NativePort->addSmeltedTrinket(player,id,first);
+}
 // Catalog construction happens before the environment becomes active. Keep
 // availability separate so the OFF path cannot observe an active capability.
 bool HasNativePortAvailable() noexcept { return g_NativePort!=nullptr; }

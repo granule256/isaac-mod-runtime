@@ -4226,7 +4226,7 @@ struct CallbackArgument {
         Room,
         RoomDescriptor,
         LevelGenerator, LevelGeneratorRoom, BossPool, RoomConfig, GridDesc, Weapon, BackdropColor,
-        ItemConfig, Color, EngineString, LootList, MultiShotParams, TearParams,
+        ItemConfig, Color, EngineString, LootList, MultiShotParams, TearParams, IntegerList,
     };
     Kind kind;
     std::int64_t number;
@@ -4321,6 +4321,12 @@ struct CallbackArguments {
     void AddNativeView(CallbackArgument::Kind kind,std::uintptr_t value) noexcept {
         if(count>=kMaximum)return;
         auto& argument=items[count++];argument.kind=kind;argument.entity=value;
+    }
+    void AddIntegerList(const std::array<std::int8_t,8>& values,std::size_t length) noexcept {
+        if(count>=kMaximum)return;
+        auto& argument=items[count++];argument.kind=CallbackArgument::Kind::IntegerList;
+        argument.number=static_cast<std::int64_t>(length);
+        std::memcpy(argument.rngSnapshot.data(),values.data(),values.size());
     }
     void AddVector(float x, float y) noexcept {
         if (count >= kMaximum) {
@@ -4434,8 +4440,12 @@ bool ShouldIsolateListenerErrors(std::uint32_t id) noexcept {
 // traversal. Other selected IDs have no upstream type-check entry.
 void ValidateObservedExtensionReturn(lua_State* state,std::uint32_t id) {
     const bool render=id>=1080&&id<=1089;
-    if((id!=1026&&id!=1030&&!render)||!IsObservedExtension(id)||lua_isnil(state,-1))return;
+    if((id!=1017&&id!=1026&&id!=1030&&!render)||!IsObservedExtension(id)||lua_isnil(state,-1))return;
     if(lua_isboolean(state,-1))return;
+    if(id==1017) {
+        if(!lua_isinteger(state,-1))luaL_error(state,"bad callback return type (integer or boolean expected)");
+        return;
+    }
     if(render) {
         if(!isaac::runtime::TryVectorArgument(state,-1))luaL_error(state,"bad callback return type (boolean or Vector expected)");
         return;
@@ -4808,6 +4818,13 @@ private:
                     isaac::runtime::PushApi500RoomConfig(state,argument.entity,0);break;
                 case CallbackArgument::Kind::GridDesc:
                     isaac::runtime::PushApi500BorrowedGridDesc(state,argument.entity);break;
+                case CallbackArgument::Kind::IntegerList:
+                    lua_createtable(state,static_cast<int>(argument.number),0);
+                    for(std::int64_t i=0;i<argument.number;++i) {
+                        lua_pushinteger(state,static_cast<std::int8_t>(argument.rngSnapshot[static_cast<std::size_t>(i)]));
+                        lua_rawseti(state,-2,i+1);
+                    }
+                    break;
                 case CallbackArgument::Kind::BackdropColor:
                     color = static_cast<isaac::runtime::EngineColorMod*>(
                         isaac::runtime::engine_memory::AsObject(argument.entity));
@@ -5121,6 +5138,44 @@ void ParseRepentogonReturn(lua_State* state,void* opaque) {
     auto& context=*static_cast<RepentogonReturnContext*>(opaque);
     const auto& event=*context.event;
     const auto id=event.id;
+    if(id==1264) {
+        if(lua_isboolean(state,-1)) {
+            context.result.hasBoolean=true;
+            context.result.boolean=lua_toboolean(state,-1)!=0;
+        } else if(lua_istable(state,-1)) {
+            const int table=lua_absindex(state,-1);
+            lua_pushnil(state);
+            while(lua_next(state,table)) {
+                if(lua_type(state,-2)==LUA_TSTRING) {
+                    const char* key=lua_tostring(state,-2);
+                    if(lua_isuserdata(state,-1)) {
+                        if(std::strcmp(key,"Position")==0) {
+                            const auto* value=isaac::runtime::RequireVectorArgument(state,-1);
+                            context.result.hasOffset=true;context.result.offset={value->x,value->y};
+                        } else if(std::strcmp(key,"CropOffset")==0) {
+                            const auto* value=isaac::runtime::RequireVectorArgument(state,-1);
+                            if(event.outputVector)*event.outputVector={value->x,value->y};
+                        }
+                    } else if(std::strcmp(key,"Scale")==0&&lua_isnumber(state,-1)) {
+                        context.result.hasNumber=true;
+                        context.result.number=static_cast<float>(lua_tonumber(state,-1));
+                    }
+                }
+                lua_pop(state,1);
+            }
+        }
+        return;
+    }
+    if(id==1017) {
+        if(lua_isinteger(state,-1)) {
+            context.result.hasInteger=true;
+            context.result.integer=static_cast<std::int32_t>(lua_tointeger(state,-1));
+        } else if(lua_isboolean(state,-1)) {
+            context.result.hasBoolean=true;
+            context.result.boolean=lua_toboolean(state,-1)!=0;
+        }
+        return;
+    }
     if(id==1100||id==1192) {
         if(lua_istable(state,-1)) {
             auto& result=context.result;
@@ -5365,13 +5420,47 @@ void ParseRepentogonReturn(lua_State* state,void* opaque) {
         }
         return;
     }
+    if(id==1015) {
+        if(lua_isboolean(state,-1)) {
+            context.result.hasBoolean=true;context.result.boolean=lua_toboolean(state,-1)!=0;
+        } else if(lua_istable(state,-1)) {
+            context.result.hasTable=true;
+            const auto count=std::min<std::size_t>(8,lua_rawlen(state,-1));
+            for(std::size_t i=0;i<count;++i) {
+                lua_geti(state,-1,static_cast<lua_Integer>(i+1));
+                const auto value=luaL_checkinteger(state,-1);lua_pop(state,1);
+                if(value<=0||value>=30)break;
+                context.result.craftingPickups[i]=static_cast<std::int8_t>(value);
+            }
+        }
+        return;
+    }
+    if(id==1014) {
+        if(lua_isinteger(state,-1)) {
+            context.result.hasInteger=true;context.result.integer=static_cast<std::int32_t>(lua_tointeger(state,-1));
+        } else if(lua_isboolean(state,-1)) {
+            context.result.hasBoolean=true;context.result.boolean=lua_toboolean(state,-1)!=0;
+        } else if(lua_istable(state,-1)) {
+            context.result.hasTable=true;
+            lua_geti(state,-1,1);
+            if(lua_isinteger(state,-1)) {
+                context.result.hasInteger=true;context.result.integer=static_cast<std::int32_t>(lua_tointeger(state,-1));
+            }
+            lua_pop(state,1);lua_geti(state,-1,2);
+            if(lua_isboolean(state,-1)) {
+                context.result.hasBoolean=true;context.result.boolean=lua_toboolean(state,-1)!=0;
+            }
+            lua_pop(state,1);
+        }
+        return;
+    }
     if(id==1112||id==1190) {
         if(lua_isinteger(state,-1)){context.result.hasInteger=true;context.result.integer=static_cast<std::int32_t>(lua_tointeger(state,-1));}
         else if(lua_isboolean(state,-1)){context.result.hasBoolean=true;context.result.boolean=lua_toboolean(state,-1)!=0;}
         return;
     }
-    if(id==1113||id==1114||id==1115||id==1132||id==1133||id==1150) {
-        if(id!=1133&&!lua_isnumber(state,-1))return;
+    if(id==1113||id==1114||id==1115||id==1130||id==1132||id==1133||id==1150||id==1225) {
+        if(id!=1130&&id!=1133&&!lua_isnumber(state,-1))return;
         context.result.hasNumber=true;
         context.result.number=static_cast<float>(lua_tonumber(state,-1));
         return;
@@ -5521,6 +5610,14 @@ isaac::runtime::repentogon::Result DispatchRepentogonCallback(
                     case repentogon::NativeCallbackArgumentKind::GridDesc:
                         invoker.arguments.AddNativeView(CallbackArgument::Kind::GridDesc,argument.object);
                         break;
+                    case repentogon::NativeCallbackArgumentKind::IntegerList: {
+                        std::array<std::int8_t,8> values{};
+                        if(argument.integer<0||argument.integer>8||
+                           !isaac::runtime::engine_memory::ReadAt(argument.object,&values,
+                               isaac::runtime::engine_memory::EngineMemoryReadable))return {};
+                        invoker.arguments.AddIntegerList(values,static_cast<std::size_t>(argument.integer));
+                        break;
+                    }
                 }
             }
             break;
@@ -5848,6 +5945,11 @@ isaac::runtime::repentogon::Result DispatchRepentogonCallback(
                 invoker.arguments.AddInteger(static_cast<lua_Integer>(event.damageFlags));
                 invoker.arguments.AddFloat(event.number);
                 invoker.arguments.AddBoolean(event.low);
+            } else if(event.id==1017||event.id==1018) {
+                invoker.arguments.AddInteger(event.second);
+                // Switch Hurt(int) has no EntityRef argument. The pinned PC
+                // LuaCaller maps a null source pointer to nil, not EntityRef().
+                invoker.arguments.AddNil();
             }
             break;
         }

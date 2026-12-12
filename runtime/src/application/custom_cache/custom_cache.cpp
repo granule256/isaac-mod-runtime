@@ -57,6 +57,8 @@ void Store::Reset() {
     }
     // Like PC REPENTOGON, re-evaluate the coin cap when Deep Pockets changes.
     RegisterItemTags(ItemKind::Collectible, kDeepPockets, kMaxCoins);
+    RegisterItemTags(ItemKind::Collectible, 247, kFamiliarMultiplier);
+    RegisterItemTags(ItemKind::Collectible, 248, kFamiliarMultiplier);
 }
 
 void Store::ResetPlayers() noexcept {

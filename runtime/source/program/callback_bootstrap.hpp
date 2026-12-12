@@ -149,6 +149,18 @@ local function ApplyCollectibleOverride(result, id, charge, first, slot, data)
     if type(result[5])=="number" then data=result[5] end
     return id,charge,first,slot,data,true
 end
+local function ApplyTrinketOverride(ret,id,first,combined,lastType)
+    if type(ret)=="number" then
+        id,lastType=ret,ret
+        if combined then combined.Type=ret end
+    elseif type(ret)=="table" then
+        id=ret[1] or id
+        if ret[2]~=nil then first=ret[2] end
+        if combined then for key,value in pairs(ret) do combined[key]=value end
+        else combined=ret;combined[1]=combined[1] or id end
+    end
+    return id,first,combined,lastType
+end
 local function IsValue(value, name)
     local mt=type(value)=="userdata" and getmetatable(value)
     return type(mt)=="table" and (mt.__type==name or (name=="BitSet128" and mt==getmetatable(BitSet128).__class))
@@ -168,7 +180,10 @@ local function MakeExtensionRunner(invoke, nextMatching)
     return function(callbackId,param,...)
         local callbacks=Callbacks[callbackId]
         if not callbacks then return end
-        local noReturn=callbackId==1128 or callbackId==1003 or callbackId==1275 or callbackId==1276 or callbackId==1278
+        local noReturn=callbackId==1018 or callbackId==1128 or callbackId==1003 or callbackId==1275 or callbackId==1276 or callbackId==1278
+        local gridHurt=callbackId==1017
+        local hurtGrid,hurtDamage,hurtSource
+        if gridHurt then hurtGrid,hurtDamage,hurtSource=... end
         local bombDamage=callbackId==1291
         local tearEffects=callbackId==1277
         local tearTarget
@@ -202,6 +217,12 @@ local function MakeExtensionRunner(invoke, nextMatching)
         local cachePlayer,cacheTag,cacheValue
         if customCache then cachePlayer,cacheTag,cacheValue=... end
         local addCollectible=callbackId==1004
+        local addTrinket=callbackId==1014
+        local bagCrafting=callbackId==1015
+        local bagPlayer,bagPickup,bagValues
+        if bagCrafting then bagPlayer,bagPickup,bagValues=... end
+        local trinketPlayer,trinketId,trinketFirst,trinketCombined,trinketLastType
+        if addTrinket then trinketPlayer,trinketId,trinketFirst=... end
         local itemId,itemCharge,itemFirst,itemSlot,itemData,itemPlayer
         local itemOverridden=false
         if addCollectible then itemId,itemCharge,itemFirst,itemSlot,itemData,itemPlayer=... end
@@ -241,6 +262,7 @@ local function MakeExtensionRunner(invoke, nextMatching)
                     local version=mutations[callbackId] or 0
                     local result
                     if render then result,offset=InvokeRender(invoke,callbackId,entry,offset,...)
+                    elseif gridHurt then result=invoke(callbackId,entry,hurtGrid,hurtDamage,hurtSource)
                     elseif waveRoom then result=invoke(callbackId,entry,waveValue,waveSeed)
                     elseif activeCharge then result=invoke(callbackId,entry,chargeSlot,chargePlayer,chargeValue)
                     elseif maxCharge then result=invoke(callbackId,entry,maxItem,maxPlayer,maxVarData,maxValue)
@@ -252,13 +274,32 @@ local function MakeExtensionRunner(invoke, nextMatching)
                     elseif multiShot then result=invoke(callbackId,entry,shotPlayer,shotParams,shotWeapon)
                     elseif innateCount then result=invoke(callbackId,entry,innateValue,innatePlayer,innateItem,innateTrueOnly)
                     elseif customCache then result=invoke(callbackId,entry,cachePlayer,cacheTag,cacheValue)
+                    elseif bagCrafting then result=invoke(callbackId,entry,bagPlayer,bagPickup,bagValues)
+                    elseif addTrinket then result=invoke(callbackId,entry,trinketPlayer,trinketId,trinketFirst,select(4,...))
                     elseif addCollectible then result=invoke(callbackId,entry,itemId,itemCharge,itemFirst,itemSlot,itemData,itemPlayer)
                     else result=invoke(callbackId,entry,...) end
                     if death then
                         if not deathPlayer:IsDead() or not deathPlayer:Exists() then return end
                         if result==false then return false end
                     elseif not noReturn and result~=nil then
-                        if addCollectible then
+                        if gridHurt then
+                            if result==false then return false end
+                            if type(result)~="boolean" then hurtDamage=result end
+                        elseif bagCrafting then
+                            if result==false then return false end
+                            if type(result)=="table" then
+                                bagValues={}
+                                for i=1,8 do
+                                    local value=result[i]
+                                    if not value or value<=0 or value>29 then break end
+                                    bagValues[#bagValues+1]=value
+                                end
+                            end
+                        elseif addTrinket then
+                            if result==false then return false end
+                            trinketId,trinketFirst,trinketCombined,trinketLastType=
+                                ApplyTrinketOverride(result,trinketId,trinketFirst,trinketCombined,trinketLastType)
+                        elseif addCollectible then
                             if result==false then return false end
                             local changed
                             itemId,itemCharge,itemFirst,itemSlot,itemData,changed=ApplyCollectibleOverride(result,itemId,itemCharge,itemFirst,itemSlot,itemData)
@@ -301,6 +342,7 @@ local function MakeExtensionRunner(invoke, nextMatching)
                 if matched then
                     local result
                     if render then result,offset=InvokeRender(invoke,callbackId,entry,offset,...)
+                    elseif gridHurt then result=invoke(callbackId,entry,hurtGrid,hurtDamage,hurtSource)
                     elseif waveRoom then result=invoke(callbackId,entry,waveValue,waveSeed)
                     elseif activeCharge then result=invoke(callbackId,entry,chargeSlot,chargePlayer,chargeValue)
                     elseif maxCharge then result=invoke(callbackId,entry,maxItem,maxPlayer,maxVarData,maxValue)
@@ -312,13 +354,32 @@ local function MakeExtensionRunner(invoke, nextMatching)
                     elseif multiShot then result=invoke(callbackId,entry,shotPlayer,shotParams,shotWeapon)
                     elseif innateCount then result=invoke(callbackId,entry,innateValue,innatePlayer,innateItem,innateTrueOnly)
                     elseif customCache then result=invoke(callbackId,entry,cachePlayer,cacheTag,cacheValue)
+                    elseif bagCrafting then result=invoke(callbackId,entry,bagPlayer,bagPickup,bagValues)
+                    elseif addTrinket then result=invoke(callbackId,entry,trinketPlayer,trinketId,trinketFirst,select(4,...))
                     elseif addCollectible then result=invoke(callbackId,entry,itemId,itemCharge,itemFirst,itemSlot,itemData,itemPlayer)
                     else result=invoke(callbackId,entry,...) end
                     if death then
                         if not deathPlayer:IsDead() or not deathPlayer:Exists() then return end
                         if result==false then return false end
                     elseif not noReturn and result~=nil then
-                        if addCollectible then
+                        if gridHurt then
+                            if result==false then return false end
+                            if type(result)~="boolean" then hurtDamage=result end
+                        elseif bagCrafting then
+                            if result==false then return false end
+                            if type(result)=="table" then
+                                bagValues={}
+                                for i=1,8 do
+                                    local value=result[i]
+                                    if not value or value<=0 or value>29 then break end
+                                    bagValues[#bagValues+1]=value
+                                end
+                            end
+                        elseif addTrinket then
+                            if result==false then return false end
+                            trinketId,trinketFirst,trinketCombined,trinketLastType=
+                                ApplyTrinketOverride(result,trinketId,trinketFirst,trinketCombined,trinketLastType)
+                        elseif addCollectible then
                             if result==false then return false end
                             local changed
                             itemId,itemCharge,itemFirst,itemSlot,itemData,changed=ApplyCollectibleOverride(result,itemId,itemCharge,itemFirst,itemSlot,itemData)
@@ -345,6 +406,7 @@ local function MakeExtensionRunner(invoke, nextMatching)
             end
         end
         if bombDamage or bombEffects or tearEffects then return bombCombined end
+        if gridHurt then return hurtDamage end
         if render then return offset end
         if waveRoom then return waveValue end
         if activeCharge then return chargeValue end
@@ -354,6 +416,8 @@ local function MakeExtensionRunner(invoke, nextMatching)
         if multiShot then return shotParams end
         if innateCount then return innateValue end
         if customCache then return cacheValue end
+        if addTrinket then return trinketCombined or trinketLastType end
+        if bagCrafting then return bagValues end
         if itemOverridden then return {itemId,itemCharge,itemFirst,itemSlot,itemData} end
         if death then return true end
     end

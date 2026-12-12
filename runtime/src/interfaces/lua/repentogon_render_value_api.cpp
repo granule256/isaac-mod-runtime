@@ -4,6 +4,7 @@
 #include "interfaces/lua/color_api.hpp"
 #include "interfaces/lua/engine_color_mod.hpp"
 #include "interfaces/lua/repentogon_environment.hpp"
+#include "interfaces/lua/repentogon_image_api.hpp"
 #include "interfaces/lua/vector_api.hpp"
 #include "lua_object_handles.hpp"
 
@@ -478,6 +479,18 @@ int SourceQuadIsUVSpace(lua_State* state) {
     lua_pushboolean(state, CheckSourceQuad(state, 1)->uvSpace);
     return 1;
 }
+template<bool Pixel>
+int SourceQuadConvert(lua_State* state) {
+    auto* quad=CheckSourceQuad(state,1);
+    RequireRepentogonImage(state,2);
+    if(quad->uvSpace!=Pixel)return 0;
+    const auto width=static_cast<float>(RepentogonImageDimension(state,2,false));
+    const auto height=static_cast<float>(RepentogonImageDimension(state,2,true));
+    const auto x=Pixel?width:1.0F/width,y=Pixel?height:1.0F/height;
+    for(auto* corner:Corners(&quad->corners)){corner->x*=x;corner->y*=y;}
+    // The pinned PC SDK scales in place without changing the coordinate tag.
+    return 0;
+}
 
 int SourceQuadToString(lua_State* state) {
     const auto* quad = CheckSourceQuad(state, 1);
@@ -543,6 +556,8 @@ constexpr FunctionRow kSourceQuadFunctions[] = {
     {"NewFromRectangle", SourceQuadNewFromRectangle},
     {"Copy", SourceQuadCopy},
     {"IsUVSpace", SourceQuadIsUVSpace},
+    {"ConvertToPixelSpace", SourceQuadConvert<true>},
+    {"ConvertToUVSpace", SourceQuadConvert<false>},
     {"__tostring", SourceQuadToString},
 };
 
@@ -629,6 +644,11 @@ constexpr RepentogonApiBinding kApis[] = {
     MakeApi(0x0E031033, "SourceQuad", "Copy", SourceQuadCopy),
     MakeApi(0x0E031034, "SourceQuad", "IsUVSpace", SourceQuadIsUVSpace),
     MakeApi(0x0E031035, "SourceQuad", "__tostring", SourceQuadToString),
+    MakeApi(0x0E031036, "SourceQuad", "ConvertToPixelSpace", SourceQuadConvert<true>),
+    MakeApi(0x0E031037, "SourceQuad", "ConvertToUVSpace", SourceQuadConvert<false>),
+    MakeApi(0x0E031040, "Renderer", "LoadImage", RepentogonRendererLoadImage),
+    MakeApi(0x0E031041, "Image", "GetWidth", RepentogonImageGetWidth),
+    MakeApi(0x0E031042, "Image", "GetHeight", RepentogonImageGetHeight),
 };
 
 void RegisterQuad(lua_State* state, const char* metatable, const char* owner,
@@ -666,6 +686,7 @@ void RegisterQuad(lua_State* state, const char* metatable, const char* owner,
 
 int RegisterRepentogonRenderValueApi(lua_State* state) {
     if (state == nullptr) return 0;
+    RegisterRepentogonImageApi(state);
 
     luaL_newmetatable(state, kPointMetatable);
     const int pointMetatable = lua_absindex(state, -1);

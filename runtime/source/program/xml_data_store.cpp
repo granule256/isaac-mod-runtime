@@ -667,7 +667,61 @@ bool IsEntityCollisionCluster(int type) noexcept {
     return type < 10 || type >= 1000;
 }
 
+bool HasFamiliarIgnoreBffsTag(const XmlRecord& record) noexcept {
+    const auto* legacy=record.FindAttribute("familiarignorebffs");
+    if(legacy&&legacy->value=="true")return true;
+    const auto* attribute=record.FindAttribute("customtags");
+    if(!attribute)return false;
+    const std::string_view tags=attribute->value,wanted="familiarignorebffs";
+    for(std::size_t begin=0;begin<tags.size();) {
+        const auto end=tags.find(' ',begin);
+        const auto token=tags.substr(begin,end==std::string_view::npos?tags.size()-begin:end-begin);
+        bool equal=token.size()==wanted.size();
+        if(equal)for(std::size_t i=0;i<token.size();++i)
+            if(LowerAscii(token[i])!=wanted[i]){equal=false;break;}
+        if(equal)return true;
+        if(end==std::string_view::npos)break;
+        begin=end+1;
+    }
+    return false;
+}
+
+void ParseCraftingPickups(XmlRecord& record) noexcept {
+    const auto* attribute=record.FindAttribute("bagofcrafting");
+    if(!attribute)return;
+    struct Tag {std::string_view name;std::int8_t value;};
+    static constexpr Tag tags[]={
+        {"-1",0},{"none",0},{"false",0},{"redheart",1},{"heart",1},
+        {"soulheart",2},{"blackheart",3},{"eternalheart",4},{"goldheart",5},
+        {"boneheart",6},{"rottenheart",7},{"penny",8},{"nickel",9},{"dime",10},
+        {"luckypenny",11},{"key",12},{"goldkey",13},{"chargedkey",14},
+        {"bomb",15},{"goldbomb",16},{"gigabomb",17},{"minibattery",18},
+        {"battery",19},{"megabattery",20},{"card",21},{"pill",22},{"rune",23},
+        {"diceshard",24},{"crackedkey",25},{"goldpenny",26},{"goldpill",27},
+        {"goldbattery",28},{"poop",29}};
+    const std::string_view text=attribute->value;
+    for(std::size_t begin=0;begin<text.size()&&record.bagOfCraftingCount<8;) {
+        const auto end=text.find(' ',begin);
+        const auto token=text.substr(begin,end==std::string_view::npos?text.size()-begin:end-begin);
+        int value=-1;
+        for(const auto& tag:tags) {
+            if(token.size()!=tag.name.size())continue;
+            bool equal=true;
+            for(std::size_t i=0;i<token.size();++i)
+                if(LowerAscii(token[i])!=tag.name[i]){equal=false;break;}
+            if(equal){value=tag.value;break;}
+        }
+        if(value<0)break;
+        if(value>0||record.bagOfCraftingCount==0)
+            record.bagOfCraftingPickups[record.bagOfCraftingCount++]=static_cast<std::int8_t>(value);
+        if(value==0||end==std::string_view::npos)break;
+        begin=end+1;
+    }
+}
+
 void AddEntity(CategoryState* category, XmlRecord record, bool isContent) {
+    record.familiarIgnoreBffs=HasFamiliarIgnoreBffsTag(record);
+    ParseCraftingPickups(record);
     const XmlAttribute* id = FindAttribute(record, "id");
     int type = id != nullptr ? ParseInteger(id->value) : 0;
     const XmlAttribute* variantAttribute = FindAttribute(record, "variant");

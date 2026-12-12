@@ -1,5 +1,6 @@
 #include "interfaces/lua/entity_lifetime.hpp"
 #include "application/player/innate_collectibles.hpp"
+#include "application/player/familiar_multiplier_cache.hpp"
 #include "lua_object_handles.hpp"
 #include "infrastructure/memory/engine_field_access.hpp"
 #include <atomic>
@@ -24,7 +25,9 @@ std::atomic<std::uint64_t> s_EntityLifetimeRevision{0};
 
 void PushMap(lua_State* state) {
     const auto registry = lua_topointer(state, LUA_REGISTRYINDEX);
-    if (registry != s_Registry) ResetEntityLifetimeState();
+    // VM setup already reset the empty registry. Native caches can start before
+    // the first Lua entity view; only an established VM switch must clear them.
+    if (s_Registry != nullptr && registry != s_Registry) ResetEntityLifetimeState();
     lua_rawgetp(state, LUA_REGISTRYINDEX, &kRegistryKey);
     if (lua_isnil(state, -1)) {
         lua_pop(state, 1);
@@ -136,6 +139,7 @@ void ClearEntityLifetimeData(std::uintptr_t entity) noexcept {
 }
 void ReinitializeEntityLifetime(std::uintptr_t entity) noexcept {
     s_EntityLifetimeRevision.fetch_add(1, std::memory_order_relaxed);
+    familiar_multipliers::Shared().Forget(entity);
     if (auto* userdata = ExistingToken(entity)) {
         ClearUservalue(userdata);
         ClearRerollOverride(userdata);
@@ -143,6 +147,7 @@ void ReinitializeEntityLifetime(std::uintptr_t entity) noexcept {
 }
 void RetireEntityLifetime(std::uintptr_t entity) noexcept {
     s_EntityLifetimeRevision.fetch_add(1, std::memory_order_relaxed);
+    familiar_multipliers::Shared().Forget(entity);
     innate_collectibles::ResetPlayer(entity);
     const TValue* slot{};
     if (auto* userdata = ExistingToken(entity, &slot)) {
@@ -155,6 +160,7 @@ void RetireEntityLifetime(std::uintptr_t entity) noexcept {
 }
 void ResetEntityLifetimeState() noexcept {
     s_EntityLifetimeRevision.fetch_add(1, std::memory_order_relaxed);
+    familiar_multipliers::Shared().Reset();
     innate_collectibles::Reset();
     s_Map = nullptr;
     s_Registry = nullptr;

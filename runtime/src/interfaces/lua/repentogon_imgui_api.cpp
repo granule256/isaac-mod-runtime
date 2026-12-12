@@ -1932,6 +1932,12 @@ int LuaSetTextColor(lua_State* state) {
         static_cast<float>(luaL_optnumber(state,5,1))};
     element.textColor=color;element.hasTextColor=true;return 0;
 }
+int LuaRemoveColor(lua_State* state) {
+    auto& element=g_elements[static_cast<std::size_t>(RequireElementId(state,1,"ImGui.RemoveColor"))];
+    const auto type=static_cast<std::int32_t>(luaL_checkinteger(state,2));
+    if(type==0)element.hasTextColor=false;
+    return 0;
+}
 int LuaGetGameWindowRect(lua_State* state) {
     // Switch draws this overlay directly into the game's full-screen target.
     // Its origin is (0,0); its live extent uses the same WIDTH/HEIGHT globals
@@ -2027,6 +2033,7 @@ void InstallImGuiTable(lua_State* state) {
         {"SetWindowPinned",LuaSetWindowPinned},
         {"SetWindowPosition",LuaSetWindowPosition},
         {"SetTextColor",LuaSetTextColor},
+        {"RemoveColor",LuaRemoveColor},
         {"GetGameWindowRect",LuaGetGameWindowRect},
         {"ElementExists",LuaElementExists},
         {"RemoveCallback",LuaRemoveCallback},

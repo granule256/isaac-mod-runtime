@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DRIVER = r'''
 #include "interfaces/lua/entity_lifetime.hpp"
 #include "application/player/innate_collectibles.hpp"
+#include "application/player/familiar_multiplier_cache.hpp"
 #include "lua_object_handles.hpp"
 extern "C" {
 #include "lua.h"
@@ -34,9 +35,13 @@ int main(){
  lua_gc(L,LUA_GCCOLLECT,0);assert(old->alive);
  // 留足栈空间后禁用分配，Lua和native共同状态必须仍能清理。
  lua_pushcfunction(L,make);assert(lua_checkstack(L,64));int top=lua_gettop(L);
+ auto& multipliers=familiar_multipliers::Shared();
+ auto cached=multipliers.Begin(0x1234,0x5678);
+ assert(multipliers.Publish(0x1234,cached,0x5678,2));
  a.fail=true;const unsigned attempts=a.attempts;
  ClearEntityLifetimeData(0x1234);RetireEntityLifetime(0x1234);
  assert(!old->alive && lua_gettop(L)==top && a.attempts==attempts);
+ assert(!multipliers.Find(0x1234,0x5678));
  // 新对象token创建OOM必须由Lua保护拦下；旧身份仍然dead。
  assert(lua_pcall(L,0,1,0)==LUA_ERRMEM);assert(a.denied>0&&!old->alive);lua_pop(L,1);
  a.fail=false;
@@ -47,8 +52,15 @@ int main(){
  lua_gc(L,LUA_GCCOLLECT,0);assert(!old->alive);
  // 关闭前重置opaque指针，状态关闭后清理不得碰旧Lua内存。
  innate_collectibles::Change(0x5678,20,2);
+ cached=multipliers.Begin(0x1234,0x5678);
+ assert(multipliers.Publish(0x1234,cached,0x5678,3));
+ ReinitializeEntityLifetime(0x1234);
+ assert(!multipliers.Find(0x1234,0x5678));
+ cached=multipliers.Begin(0x1234,0x5678);
+ assert(multipliers.Publish(0x1234,cached,0x5678,4));
  ResetEntityLifetimeState();
  assert(innate_collectibles::Count(0x5678,20)==0);
+ assert(!multipliers.Find(0x1234,0x5678));
  lua_close(L);RetireEntityLifetime(0x1234);
  L=lua_newstate(allocator,&a);assert(L);auto* again=PushEntityLifetimeToken(L,0x1234);assert(again->alive);
  ResetEntityLifetimeState();lua_close(L);

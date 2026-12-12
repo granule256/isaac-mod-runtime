@@ -8,9 +8,8 @@ namespace isaac::runtime {
 
 struct RepentogonBatch;
 
-// Publishes the pure-value renderer classes REPENTOGON exposes to Lua:
-// Point and DestinationQuad. Their storage is owned by the Lua state; no game
-// object address or private native entry is involved.
+// Publishes Lua-owned Point/quad values and the native Image reference bridge.
+// Coordinate conversions obtain dimensions from the owned Image resource.
 int RegisterRepentogonRenderValueApi(lua_State* state);
 
 // Batch entry for composition by the central REPENTOGON environment.

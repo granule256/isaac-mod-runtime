@@ -7,6 +7,7 @@
 // indexed record views. It does not touch the engine or the Lua state.
 
 #include <cstddef>
+#include <array>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -85,6 +86,9 @@ struct XmlChildGroup {
 
 struct XmlRecord {
     int id{};
+    bool familiarIgnoreBffs{};
+    std::uint8_t bagOfCraftingCount{};
+    std::array<std::int8_t,8> bagOfCraftingPickups{};
     std::vector<XmlAttribute> attributes;
     std::vector<XmlChildGroup> children;
 

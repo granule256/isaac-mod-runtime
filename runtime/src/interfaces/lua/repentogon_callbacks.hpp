@@ -34,7 +34,7 @@ enum class EventKind {
     NativeBatch2, PostUseItem, RoomDescriptorPair, BackwardsRoom, TearHitParams, BombDamage, BombTearflagEffects, TearflagEffects
 };
 enum class NativeCallbackArgumentKind : std::uint8_t {
-    Integer, Boolean, Float, Entity, Grid, ItemConfig, Color, Vector, EngineString, RoomConfig, GridDesc
+    Integer, Boolean, Float, Entity, Grid, ItemConfig, Color, Vector, EngineString, RoomConfig, GridDesc, IntegerList
 };
 struct NativeCallbackArgument {
     NativeCallbackArgumentKind kind{NativeCallbackArgumentKind::Integer};
@@ -84,6 +84,9 @@ struct NativeCallbackArguments {
     void AddGridDesc(std::uintptr_t value) noexcept {
         Push({NativeCallbackArgumentKind::GridDesc, value, 0, 0});
     }
+    void AddIntegerList(std::uintptr_t values,std::uint8_t length) noexcept {
+        Push({NativeCallbackArgumentKind::IntegerList,values,length,0});
+    }
 
 private:
     void Push(NativeCallbackArgument value) noexcept {
@@ -128,6 +131,7 @@ struct Result {
     bool hasCustomCacheValue{};
     double customCacheValue{};
     bool hasColor{};
+    std::array<std::int8_t,8> craftingPickups{};
 };
 Result Dispatch(const Event&) noexcept;
 inline void DispatchAchievementUnlocked(std::int32_t achievement) noexcept {
@@ -152,7 +156,10 @@ struct NativePort {
     std::uintptr_t (*achievementTryUnlockOriginal)() noexcept{};
     bool (*queryEntityLootList)(std::uintptr_t,bool,std::uintptr_t) noexcept{};
     void (*entityRemoved)() noexcept{};
+    bool (*addSmeltedTrinket)(std::uintptr_t,int,bool){};
 };
+bool HasSmeltedTrinketPort() noexcept;
+bool AddSmeltedTrinket(std::uintptr_t,int,bool);
 void NotifyEntityRemoved() noexcept;
 std::uintptr_t OriginalAchievementTryUnlockEntry() noexcept;
 bool UpdatePaused() noexcept;
