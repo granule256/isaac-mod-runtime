@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -133,7 +134,32 @@ inline constexpr int kErrnoInProgress = 115;
 struct Endpoint {
     std::uint32_t ipv4_host_order{};
     std::uint16_t port{};
+    std::array<char, 254> hostname{};
 };
+
+[[nodiscard]] inline bool ValidHostname(std::string_view host) noexcept {
+    if (host.empty() || host.size() > 253 || host.back() == '.')
+        return false;
+    bool numeric = true;
+    for (char c : host)
+        if (c != '.' && (c < '0' || c > '9')) numeric = false;
+    if (numeric) return false; // Invalid IPv4 literals must not reach DNS.
+    const auto alnum = [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+               (c >= '0' && c <= '9');
+    };
+    while (!host.empty()) {
+        const auto dot = host.find('.');
+        const auto label = host.substr(0, dot);
+        if (label.empty() || label.size() > 63 ||
+            !alnum(label.front()) || !alnum(label.back())) return false;
+        for (char c : label)
+            if (!alnum(c) && c != '-') return false;
+        if (dot == host.npos) break;
+        host.remove_prefix(dot + 1);
+    }
+    return true;
+}
 
 // libnx/NintendoSDK sockaddr layout. The address-specific fields live in
 // `data` so the same type is suitable for connect() and getpeername().
@@ -147,6 +173,22 @@ static_assert(sizeof(SockAddr) == 16);
 static_assert(offsetof(SockAddr, length) == 0);
 static_assert(offsetof(SockAddr, family) == 1);
 static_assert(offsetof(SockAddr, data) == 2);
+
+// nn::socket::AddrInfo (not the C addrinfo overload).
+struct AddrInfo {
+    int flags{};
+    int family{};
+    int socket_type{};
+    int protocol{};
+    std::uint32_t address_length{};
+    SockAddr* address{};
+    char* canonical_name{};
+    AddrInfo* next{};
+};
+static_assert(sizeof(AddrInfo) == 48);
+static_assert(offsetof(AddrInfo, address) == 24);
+static_assert(offsetof(AddrInfo, canonical_name) == 32);
+static_assert(offsetof(AddrInfo, next) == 40);
 
 struct PollDescriptor {
     int fd{};
@@ -174,6 +216,7 @@ static_assert(sizeof(PollDescriptor) == 8);
 
 enum class ConnectionState : std::uint8_t {
     Idle,
+    Resolving,
     Connecting,
     Connected,
     PeerClosed,
@@ -216,6 +259,8 @@ enum class PopResult : std::uint8_t {
     ProtocolError,
 };
 
+enum class ResolveResult : std::uint8_t { Pending, Resolved, Failed };
+
 class SocketBackend {
 public:
     virtual ~SocketBackend() = default;
@@ -237,6 +282,12 @@ public:
                                int flags) noexcept = 0;
     virtual int Close(int fd) noexcept = 0;
     virtual int LastError() noexcept = 0;
+    virtual ResolveResult ResolveHostname(std::string_view,
+                                         std::uint64_t&,
+                                         std::uint32_t&) noexcept {
+        return ResolveResult::Failed;
+    }
+    virtual void CancelResolve(std::uint64_t) noexcept {}
 };
 
 class TcpTransport {
@@ -258,8 +309,25 @@ public:
     [[nodiscard]] StartResult Start(Endpoint endpoint) noexcept {
         if (endpoint.port == 0)
             return StartResult::InvalidEndpoint;
+        if (endpoint.hostname[0]) {
+            const std::string_view storage(endpoint.hostname.data(),
+                                           endpoint.hostname.size());
+            const auto end = storage.find('\0');
+            if (end == storage.npos || !ValidHostname(storage.substr(0, end)) ||
+                endpoint.ipv4_host_order != 0)
+                return StartResult::InvalidEndpoint;
+            Close();
+            endpoint_ = endpoint;
+            state_ = ConnectionState::Resolving;
+            return StartResult::Connecting;
+        }
 
         Close();
+        return OpenSocket(endpoint);
+    }
+
+private:
+    [[nodiscard]] StartResult OpenSocket(Endpoint endpoint) noexcept {
         fd_ = backend_.Socket(
             kAddressFamilyIpv4, kSocketStream, kIpProtocolTcp);
         if (fd_ < 0) {
@@ -305,10 +373,14 @@ public:
         return FailStart(StartResult::ConnectFailed);
     }
 
+public:
     [[nodiscard]] PollResult Poll() noexcept {
         switch (state_) {
         case ConnectionState::Idle:
             return PollResult::Idle;
+        case ConnectionState::Resolving:
+            PollResolving();
+            break;
         case ConnectionState::Connecting:
             PollConnecting();
             break;
@@ -334,7 +406,8 @@ public:
     }
 
     [[nodiscard]] QueueResult QueueLine(std::string_view line) noexcept {
-        if (state_ != ConnectionState::Connecting &&
+        if (state_ != ConnectionState::Resolving &&
+            state_ != ConnectionState::Connecting &&
             state_ != ConnectionState::Connected)
             return QueueResult::NotConnected;
         if (line.empty())
@@ -389,6 +462,8 @@ public:
     }
 
     void Close() noexcept {
+        if (resolve_request_) backend_.CancelResolve(resolve_request_);
+        resolve_request_ = 0;
         DropSocket();
         state_ = ConnectionState::Idle;
         last_error_ = 0;
@@ -415,6 +490,25 @@ public:
     }
 
 private:
+    void PollResolving() noexcept {
+        std::uint32_t address{};
+        const auto result = backend_.ResolveHostname(
+            std::string_view(endpoint_.hostname.data()),
+            resolve_request_, address);
+        if (result == ResolveResult::Pending) return;
+        if (resolve_request_) backend_.CancelResolve(resolve_request_);
+        resolve_request_ = 0;
+        if (result == ResolveResult::Failed || !address || address == 0xffffffffu) {
+            FailConnection();
+            return;
+        }
+        const auto started = OpenSocket({address, endpoint_.port});
+        if (started != StartResult::Connecting && started != StartResult::Connected) {
+            send_head_ = 0;
+            send_size_ = 0;
+        }
+    }
+
     [[nodiscard]] StartResult FailStart(StartResult result) noexcept {
         last_error_ = backend_.LastError();
         DropSocket();
@@ -564,6 +658,8 @@ private:
         switch (state) {
         case ConnectionState::Idle:
             return PollResult::Idle;
+        case ConnectionState::Resolving:
+            return PollResult::Connecting;
         case ConnectionState::Connecting:
             return PollResult::Connecting;
         case ConnectionState::Connected:
@@ -618,6 +714,8 @@ private:
     }
 
     SocketBackend& backend_;
+    Endpoint endpoint_{};
+    std::uint64_t resolve_request_{};
     std::array<std::uint8_t, kSendCapacity> send_storage_{};
     std::array<std::uint8_t, kReceiveCapacity> receive_storage_{};
     std::size_t line_limit_{kMaximumLineBytes};
@@ -647,6 +745,14 @@ inline constexpr char kSymbolRecv[] = "_ZN2nn6socket4RecvEiPvmi";
 inline constexpr char kSymbolClose[] = "_ZN2nn6socket5CloseEi";
 inline constexpr char kSymbolGetLastErrno[] =
     "_ZN2nn6socket12GetLastErrnoEv";
+inline constexpr char kSymbolGetAddrInfo[] =
+    "_ZN2nn6socket11GetAddrInfoEPKcS2_PKNS0_8AddrInfoEPPS3_";
+inline constexpr char kSymbolFreeAddrInfo[] =
+    "_ZN2nn6socket12FreeAddrInfoEPNS0_8AddrInfoE";
+inline constexpr char kSymbolCreateThread[] = "nnosCreateThreadWithCoreNumber";
+inline constexpr char kSymbolStartThread[] = "nnosStartThread";
+inline constexpr char kSymbolTryWaitThread[] = "_ZN2nn2os13TryWaitThreadEPNS0_10ThreadTypeE";
+inline constexpr char kSymbolDestroyThread[] = "nnosDestroyThread";
 
 struct SymbolResolver {
     void* context{};
@@ -667,6 +773,12 @@ struct NativeSocketApi {
     using RecvFn = std::intptr_t (*)(int, void*, std::size_t, int);
     using CloseFn = int (*)(int);
     using GetLastErrnoFn = int (*)();
+    using GetAddrInfoFn = int (*)(const char*, const char*, const AddrInfo*, AddrInfo**);
+    using FreeAddrInfoFn = void (*)(AddrInfo*);
+    using CreateThreadFn = std::uint32_t (*)(
+        void*, void (*)(void*), void*, void*, std::size_t, int, int);
+    using ThreadOperationFn = void (*)(void*);
+    using TryWaitThreadFn = bool (*)(void*);
 
     SocketFn socket{};
     FcntlFn fcntl{};
@@ -678,6 +790,11 @@ struct NativeSocketApi {
     RecvFn recv{};
     CloseFn close{};
     GetLastErrnoFn get_last_errno{};
+    GetAddrInfoFn get_addr_info{};
+    FreeAddrInfoFn free_addr_info{};
+    CreateThreadFn create_thread{};
+    ThreadOperationFn start_thread{}, destroy_thread{};
+    TryWaitThreadFn try_wait_thread{};
 
     [[nodiscard]] bool Complete() const noexcept {
         return socket != nullptr && fcntl != nullptr &&
@@ -722,6 +839,18 @@ template <typename Function>
         LookupFunction<NativeSocketApi::CloseFn>(resolver, kSymbolClose);
     api->get_last_errno = LookupFunction<NativeSocketApi::GetLastErrnoFn>(
         resolver, kSymbolGetLastErrno);
+    api->get_addr_info = LookupFunction<NativeSocketApi::GetAddrInfoFn>(
+        resolver, kSymbolGetAddrInfo);
+    api->free_addr_info = LookupFunction<NativeSocketApi::FreeAddrInfoFn>(
+        resolver, kSymbolFreeAddrInfo);
+    api->create_thread = LookupFunction<NativeSocketApi::CreateThreadFn>(
+        resolver, kSymbolCreateThread);
+    api->start_thread = LookupFunction<NativeSocketApi::ThreadOperationFn>(
+        resolver, kSymbolStartThread);
+    api->try_wait_thread = LookupFunction<NativeSocketApi::TryWaitThreadFn>(
+        resolver, kSymbolTryWaitThread);
+    api->destroy_thread = LookupFunction<NativeSocketApi::ThreadOperationFn>(
+        resolver, kSymbolDestroyThread);
     return api->Complete();
 }
 
@@ -730,12 +859,53 @@ public:
     SwitchSocketBackend() noexcept = default;
 
     [[nodiscard]] bool Resolve(SymbolResolver resolver) noexcept {
+        if (worker_active_) return false;
         return ResolveNativeSocketApi(resolver, &api_);
     }
 
     // Symbol lookup only. It does not prove nn::socket::Initialize succeeded.
     [[nodiscard]] bool Ready() const noexcept {
         return api_.Complete();
+    }
+
+    // Called only on the game thread. One SDK DNS worker is shared by all
+    // transports; a cancelled lookup retains its storage until the thread exits.
+    ResolveResult ResolveHostname(std::string_view host, std::uint64_t& request,
+                                  std::uint32_t& address) noexcept override {
+        if (!ValidHostname(host) || !api_.get_addr_info || !api_.free_addr_info ||
+            !api_.create_thread || !api_.start_thread || !api_.try_wait_thread ||
+            !api_.destroy_thread) return ResolveResult::Failed;
+        if (worker_active_) {
+            if (!worker_done_.load(std::memory_order_acquire) ||
+                !api_.try_wait_thread(worker_thread_.data()))
+                return ResolveResult::Pending;
+            if (owner_ && request != owner_) return ResolveResult::Pending;
+            api_.destroy_thread(worker_thread_.data());
+            worker_active_ = false;
+            if (owner_) {
+                owner_ = 0;
+                request = 0;
+                address = worker_address_;
+                return worker_success_ ? ResolveResult::Resolved : ResolveResult::Failed;
+            }
+        }
+        if (request) return ResolveResult::Failed;
+        worker_host_.fill(0);
+        host.copy(worker_host_.data(), host.size());
+        worker_done_.store(false, std::memory_order_relaxed);
+        worker_thread_.fill(std::byte{});
+        if (api_.create_thread(worker_thread_.data(), &ResolveWorker, this,
+                worker_stack_.data(), worker_stack_.size(), 31, 2) != 0)
+            return ResolveResult::Failed;
+        if (++next_request_ == 0) ++next_request_;
+        owner_ = request = next_request_;
+        worker_active_ = true;
+        api_.start_thread(worker_thread_.data());
+        return ResolveResult::Pending;
+    }
+
+    void CancelResolve(std::uint64_t request) noexcept override {
+        if (owner_ == request) owner_ = 0;
     }
 
     int Socket(int domain, int type, int protocol) noexcept override {
@@ -799,11 +969,50 @@ public:
     }
 
 private:
+    static void ResolveWorker(void* context) noexcept {
+        auto& self = *static_cast<SwitchSocketBackend*>(context);
+        AddrInfo hints{};
+        hints.family = kAddressFamilyIpv4;
+        hints.socket_type = kSocketStream;
+        hints.protocol = kIpProtocolTcp;
+        AddrInfo* addresses{};
+        self.worker_address_ = 0;
+        self.worker_success_ = false;
+        const int result = self.api_.get_addr_info(
+            self.worker_host_.data(), nullptr, &hints, &addresses);
+        if (result == 0) {
+            // Bound traversal even if the SDK returns an unexpectedly long list.
+            auto* item = addresses;
+            for (unsigned i = 0; item && i < 32; ++i, item = item->next) {
+                if (item->family != kAddressFamilyIpv4 || !item->address ||
+                    item->address_length < sizeof(SockAddr) ||
+                    item->address->family != kAddressFamilyIpv4) continue;
+                const auto& bytes = item->address->data;
+                const auto address = (std::uint32_t{bytes[2]} << 24) |
+                    (std::uint32_t{bytes[3]} << 16) |
+                    (std::uint32_t{bytes[4]} << 8) | bytes[5];
+                if (!address || address == 0xffffffffu) continue;
+                self.worker_address_ = address;
+                self.worker_success_ = true;
+                break;
+            }
+        }
+        if (addresses) self.api_.free_addr_info(addresses);
+        self.worker_done_.store(true, std::memory_order_release);
+    }
+
     [[nodiscard]] int MissingApi() noexcept {
         return -1;
     }
 
     NativeSocketApi api_{};
+    alignas(16) std::array<std::byte, 0x1c0> worker_thread_{};
+    alignas(4096) std::array<std::byte, 64 * 1024> worker_stack_{};
+    std::array<char, 254> worker_host_{};
+    std::atomic<bool> worker_done_{false};
+    std::uint64_t owner_{}, next_request_{};
+    std::uint32_t worker_address_{};
+    bool worker_active_{}, worker_success_{};
 };
 
 } // namespace isaac::runtime::online_tcp

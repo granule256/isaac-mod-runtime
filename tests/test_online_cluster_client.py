@@ -100,6 +100,74 @@ int main() {
 
 
 class ClusterClientTest(unittest.TestCase):
+    def test_dns_wait_failure_and_timeout_preserve_lobby_failover(self):
+        driver = DRIVER[:DRIVER.index('int main()')] + r'''
+struct DnsBackend : Backend {
+    bool pending = true;
+    unsigned cancelled{};
+    tcp::ResolveResult ResolveHostname(std::string_view host,
+                                      std::uint64_t& request,
+                                      std::uint32_t& address) noexcept override {
+        request = 1;
+        if (host == "missing.example.test") return tcp::ResolveResult::Failed;
+        if (pending) return tcp::ResolveResult::Pending;
+        address = 0xc0000204;
+        request = 0;
+        return tcp::ResolveResult::Resolved;
+    }
+    void CancelResolve(std::uint64_t request) noexcept override {
+        if (request) ++cancelled;
+    }
+};
+int main() {
+    using State = online::Session::State;
+    tcp::Endpoint endpoints[2]{{0, 47810}, {0, 47810}};
+    std::strcpy(endpoints[0].hostname.data(), "missing.example.test");
+    std::strcpy(endpoints[1].hostname.data(), "relay.example.test");
+    DnsBackend backend;
+    online::Client client(backend);
+    assert(client.ConnectNodes(endpoints, 2, online::Client::kClusterBuild, 0));
+    assert(backend.count == 0);
+    client.Poll(10);
+    client.Poll(20);
+    assert(backend.count == 0 && backend.cancelled == 1);
+    assert(client.Room().Status().state == State::Greeting);
+    backend.pending = false;
+    client.Poll(30);
+    assert(backend.count == 1 && backend.streams[0].sent.empty());
+    backend.streams[0].incoming = "OK\n";
+    client.Poll(40);
+    assert(client.Room().Status().state == State::Lobby);
+    assert(backend.streams[0].sent == "HELLO 1 switch-179b-input-v3\n");
+
+    endpoints[0] = endpoints[1];
+    DnsBackend slow;
+    online::Client timeout(slow);
+    assert(timeout.ConnectNodes(endpoints, 2, online::Client::kClusterBuild, 0));
+    timeout.Poll(10);
+    timeout.Poll(1500);
+    assert(slow.count == 0 && slow.cancelled == 1);
+    timeout.Poll(1510);
+    slow.pending = false;
+    timeout.Poll(1520);
+    slow.streams[0].incoming = "OK\n";
+    timeout.Poll(1530);
+    assert(timeout.Room().Status().state == State::Lobby && slow.count == 1);
+    assert(slow.streams[0].sent == "HELLO 1 switch-179b-input-v3\n");
+}
+'''
+        with tempfile.TemporaryDirectory(prefix="online-dns-client-") as tmp:
+            source, binary = Path(tmp) / "client.cpp", Path(tmp) / "client"
+            source.write_text(driver)
+            subprocess.run([
+                "c++", "-std=c++20", "-Wall", "-Wextra", "-Werror",
+                "-DISAAC_RUNTIME_ONLINE_INPUT=1",
+                "-I", str(ROOT / "runtime/source"),
+                "-I", str(ROOT / "runtime/src"),
+                str(source), "-o", str(binary),
+            ], check=True)
+            subprocess.run([str(binary)], check=True, timeout=3)
+
     def test_frame_retry_refreshes_live_routes_and_consumes_leave_ack(self):
         driver = DRIVER[:DRIVER.index('int main()')] + r'''
 std::int64_t now{};

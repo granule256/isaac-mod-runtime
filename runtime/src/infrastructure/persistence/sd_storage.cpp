@@ -181,6 +181,38 @@ Status InstallModPaths(const TargetModule& module, const SdkImage& sdk) noexcept
 }
 }
 
+Status ReadRuntimeSdFile(std::string_view name, char* out, std::size_t capacity,
+                         std::size_t* size) noexcept {
+    if (!out || !size || name.empty() || name.size() > 64 || name == "." || name == "..")
+        return Status{StatusCode::InvalidArgument};
+    *size = 0;
+    for (const char c : name)
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.'))
+            return Status{StatusCode::InvalidArgument};
+    if (g_SdStorageState.stage < 3 || !Owner(nullptr)) return Status{StatusCode::Unsupported};
+    char path[128]{};
+    std::snprintf(path, sizeof(path), "isaacsd:/switch/isaac-runtime/%.*s",
+                  static_cast<int>(name.size()), name.data());
+    std::uint64_t handle{};
+    const auto opened = g_api.open(&handle, path, 1);
+    if (opened) return Status{opened == 0x202 ? StatusCode::NotFound : StatusCode::IoFailure};
+    alignas(4096) static char buffer[4096];
+    std::int64_t length{};
+    auto result = Status::Ok();
+    if (g_api.size(&length, handle) || length < 0) result = Status{StatusCode::IoFailure};
+    else if (static_cast<std::uint64_t>(length) > capacity ||
+             static_cast<std::uint64_t>(length) > sizeof(buffer)) result = Status{StatusCode::CapacityExceeded};
+    else if (length != 0) {
+        std::uint64_t got{};
+        if (g_api.read(&got, handle, 0, buffer, static_cast<std::size_t>(length)) ||
+            got != static_cast<std::uint64_t>(length)) result = Status{StatusCode::IoFailure};
+        else std::memcpy(out, buffer, static_cast<std::size_t>(length));
+    }
+    g_api.close(handle);
+    if (result.ok()) *size = static_cast<std::size_t>(length);
+    return result;
+}
+
 Status InitializeSdStorage(SdSaveFileAdapter& port) noexcept {
     static bool attempted = false;
     static Status result{StatusCode::Unsupported};

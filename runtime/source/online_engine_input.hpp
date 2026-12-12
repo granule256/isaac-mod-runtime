@@ -1,7 +1,7 @@
 #pragma once
 
-#if __has_include("netplay_endpoint.generated.hpp")
-#include "netplay_endpoint.generated.hpp"
+#if __has_include("online_client_features.hpp")
+#include "online_client_features.hpp"
 #endif
 
 // Optional deterministic local-co-op input seam.

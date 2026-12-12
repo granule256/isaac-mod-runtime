@@ -35,6 +35,18 @@ namespace tcp = isaac::runtime::online_tcp;
 
 class FakeBackend final : public tcp::SocketBackend {
 public:
+    tcp::ResolveResult ResolveHostname(std::string_view host,
+                                      std::uint64_t& request,
+                                      std::uint32_t& address) noexcept override {
+        ++resolve_calls;
+        resolved_host = host;
+        request = 42;
+        address = resolved_address;
+        return resolve_result;
+    }
+    void CancelResolve(std::uint64_t request) noexcept override {
+        cancelled_request = request;
+    }
     int Socket(int domain, int type, int protocol) noexcept override {
         socket_domain = domain;
         socket_type = type;
@@ -150,6 +162,11 @@ public:
     }
 
     int fd = 7;
+    tcp::ResolveResult resolve_result = tcp::ResolveResult::Failed;
+    std::uint32_t resolved_address = 0xc0000204;
+    unsigned resolve_calls{};
+    std::uint64_t cancelled_request{};
+    std::string resolved_host;
     int last_error = 0;
     int initial_flags = 0;
     int socket_domain = 0;
@@ -505,6 +522,182 @@ static int ProtocolErrorsAndPeerClose() {
     return 0;
 }
 
+static int HostnameEndpoints() {
+    FakeBackend fake;
+    tcp::TcpTransport transport(fake);
+    tcp::Endpoint endpoint{0, 47810};
+    constexpr std::string_view host = "relay.example.test";
+    std::copy(host.begin(), host.end(), endpoint.hostname.begin());
+    CHECK(transport.Start(endpoint) == tcp::StartResult::Connecting);
+    CHECK(fake.socket_calls == 0);
+    CHECK(transport.QueueLine("HELLO 1 test") == tcp::QueueResult::Queued);
+    // A backend without DNS support must fail without opening a socket.
+    CHECK(transport.Poll() == tcp::PollResult::Failed);
+    CHECK(fake.socket_calls == 0);
+    CHECK(transport.PendingSendBytes() == 0);
+    endpoint.hostname.fill('x');
+    CHECK(transport.Start(endpoint) == tcp::StartResult::InvalidEndpoint);
+    endpoint.hostname.fill(0);
+    std::copy(host.begin(), host.end(), endpoint.hostname.begin());
+    endpoint.hostname[2] = '/';
+    CHECK(transport.Start(endpoint) == tcp::StartResult::InvalidEndpoint);
+    endpoint.hostname[2] = 'l';
+    fake.resolve_result = tcp::ResolveResult::Pending;
+    CHECK(transport.Start(endpoint) == tcp::StartResult::Connecting);
+    CHECK(transport.QueueLine("HELLO 1 test") == tcp::QueueResult::Queued);
+    CHECK(transport.Poll() == tcp::PollResult::Connecting);
+    CHECK(fake.socket_calls == 0);
+    CHECK(fake.resolved_host == host);
+    CHECK(transport.Poll() == tcp::PollResult::Connecting);
+    fake.resolve_result = tcp::ResolveResult::Resolved;
+    CHECK(transport.Poll() == tcp::PollResult::Connecting);
+    CHECK(fake.connect_address.data[2] == 192);
+    CHECK(fake.connect_address.data[3] == 0);
+    CHECK(fake.connect_address.data[4] == 2);
+    CHECK(fake.connect_address.data[5] == 4);
+    CHECK(fake.connect_address.data[0] == (47810 >> 8));
+    CHECK(fake.socket_calls == 1);
+    fake.poll_ready = 1;
+    CHECK(transport.Poll() == tcp::PollResult::Connected);
+    CHECK(transport.Poll() == tcp::PollResult::Connected);
+    CHECK(std::string(fake.sent.begin(), fake.sent.end()) == "HELLO 1 test\n");
+    const auto resolutions = fake.resolve_calls;
+    CHECK(transport.Poll() == tcp::PollResult::Connected);
+    CHECK(fake.resolve_calls == resolutions);
+    fake.resolve_result = tcp::ResolveResult::Pending;
+    CHECK(transport.Start(endpoint) == tcp::StartResult::Connecting);
+    CHECK(transport.Poll() == tcp::PollResult::Connecting);
+    transport.Close();
+    CHECK(fake.cancelled_request == 42);
+    CHECK(transport.PendingSendBytes() == 0);
+    CHECK(transport.Poll() == tcp::PollResult::Idle);
+    CHECK(transport.Start({0xc0000204, 47810}) == tcp::StartResult::Connecting);
+    CHECK(fake.resolve_calls == resolutions + 1);
+    return 0;
+}
+
+namespace dns {
+void (*entry)(void*){};
+void* argument{};
+unsigned queries{}, frees{}, destroys{}, starts{}, creates{};
+bool joinable{}, create_fails{}, query_fails{}, no_ipv4{};
+tcp::SockAddr address = tcp::MakeIpv4SockAddr({0xc0000209, 0});
+tcp::AddrInfo result{};
+tcp::AddrInfo skipped{};
+int Get(const char* host, const char* service, const tcp::AddrInfo* hints,
+        tcp::AddrInfo** out) {
+    ++queries;
+    if (std::string_view(host) != "relay.example.test" || service ||
+        hints->family != tcp::kAddressFamilyIpv4 ||
+        hints->socket_type != tcp::kSocketStream ||
+        hints->protocol != tcp::kIpProtocolTcp)
+        return 123;
+    result = {};
+    result.family = no_ipv4 ? 28 : tcp::kAddressFamilyIpv4;
+    result.socket_type = tcp::kSocketStream;
+    result.address_length = sizeof(address);
+    result.address = &address;
+    skipped = {};
+    skipped.family = 28;
+    skipped.next = &result;
+    *out = &skipped;
+    return query_fails ? 8 : 0;
+}
+void Free(tcp::AddrInfo* value) { if (value == &skipped) ++frees; }
+std::uint32_t Create(void*, void (*fn)(void*), void* arg,
+                     void* stack, std::size_t size, int, int) {
+    ++creates;
+    if (!stack || size < 65536 || reinterpret_cast<std::uintptr_t>(stack) % 4096)
+        return 1;
+    entry = fn;
+    argument = arg;
+    joinable = false;
+    return create_fails ? 1 : 0;
+}
+void Start(void*) { ++starts; }
+bool TryWait(void*) { return joinable; }
+void Destroy(void*) { ++destroys; }
+std::uintptr_t Lookup(void*, const char* name) {
+    if (!std::strcmp(name, tcp::kSymbolGetAddrInfo))
+        return reinterpret_cast<std::uintptr_t>(&Get);
+    if (!std::strcmp(name, tcp::kSymbolFreeAddrInfo))
+        return reinterpret_cast<std::uintptr_t>(&Free);
+    if (!std::strcmp(name, tcp::kSymbolCreateThread))
+        return reinterpret_cast<std::uintptr_t>(&Create);
+    if (!std::strcmp(name, tcp::kSymbolStartThread))
+        return reinterpret_cast<std::uintptr_t>(&Start);
+    if (!std::strcmp(name, tcp::kSymbolTryWaitThread))
+        return reinterpret_cast<std::uintptr_t>(&TryWait);
+    if (!std::strcmp(name, tcp::kSymbolDestroyThread))
+        return reinterpret_cast<std::uintptr_t>(&Destroy);
+    return 1; // The socket functions are resolved but never called in this test.
+}
+void Finish() { entry(argument); joinable = true; }
+} // namespace dns
+
+static int NativeDnsWorker() {
+    static_assert(sizeof(tcp::AddrInfo) == 48);
+    static_assert(offsetof(tcp::AddrInfo, address) == 24);
+    static_assert(offsetof(tcp::AddrInfo, canonical_name) == 32);
+    static_assert(offsetof(tcp::AddrInfo, next) == 40);
+    CHECK(std::string_view(tcp::kSymbolGetAddrInfo) ==
+          "_ZN2nn6socket11GetAddrInfoEPKcS2_PKNS0_8AddrInfoEPPS3_");
+    CHECK(std::string_view(tcp::kSymbolFreeAddrInfo) ==
+          "_ZN2nn6socket12FreeAddrInfoEPNS0_8AddrInfoE");
+    tcp::SwitchSocketBackend backend;
+    CHECK(backend.Resolve({nullptr, &dns::Lookup}));
+    std::uint64_t request{}, other{};
+    std::uint32_t address{};
+    constexpr auto pending = tcp::ResolveResult::Pending;
+    CHECK(backend.ResolveHostname("relay.example.test", request, address) == pending);
+    CHECK(request != 0 && dns::creates == 1 && dns::starts == 1);
+    CHECK(dns::queries == 0); // DNS is never called by Start/Poll on the game thread.
+    CHECK(backend.ResolveHostname("other.example.test", other, address) == pending);
+    CHECK(other == 0 && dns::creates == 1);
+    dns::entry(dns::argument);
+    CHECK(dns::queries == 1 && dns::frees == 1);
+    CHECK(backend.ResolveHostname("relay.example.test", request, address) == pending);
+    CHECK(dns::destroys == 0); // Completion publication precedes thread exit.
+    dns::joinable = true;
+    CHECK(backend.ResolveHostname("relay.example.test", request, address) ==
+          tcp::ResolveResult::Resolved);
+    CHECK(address == 0xc0000209 && dns::destroys == 1 && request == 0);
+
+    CHECK(backend.ResolveHostname("relay.example.test", request, address) == pending);
+    const auto stale = request;
+    backend.CancelResolve(request);
+    request = 0;
+    CHECK(backend.ResolveHostname("relay.example.test", other, address) == pending);
+    CHECK(other == 0 && dns::creates == 2);
+    dns::Finish();
+    CHECK(backend.ResolveHostname("relay.example.test", other, address) == pending);
+    CHECK(other != 0 && other != stale && dns::creates == 3);
+    dns::Finish();
+    CHECK(backend.ResolveHostname("relay.example.test", other, address) ==
+          tcp::ResolveResult::Resolved);
+
+    for (int scenario = 0; scenario < 3; ++scenario) {
+        dns::query_fails = scenario == 0;
+        dns::no_ipv4 = scenario == 1;
+        dns::address.data[2] = scenario == 2 ? 0 : 192;
+        if (scenario == 2) dns::address.data.fill(0);
+        CHECK(backend.ResolveHostname("relay.example.test", request, address) == pending);
+        const auto frees = dns::frees;
+        dns::Finish();
+        CHECK(backend.ResolveHostname("relay.example.test", request, address) ==
+              tcp::ResolveResult::Failed);
+        CHECK(dns::frees == frees + 1 && request == 0);
+    }
+    dns::create_fails = true;
+    CHECK(backend.ResolveHostname("relay.example.test", request, address) ==
+          tcp::ResolveResult::Failed);
+    CHECK(request == 0);
+    tcp::SwitchSocketBackend missing;
+    CHECK(missing.ResolveHostname("relay.example.test", request, address) ==
+          tcp::ResolveResult::Failed);
+    return 0;
+}
+
 static int ExactNativeSymbolResolution() {
     CHECK(std::strcmp(tcp::kSymbolSocket, "_ZN2nn6socket6SocketEiii") == 0);
     CHECK(std::strcmp(tcp::kSymbolFcntl, "_ZN2nn6socket5FcntlEiiz") == 0);
@@ -556,6 +749,8 @@ static int ExactNativeSymbolResolution() {
 }
 
 int main() {
+    if (HostnameEndpoints() != 0) return 1;
+    if (NativeDnsWorker() != 0) return 1;
     if (LayoutAndValidation() != 0)
         return 1;
     if (NonblockingConnectionStateMachine() != 0)
