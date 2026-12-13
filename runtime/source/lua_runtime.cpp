@@ -2508,7 +2508,7 @@ int InstallRuntimeExtensionsProtected(lua_State* state) {
 int PrepareRuntime(lua_State* state) {
     static_cast<void>(isaac::runtime::g_RepentogonSettings.LoadOnce(isaac::runtime::SessionSaveFilePort()));
     isaac::runtime::BeginRepentogonEnvironment(state,
-        isaac::runtime::g_RepentogonSettings.StartupEnabled(),isaac::runtime::DefaultRepentogonCatalog());
+        isaac::runtime::g_RepentogonSettings.SessionEnabled(),isaac::runtime::DefaultRepentogonCatalog());
     OpenSafeLibraries(state);
 #if !defined(EXL_DIAGNOSTIC_STAGE) || EXL_DIAGNOSTIC_STAGE == 13
     // 菜单先建空VM、随后逐模组装载时也需要require/include；实际读文件仍由
@@ -2518,9 +2518,6 @@ int PrepareRuntime(lua_State* state) {
 #endif
     RegisterModApi(state);
     isaac::runtime::CompleteRepentogonEnvironment(state);
-    // Native tagged files still need their private data owner when extension
-    // APIs/callback delivery are OFF. This does not expose public capabilities.
-    isaac::runtime::PrepareRepentogonEntityStateData(state);
     isaac::runtime::console::SetAutocompleteDispatch(&DispatchConsoleAutocomplete);
     lua_newtable(state);
     lua_pushcfunction(state,GetConsoleControls);lua_setfield(state,-2,"GetControls");

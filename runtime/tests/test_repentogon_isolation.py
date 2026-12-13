@@ -12,6 +12,8 @@ SOURCE = Path(__file__).resolve().parents[1] / "source"
 DRIVER = r'''
 #include "interfaces/lua/repentogon_callbacks.hpp"
 #include "interfaces/lua/repentogon_environment.hpp"
+#include "interfaces/lua/repentogon_entity_state_data.hpp"
+#include "application/repentogon/repentogon_settings.hpp"
 #include "lua_runtime.hpp"
 #include "ports/save_file_port.hpp"
 
@@ -21,10 +23,11 @@ DRIVER = r'''
 using namespace isaac::runtime;
 
 struct Files final : ISaveFilePort {
+    bool enabled{};
     Status Read(std::string_view, char* out, std::size_t capacity,
                 std::size_t* size) noexcept override {
-        constexpr char value[] = "isaac-repentogon 1\nenabled 0\n";
-        *size = sizeof(value) - 1;
+        const char* value = enabled ? "isaac-repentogon 1\nenabled 1\n" : "isaac-repentogon 1\nenabled 0\n";
+        *size = std::strlen(value);
         assert(capacity >= *size);
         std::memcpy(out, value, *size);
         return Status::Ok();
@@ -43,8 +46,10 @@ struct Files final : ISaveFilePort {
 static bool Ready() noexcept { return true; }
 static bool SpriteAlive(std::uintptr_t) noexcept { return false; }
 
-int main() {
+int main(int argc, char**) {
     Files files;
+    files.enabled = argc > 1;
+    g_RepentogonSettings.SelectMods(!files.enabled);
     SetSessionSaveFilePort(&files);
     LuaRuntime::ObserveGameThread();
     const repentogon::NativePort port{Ready, Ready, SpriteAlive};
@@ -57,7 +62,9 @@ int main() {
                                             "@repentogon-isolation.lua") ==
            LuaRuntime::LuaInitResult::Success);
 
+    assert(g_RepentogonSettings.StartupEnabled() == files.enabled);
     assert(!RepentogonEnvironmentActive());
+    assert(!RepentogonEntityStateDataReady());
     assert(!repentogon::HasNativePort());
     assert(!repentogon::HasSpriteValidator());
     assert(!repentogon::UpdatePaused());
@@ -77,14 +84,12 @@ class RepentogonIsolationTests(unittest.TestCase):
                 workdir=Path(folder),
                 harness_source=DRIVER,
             )
-            result = subprocess.run(
-                [str(binary)], capture_output=True, text=True
-            )
-            self.assertEqual(
-                result.returncode,
-                0,
-                result.stdout + result.stderr,
-            )
+            for args in ([], ["enabled-without-mods"]):
+                with self.subTest(args=args):
+                    result = subprocess.run(
+                        [str(binary), *args], capture_output=True, text=True
+                    )
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

@@ -73,7 +73,7 @@ inline bool ResolvePanelEntries(std::uintptr_t base, std::size_t size, PanelNati
     out->fillOmnicomplete=engine_call::ResolveFunction<decltype(out->fillOmnicomplete)>(
         base,size,native_panel::kFillOmnicompleteOffset,
         native_panel::kFillOmnicompleteBytes,&engine_memory::EngineMemoryReadable);
-    out->extensionEnabled=[](){return g_RepentogonSettings.StartupEnabled();};
+    out->extensionEnabled=[](){return g_RepentogonSettings.SessionEnabled();};
 #undef CONSOLE_PANEL_ENTRY
     return out->Ready();
 }

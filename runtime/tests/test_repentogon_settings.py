@@ -72,6 +72,12 @@ int main() {
     files.read=Status::Ok();
     assert(retry_after_unavailable.LoadOnce(&files).ok());
     assert(retry_after_unavailable.StartupEnabled());
+    restarted.SelectMods(false);
+    assert(!restarted.SessionEnabled()&&restarted.StartupEnabled()&&!restarted.NeedsRestart());
+    restarted.SelectMods(true);
+    assert(restarted.SessionEnabled());
+    settings.SelectMods(true);
+    assert(!settings.SessionEnabled());
 }
 '''
 
