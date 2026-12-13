@@ -572,6 +572,7 @@ constexpr RepentogonEnumBinding kEnums[]={
     {"Achievement","LOST_HOLDS_HOLY_MANTLE",250},
     {"Achievement","GENEROSITY",275},
     {"Achievement","KEEPER",251},
+    {"EventCounter","POOP_DESTROYED",5},
     {"EventCounter","DONATION_MACHINE_COUNTER",20},
     {"EventCounter","GREED_DONATION_MACHINE_COUNTER",115},
     {"Achievement","ISAAC_HOLDS_THE_D6",29},
