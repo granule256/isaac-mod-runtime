@@ -15,7 +15,7 @@ enum Key : unsigned {
 
 enum class Focus : std::uint8_t { None, Notice, Settings };
 enum class Row : std::uint8_t { Console, Repentogon, NetworkMode, Guide, Count };
-inline constexpr unsigned kGuidePageCount = 3;
+inline constexpr unsigned kGuidePageCount = 4;
 enum class Action : std::uint8_t {
     None,
     OpenNotice,

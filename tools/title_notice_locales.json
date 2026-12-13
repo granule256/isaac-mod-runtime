@@ -24,20 +24,6 @@
         ]
       },
       {
-        "kind": "touch",
-        "page_break_before": true,
-        "paragraphs": [
-          "Touch controls (mods only)",
-          "Tap to left-click. Hold and slide to drag.",
-          "Tap with 2 fingers to right-click or 3 to middle-click.",
-          "Slide 2 fingers to scroll (requires REPENTOGON).",
-          "Hold 4 fingers for 0.7 s to toggle touchpad mode.",
-          "Slide to hover. Tap twice and hold the second tap to drag.",
-          "Hold 5 fingers for 1 s to toggle aim (off by default).",
-          "Hold a target to fire. Controller input takes priority."
-        ]
-      },
-      {
         "kind": "warning",
         "page_break_before": true,
         "paragraphs": [
@@ -99,20 +85,6 @@
         "kind": "free",
         "paragraphs": [
           "Kostenlos, kein Verkauf. Kern-Quellcode ist öffentlich."
-        ]
-      },
-      {
-        "kind": "touch",
-        "page_break_before": true,
-        "paragraphs": [
-          "Touch-Steuerung (nur mit Mods)",
-          "Tippen oder halten für Linksklick. Zum Ziehen wischen.",
-          "2 Finger tippen für Rechtsklick, 3 für Mittelklick.",
-          "Mit 2 Fingern scrollen (nur mit REPENTOGON).",
-          "4 Finger 0,7 s halten für den Touchpad-Wechsel.",
-          "Wischen zum Zeigen. Doppeltippen und halten zum Ziehen.",
-          "5 Finger 1 s halten schaltet Touch-Zielen um (anfangs aus).",
-          "Ziel zum Schießen halten. Controller hat Vorrang."
         ]
       },
       {
@@ -180,20 +152,6 @@
         ]
       },
       {
-        "kind": "touch",
-        "page_break_before": true,
-        "paragraphs": [
-          "Control táctil (solo con mods)",
-          "Toca para el clic izquierdo. Desliza sin soltar para arrastrar.",
-          "Toca con 2 dedos para el clic derecho o 3 para el central.",
-          "Desliza 2 dedos para desplazarte (requiere REPENTOGON).",
-          "Mantén 4 dedos 0,7 s para alternar el panel táctil.",
-          "Desliza el cursor. Toca dos veces y mantén para arrastrar.",
-          "5 dedos 1 s para alternar la mira táctil (apagada al inicio).",
-          "Mantén el objetivo para disparar. El mando tiene prioridad."
-        ]
-      },
-      {
         "kind": "warning",
         "page_break_before": true,
         "paragraphs": [
@@ -255,20 +213,6 @@
         "kind": "free",
         "paragraphs": [
           "Toujours gratuit, jamais vendu. Code source du cœur disponible."
-        ]
-      },
-      {
-        "kind": "touch",
-        "page_break_before": true,
-        "paragraphs": [
-          "Commandes tactiles (avec mods uniquement)",
-          "Clic gauche en touchant. Glissez sans lâcher pour déplacer.",
-          "Touchez à 2 doigts pour un clic droit, à 3 pour un clic central.",
-          "Glissez à 2 doigts pour défiler (avec REPENTOGON).",
-          "Maintenez 4 doigts 0,7 s pour basculer en mode pavé tactile.",
-          "Glissez pour survoler. Tapez deux fois et tenez pour déplacer.",
-          "5 doigts 1 s pour la visée tactile (désactivée par défaut).",
-          "Maintenez la cible pour tirer. La manette est prioritaire."
         ]
       },
       {
@@ -336,20 +280,6 @@
         ]
       },
       {
-        "kind": "touch",
-        "page_break_before": true,
-        "paragraphs": [
-          "タッチ操作（MOD有効時のみ）",
-          "1本指でタップして左クリック。押したまま動かすとドラッグ。",
-          "2本指でタップして右クリック、3本指で中央クリック。",
-          "2本指でスライドしてスクロール（要REPENTOGON）。",
-          "4本指で約0.7秒長押しでタッチパッドを切替。",
-          "スライドでカーソル移動。2回タップし、2回目を押したままドラッグ。",
-          "5本指で約1秒長押しで照準を切替（初期はオフ）。",
-          "標的を長押しで射撃。コントローラー優先。"
-        ]
-      },
-      {
         "kind": "warning",
         "page_break_before": true,
         "paragraphs": [
@@ -414,20 +344,6 @@
         ]
       },
       {
-        "kind": "touch",
-        "page_break_before": true,
-        "paragraphs": [
-          "터치 조작 (모드 사용 시에만 적용)",
-          "탭하면 왼쪽 클릭, 누른 채 움직이면 드래그.",
-          "두 손가락으로 탭하면 오른쪽 클릭, 세 손가락은 가운데 클릭.",
-          "두 손가락으로 밀면 스크롤 (REPENTOGON 필요).",
-          "네 손가락으로 0.7초 누르면 터치패드 모드 전환.",
-          "밀어서 커서 이동. 두 번 탭한 뒤 두 번째 탭을 누른 채 드래그.",
-          "다섯 손가락으로 1초 누르면 터치 조준 전환 (기본 꺼짐).",
-          "목표를 길게 누르면 발사. 컨트롤러 입력 우선."
-        ]
-      },
-      {
         "kind": "warning",
         "page_break_before": true,
         "paragraphs": [
@@ -489,20 +405,6 @@
         "kind": "free",
         "paragraphs": [
           "Бесплатно, не продаётся. Исходный код ядра открыт."
-        ]
-      },
-      {
-        "kind": "touch",
-        "page_break_before": true,
-        "paragraphs": [
-          "Сенсорное управление (только с модами)",
-          "Касание — левый клик. Ведите для перетаскивания.",
-          "Касание 2 пальцами — правая кнопка, 3 — средняя.",
-          "Прокрутка двумя пальцами (нужен REPENTOGON).",
-          "Держите 4 пальца 0,7 с для смены режима тачпада.",
-          "Ведите для наведения. Двойной тап и удержание для переноса.",
-          "5 пальцев на 1 с — переключить прицел (изначально выкл.).",
-          "Удерживайте цель для стрельбы. Геймпад имеет приоритет."
         ]
       },
       {

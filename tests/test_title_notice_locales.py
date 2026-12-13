@@ -30,8 +30,13 @@ class TitleNoticeLocaleTests(unittest.TestCase):
         for code, content in self.catalogs.items():
             with self.subTest(code=code):
                 self.assertEqual([s['kind'] for s in content['sections']],
-                                 ['intro', 'free', 'touch', 'warning', 'disclaimer', 'downloads'])
-                self.assertTrue(content['sections'][2]['page_break_before'])
+                                 ['intro', 'free', 'warning', 'disclaimer', 'downloads'])
+                guide = b.GUIDE_COPY[code]
+                self.assertEqual(len(guide['tabs']), 4)
+                self.assertEqual(len(b.settings_guide_lines(content, self.font)), 4)
+                if code == 'zh':
+                    self.assertEqual(guide['tabs'][3], '触摸操作')
+                    self.assertIn('五指', ''.join(guide['pages'][3]))
                 b.validate_labels(content, self.font)
                 pages = b.paginate(content, self.font)
                 self.assertLessEqual(len(pages), b.MAX_PAGES)

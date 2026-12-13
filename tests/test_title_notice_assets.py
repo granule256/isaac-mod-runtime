@@ -215,7 +215,7 @@ class TitleNoticeAssetsTests(unittest.TestCase):
                 "SettingsGuideRowSelected": (144, 18),
                 "SettingsView": (72, 24),
                 "SettingsGuideHelp": (264, 18),
-                **{f"SettingsGuide_{page}": (336, 216) for page in range(3)},
+                **{f"SettingsGuide_{page}": (336, 216) for page in range(4)},
                 "SettingsConsoleHelp": (264, 18),
                 "SettingsRepentogonHelp": (264, 18),
                 "SettingsDailyChallengeHelp": (264, 18),
@@ -269,7 +269,7 @@ class TitleNoticeAssetsTests(unittest.TestCase):
             self.assertNotEqual(crop_bytes("SettingsEntry"),
                                 crop_bytes("SettingsEntrySelected"),
                                 "selected settings tab must have a visible bake")
-            self.assertEqual(len({crop_bytes(f"SettingsGuide_{index}") for index in range(3)}), 3)
+            self.assertEqual(len({crop_bytes(f"SettingsGuide_{index}") for index in range(4)}), 4)
 
     def test_binary_bmfont_parser_reads_metrics_and_case_insensitive_page(self):
         b = self.api()

@@ -33,7 +33,7 @@ DEFAULT_SETTINGS_UI = {
     "entry": "Runtime Settings", "header": "Runtime Settings",
     "console": "Console", "repentogon": "REPENTOGON",
     "network_mode": "Network Mode",
-    "guide": "How to play", "view": "View", "guide_help": "Console, REPENTOGON and Network Mode.",
+    "guide": "How to play", "view": "View", "guide_help": "Console, REPENTOGON, Network Mode and touch controls.",
     "footer": "A: toggle  B: close",
     "on": "On", "off": "Off",
     "offline": "Offline", "online": "Online",
@@ -69,7 +69,7 @@ SETTINGS_UI = {
     "zh": {**DEFAULT_SETTINGS_UI, "entry": "兼容层设置", "header": "兼容层设置",
            "console": "控制台", "repentogon": "忏悔龙扩展",
            "network_mode": "联网模式", "network_help": "关闭后可带模组进行每日练习。", "footer": "A 确认  B 关闭",
-           "guide": "使用说明", "view": "查看", "guide_help": "控制台、忏悔龙和联网模式。",
+           "guide": "使用说明", "view": "查看", "guide_help": "控制台、忏悔龙、联网模式和触摸操作。",
            "on": "开", "off": "关", "on_saving": "开（保存中）",
            "off_saving": "关（保存中）", "on_reload": "开（需重启）",
            "off_reload": "关（需重启）", "save_failed": "保存失败",
@@ -145,7 +145,7 @@ SETTINGS_FRAMES = {
 SETTINGS_INK = (27, 24, 21, 255)
 
 GUIDE_TOP = 400
-GUIDE_COPY = {
+BASE_GUIDE_COPY = {
     "en": {
         "tabs": ("Console", "REPENTOGON", "Network Mode"),
         "footer": "Left / Right: pages   B: back",
@@ -179,6 +179,97 @@ GUIDE_COPY = {
         ),
     },
 }
+
+TOUCH_GUIDE = {
+    "en": ("Touch controls", (
+        "For mods only. Controller input takes priority.",
+        "Tap or hold for left click. Hold and slide to drag.",
+        "Tap with 2 fingers to right-click or 3 to middle-click.",
+        "Slide 2 fingers to scroll (requires REPENTOGON).",
+        "Hold 4 fingers for 0.7 s to toggle touchpad mode.",
+        "Slide to hover. Tap twice and hold the second tap to drag.",
+        "Hold 5 fingers for 1 s to toggle aim (off by default).",
+        "With touch aim on, hold a target to fire.",
+    )),
+    "zh": ("触摸操作", (
+        "仅启用模组时生效，手柄优先。",
+        "单指轻点或长按模拟左键，按住滑动可拖动。",
+        "双指轻点为右键，三指轻点为中键。",
+        "双指滑动模拟滚轮，需启用忏悔龙。",
+        "四指长按约 0.7 秒切换触控板模式。",
+        "单指滑动可悬停。轻点两次，第二次按住拖动。",
+        "五指长按约 1 秒开关触摸瞄准，默认关闭。",
+        "开启瞄准后，按住屏幕上的目标即可射击。",
+    )),
+    "de": ("Touch", (
+        "Nur mit Mods.",
+        "Tippen oder halten für Linksklick. Zum Ziehen wischen.",
+        "2 Finger tippen für Rechtsklick, 3 für Mittelklick.",
+        "Mit 2 Fingern scrollen (nur mit REPENTOGON).",
+        "4 Finger 0,7 s halten für den Touchpad-Wechsel.",
+        "Wischen zum Zeigen. Doppeltippen und halten zum Ziehen.",
+        "5 Finger 1 s halten schaltet Touch-Zielen um (anfangs aus).",
+        "Ziel zum Schießen halten. Controller hat Vorrang.",
+    )),
+    "es": ("Control táctil", (
+        "Solo con mods.",
+        "Toca para el clic izquierdo. Desliza sin soltar para arrastrar.",
+        "Toca con 2 dedos para el clic derecho o 3 para el central.",
+        "Desliza 2 dedos para desplazarte (requiere REPENTOGON).",
+        "Mantén 4 dedos 0,7 s para alternar el panel táctil.",
+        "Desliza el cursor. Toca dos veces y mantén para arrastrar.",
+        "5 dedos 1 s para alternar la mira táctil (apagada al inicio).",
+        "Mantén el objetivo para disparar. El mando tiene prioridad.",
+    )),
+    "fr": ("Tactile", (
+        "Avec mods uniquement.",
+        "Clic gauche en touchant. Glissez sans lâcher pour déplacer.",
+        "Touchez à 2 doigts pour un clic droit, à 3 pour un clic central.",
+        "Glissez à 2 doigts pour défiler (avec REPENTOGON).",
+        "Maintenez 4 doigts 0,7 s pour basculer en mode pavé tactile.",
+        "Glissez pour survoler. Tapez deux fois et tenez pour déplacer.",
+        "5 doigts 1 s pour la visée tactile (désactivée par défaut).",
+        "Maintenez la cible pour tirer. La manette est prioritaire.",
+    )),
+    "jp": ("タッチ操作", (
+        "MOD有効時のみ。",
+        "1本指でタップして左クリック。押したまま動かすとドラッグ。",
+        "2本指でタップして右クリック、3本指で中央クリック。",
+        "2本指でスライドしてスクロール（要REPENTOGON）。",
+        "4本指で約0.7秒長押しでタッチパッドを切替。",
+        "スライドでカーソル移動。2回タップし、2回目を押したままドラッグ。",
+        "5本指で約1秒長押しで照準を切替（初期はオフ）。",
+        "標的を長押しで射撃。コントローラー優先。",
+    )),
+    "kr": ("터치 조작", (
+        "모드 사용 시에만 적용.",
+        "탭하면 왼쪽 클릭, 누른 채 움직이면 드래그.",
+        "두 손가락으로 탭하면 오른쪽 클릭, 세 손가락은 가운데 클릭.",
+        "두 손가락으로 밀면 스크롤 (REPENTOGON 필요).",
+        "네 손가락으로 0.7초 누르면 터치패드 모드 전환.",
+        "밀어서 커서 이동. 두 번 탭한 뒤 두 번째 탭을 누른 채 드래그.",
+        "다섯 손가락으로 1초 누르면 터치 조준 전환 (기본 꺼짐).",
+        "목표를 길게 누르면 발사. 컨트롤러 입력 우선.",
+    )),
+    "ru": ("Касания", (
+        "Только с модами. Ведите пальцем для наведения.",
+        "Касание — левый клик. Ведите для перетаскивания.",
+        "Касание 2 пальцами — правая кнопка, 3 — средняя.",
+        "Прокрутка двумя пальцами (нужен REPENTOGON).",
+        "Держите 4 пальца 0,7 с для смены режима тачпада.",
+        "Для переноса коснитесь дважды и удерживайте.",
+        "5 пальцев на 1 с — переключить прицел (изначально выкл.).",
+        "Удерживайте цель для стрельбы. Геймпад имеет приоритет.",
+    )),
+}
+GUIDE_COPY = {}
+for _lang, (_tab, _gestures) in TOUCH_GUIDE.items():
+    _guide = BASE_GUIDE_COPY.get(_lang, BASE_GUIDE_COPY["en"])
+    GUIDE_COPY[_lang] = {
+        "tabs": (*_guide["tabs"], _tab),
+        "footer": _guide["footer"],
+        "pages": (*_guide["pages"], _gestures),
+    }
 
 RESOURCE_ROOT = Path("atmosphere/contents/010021C000B6A000/romfs/rp_patch")
 INK = (49, 36, 32, 255)
@@ -482,18 +573,19 @@ def settings_guide_lines(content: dict, font: Font) -> list[list[tuple[str, int]
     copy = GUIDE_COPY.get(language, GUIDE_COPY["en"])
     font.width(copy["footer"])
     for tab in copy["tabs"]:
-        if font.width(tab) > 96:
+        if font.width(tab) > 72:
             raise ValueError(f"settings guide tab too wide: {tab}")
     pages = []
     for paragraphs in copy["pages"]:
+        gap = 1 if len(paragraphs) > 6 else 5
         y = 66
         lines = []
         for paragraph in paragraphs:
             for line in wrap_text(paragraph, font, 284, prefer_words=language != "zh"):
                 lines.append((line, y))
                 y += font.line_height
-            y += 5
-        if y - 5 > 183:
+            y += gap
+        if y - gap > 183:
             raise ValueError(f"settings guide body too tall for {language}")
         pages.append(lines)
     return pages
@@ -629,7 +721,7 @@ def render_asset(content: dict, font: Font, basename: str = "nnotice",
         draw_text(atlas, font, header, x + (PAPER_WIDTH - font.width(header)) // 2, y + 19, SETTINGS_INK)
         for tab_index, tab in enumerate(copy["tabs"]):
             width = font.width(tab)
-            left = x + 64 + tab_index * 104 - width // 2
+            left = x + 54 + tab_index * 76 - width // 2
             active = tab_index == index
             draw_text(atlas, font, tab, left, y + 43, RED if active else MUTED)
             if active:

@@ -147,8 +147,12 @@ int main() {
       check(s.Settings().guide_open()&&s.Settings().guide_page()==0,"guide opens on Console");
       step(s,Right,4);
       check(s.Settings().guide_page()==1,"holding Right turns one guide page");
+      step(s);step(s,Right);
+      check(s.Settings().guide_page()==2,"Network Mode stays third");
       step(s);step(s,Right);step(s);step(s,Right);
-      check(s.Settings().guide_page()==2,"guide ends on Network Mode");
+      check(s.Settings().guide_page()==3,"guide ends on Touch Controls");
+      step(s);step(s,Left);
+      check(s.Settings().guide_page()==2,"Left returns to Network Mode");
       step(s);step(s,Back,4);
       check(s.Settings().open()&&!s.Settings().guide_open()&&s.BlocksTitleConfirm(),"Back returns to settings");
       check(s.Settings().selected()==title::Row::Guide,"Back restores guide selection");
