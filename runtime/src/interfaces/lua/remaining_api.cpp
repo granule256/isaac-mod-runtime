@@ -3157,8 +3157,9 @@ int LevelGetCurrentRoomDesc(lua_State* state) {
         RecordNativeStateFallback(kFbLevelGetCurrentRoomDesc);
         return PushRoomDescriptor(state, 0, level);
     }
-    const std::uintptr_t index = CurrentRoomIndex(level);
-    if (index == kUnallocatedGridIndex) {
+    // The Devil Room uses -1. Only a failed read means no index here.
+    std::uint32_t index{};
+    if (!ReadDescriptorU32(level, kLevelCurrentRoomIndexOffset, &index)) {
         RecordNativeStateFallback(kFbLevelGetCurrentRoomDesc);
         return PushRoomDescriptor(state, 0, level);
     }

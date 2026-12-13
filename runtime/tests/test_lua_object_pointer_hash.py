@@ -25,7 +25,7 @@ mod:AddCallback(ModCallbacks.MC_PRE_GET_COLLECTIBLE,function()
  end
  local level=Game():GetLevel()
  local a=level:GetCurrentRoomDesc()
- local b=level:GetRoomByIdx(84)
+ local b=level:GetRoomByIdx(EXPECT_DEVIL and -1 or 84)
  local c=level:GetRoomByIdx(97)
  assert(a~=b,'test requires independent wrappers')
  assert(GetPtrHash(a)~=0,'live descriptor hash is zero')
@@ -60,7 +60,10 @@ mod:AddCallback(ModCallbacks.MC_PRE_GET_COLLECTIBLE,function()
      if ptrHash==GetPtrHash(nativeMode and level:GetRoomByIdx(desc.SafeGridIndex,i) or descriptors[i+1]) then return i end
    end
  end
- for i=0,2 do assert(dimension(descriptors[i+1])==i,'dimension identity mismatch') end
+ for i=0,2 do
+   local expected=EXPECT_DEVIL and i==0 and -2 or i
+   assert(dimension(descriptors[i+1])==expected,'dimension identity mismatch')
+ end
  if nativeMode then
    print('NATIVE_DIMENSIONS')
    assert(GetPtrHash(level:GetRoomByIdx(999))~=0,'native static descriptor lost identity')
@@ -99,18 +102,23 @@ HARNESS = DESCRIPTOR_HARNESS.replace(
     'if (std::strcmp(scenario, "top_level") == 0) {\n        script =',
     'if (true) {\n        script = R"HASH(' + SCRIPT + ')HASH";\n    } else if (std::strcmp(scenario, "top_level") == 0) {\n        script =', 1)
 HARNESS = HARNESS.replace('    const char* script = nullptr;', r'''
-    if(std::strcmp(scenario,"native")==0) {
+    if(std::strcmp(scenario,"native")==0 || std::strcmp(scenario,"devil")==0) {
         WriteAt<std::uint32_t>(g_ModuleBytes,kLevelGetRoomByIdxOffset,kLevelGetRoomByIdxEntryWord);
         for(unsigned slot=0;slot<3;++slot){WriteAt<std::uint32_t>(g_LevelBytes,0x18+slot*0x100,84);WriteAt<std::uint32_t>(g_LevelBytes,0x1c+slot*0x100,84);}
+    }
+    if(std::strcmp(scenario,"devil")==0) {
+        WriteAt<std::uint32_t>(g_LevelBytes,kLevelCurrentRoomIndexOffset,0xffffffffu);
+        WriteAt<std::uint32_t>(g_LevelBytes,0x18,0xffffffffu);
+        WriteAt<std::uint32_t>(g_LevelBytes,0x1c,0xffffffffu);
     }
     const char* script = nullptr;
 ''')
 HARNESS = HARNESS.replace('    const auto result = LuaRuntime::InitializeFromBuffer(script, std::strlen(script), "@roomdesc.lua");',r'''
-    const std::string initializedScript = std::string(std::strcmp(scenario,"native")==0 ? "EXPECT_NATIVE=true\n" : "") + script;
+    const std::string initializedScript = std::string(std::strcmp(scenario,"devil")==0 ? "EXPECT_NATIVE=true; EXPECT_DEVIL=true\n" : std::strcmp(scenario,"native")==0 ? "EXPECT_NATIVE=true\n" : "") + script;
     const auto result = LuaRuntime::InitializeFromBuffer(initializedScript.data(),initializedScript.size(),"@roomdesc.lua");
 ''')
 HARNESS = HARNESS.replace('    return 0;\n}\n', r'''
-    if (std::strcmp(scenario,"native")==0) return 0;
+    if (std::strcmp(scenario,"native")==0 || std::strcmp(scenario,"devil")==0) return 0;
     if (std::strcmp(scenario,"count_zero")==0) {
         WriteAt<std::uint32_t>(g_LevelBytes,0x21510,0);
     } else if (std::strcmp(scenario,"module_changed")==0) {
@@ -157,10 +165,10 @@ class LuaObjectPointerHashTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.temporary.cleanup()
     def test_descriptor_identity_dimensions_and_lifetime(self):
-        for scenario in ('module_changed','owner_missing','native'):
+        for scenario in ('module_changed','owner_missing','native','devil'):
             with self.subTest(scenario=scenario):
                 result=subprocess.run([str(self.binary),scenario],text=True,capture_output=True)
                 self.assertEqual(result.returncode,0,result.stdout+result.stderr)
                 self.assertIn('IDENTITY_OK',result.stdout)
-                if scenario!='native': self.assertIn('INVALIDATED',result.stdout)
+                if scenario not in ('native','devil'): self.assertIn('INVALIDATED',result.stdout)
                 else: self.assertIn('NATIVE_DIMENSIONS',result.stdout)
