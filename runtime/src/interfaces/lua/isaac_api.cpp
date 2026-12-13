@@ -9445,6 +9445,14 @@ int EngineMethodHandler(lua_State* state) {
                 lua_pushinteger(state, -1);
                 lua_replace(state, 3);
             }
+            // The native door lookup dereferences empty cells during ChangeRoom.
+            if (isaac::runtime::IsIntegerArgument(state, 2) &&
+                isaac::runtime::IsIntegerArgument(state, 3) &&
+                isaac::runtime::IsEmptyRoomTarget(
+                    static_cast<std::int32_t>(lua_tointeger(state, 2)),
+                    static_cast<std::int32_t>(lua_tointeger(state, 3)))) {
+                return luaL_error(state, "Game:ChangeRoom target grid cell has no room");
+            }
         }
         if (row->id == kGameStartRoomTransitionId) {
             // 固定PC main.lua补公开缺省；本运行时不加载整份启动包装，故在同一入口补齐。

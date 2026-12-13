@@ -287,6 +287,8 @@ int main(int argc, char** argv) {
             " print('TREASURE_FLAGS='..tostring(level:GetRoomByIdx(97).Flags))"
             " print('TREASURE_DISPLAY='..tostring(level:GetRoomByIdx(97).DisplayFlags))"
             " print('TREASURE_CLEAR='..tostring(level:GetRoomByIdx(97).Clear))"
+            " local vacant = level:GetRoomByIdx(12)"
+            " assert(vacant and vacant.GridIndex == -1 and vacant.Data == nil, 'vacant grid has room data')"
             " local missing = level:GetRoomByIdx(999)"
             " print('MISSING='..tostring(missing)..' MISSING_GRID='..tostring(missing.GridIndex))"
             " print('NEGATIVE='..tostring(level:GetRoomByIdx(-2)))"

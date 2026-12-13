@@ -3078,7 +3078,8 @@ std::uintptr_t CurrentRoomIndex(std::uintptr_t level) noexcept {
     return index;
 }
 
-int PushRoomDescriptor(lua_State* state, std::uintptr_t descriptor, std::uintptr_t level) {
+int PushRoomDescriptor(lua_State* state, std::uintptr_t descriptor, std::uintptr_t level,
+                       bool gridLookup = false) {
     // 2026-09-19：永远给对象，哪怕这一刻拿不到地址。
     //
     // 原来 `descriptor == 0` 时推 nil，真机代价（GoodTrip 的 `scripts/floor.lua:15-16`）：
@@ -3095,7 +3096,9 @@ int PushRoomDescriptor(lua_State* state, std::uintptr_t descriptor, std::uintptr
         auto* empty = static_cast<LuaRuntime::RoomDescriptorHandle*>(
             lua_newuserdata(state, sizeof(LuaRuntime::RoomDescriptorHandle)));
         empty->descriptor = nullptr;
-        empty->level = nullptr;
+        // Keep the source level for a vacant grid lookup. During a room
+        // transition the current descriptor can instead be temporarily unavailable.
+        empty->level = gridLookup ? isaac::runtime::engine_memory::AsObject(level) : nullptr;
         empty->moduleBase = EngineModuleBase();
         luaL_getmetatable(state, LuaRuntime::kRoomDescriptorMetatable);
         lua_setmetatable(state, -2);
@@ -3223,7 +3226,7 @@ int LevelGetRoomByIdx(lua_State* state) {
     }
     return PushRoomDescriptor(
         state, FindDescriptorByGridIndexTracked(level,
-                                             static_cast<std::uint32_t>(requested)), level);
+                                             static_cast<std::uint32_t>(requested)), level, true);
 }
 
 int LevelGetRooms(lua_State* state) {
@@ -3649,6 +3652,19 @@ std::uintptr_t ResolveRoomDescriptorArgument(lua_State* state, int index) noexce
     // 原生还会返回静态空描述符/特殊房描述符，不能用Count、GridIndex或
     // 内联数组范围过滤。验证当前来源与实际可读性，不重新扫描或再次调引擎。
     return IsEngineMemoryReadable(descriptor, kDescriptorStride) ? descriptor : 0;
+}
+
+bool IsEmptyRoomTarget(std::int32_t index, std::int32_t dimension) noexcept {
+    // Special rooms use negative IDs. Only validate ordinary grid changes.
+    if (index < 0) return false;
+    if (static_cast<std::uint32_t>(index) >= kDescriptorGridsPerDimension ||
+        dimension < -1 || dimension > 2) return true;
+    const auto level = ResolveLevelForDescriptor();
+    if (!level || !LevelGetRoomByIdxMethod()) return false;
+    const auto descriptor = ResolveDescriptorNative(level, index, dimension);
+    std::uintptr_t data{};
+    return !descriptor || !engine_memory::ReadAt(descriptor + kDataOffset, &data,
+                                                   &IsEngineMemoryReadable) || !data;
 }
 
 // 让"当前房间解析"的派发窗口内缓存立即失效。
@@ -4535,7 +4551,12 @@ int RoomDescriptorIndex(lua_State* state) {
             return 1;
         }
         if (std::strcmp(key, "Data") == 0) {
-            // 空句柄 = "这一刻没有房间数据" ⇒ 记一次，再给**字段全 0 的表**（与 071 同形）。
+            // An absent grid cell has no RoomConfig. Lua checks .Data
+            // before opening red doors or finding the edges of a floor.
+            if (handle->level) {
+                lua_pushnil(state);
+                return 1;
+            }
             RecordRoomDescriptorDataMiss(0);
             PushEmptyRoomConfigRoom(state);
             return 1;
@@ -4622,6 +4643,12 @@ int RoomDescriptorIndex(lua_State* state) {
         static_cast<void>(isaac::runtime::engine_memory::ReadAt(descriptor + kDataOffset, &data,
                                                                &IsEngineMemoryReadable));
         if (data == 0) {
+            std::uint32_t gridIndex{};
+            if (ReadDescriptorU32(descriptor, kGridIndexOffset, &gridIndex) &&
+                gridIndex == kUnallocatedGridIndex) {
+                lua_pushnil(state);
+                return 1;
+            }
             RecordRoomDescriptorDataMiss(descriptor);
         }
         PushRoomConfigRoom(state, data,descriptor);

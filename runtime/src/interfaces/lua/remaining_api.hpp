@@ -204,5 +204,6 @@ void SetRandomU32HostImplementation(std::uint32_t (*function)()) noexcept;
 // 换房类入口（`Game:ChangeRoom` / `Game:StartRoomTransition` / `Isaac.ExecuteCommand`）
 // 各调一次 —— 保证同一派发窗口里后续的查询也会重新解析（拿到新房间）。
 void InvalidateCurrentRoomCache() noexcept;
+[[nodiscard]] bool IsEmptyRoomTarget(std::int32_t index, std::int32_t dimension) noexcept;
 
 } // namespace isaac::runtime
