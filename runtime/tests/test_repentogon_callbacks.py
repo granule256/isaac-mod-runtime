@@ -858,7 +858,7 @@ end)
         script+=R"lua(
 m:AddCallback(1133,function(_,chance)
  assert(chance==0.375 or chance==0.5);calls=calls+1
- if chance==0.375 then return '0.75' end
+ if chance==0.375 then return 0.75 end
 end)
 m:AddCallback(1201,function(...)assert(select('#',...)==1);calls=calls+1;return true end)
 m:AddCallback(1099,function(_,g)assert(#g:GetAllRooms()==0);calls=calls+1 end)
@@ -1129,7 +1129,7 @@ local f;f=function()m:RemoveCallback(1400,f);calls=calls+1 end;m:AddCallback(140
         }else if(mode=="remaining_phases"){
             Event event{};event.id=1133;event.kind=EventKind::Number;event.number=.375f;
             auto result=Dispatch(event);Check();assert(result.hasNumber&&result.number==.75f);
-            event.number=.5f;result=Dispatch(event);Check();assert(result.hasNumber&&result.number==0);
+            event.number=.5f;result=Dispatch(event);Check();assert(result.hasNumber&&result.number==.5f);
             result=Dispatch({1201});Check();assert(result.hasBoolean&&result.boolean);
             event={};event.id=1099;event.kind=EventKind::LevelGenerator;event.object=Address(room);
             Dispatch(event);Check();

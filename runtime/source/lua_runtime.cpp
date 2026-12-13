@@ -5559,7 +5559,7 @@ if(id==1028||id==1029)return;
         return;
     }
     if(id==1113||id==1114||id==1115||id==1130||id==1132||id==1133||id==1150||id==1225) {
-        if(id!=1130&&id!=1133&&!lua_isnumber(state,-1))return;
+        if(!lua_isnumber(state,-1))return;
         context.result.hasNumber=true;
         context.result.number=static_cast<float>(lua_tonumber(state,-1));
         return;

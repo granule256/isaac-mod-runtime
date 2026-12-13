@@ -249,6 +249,11 @@ local function MakeExtensionRunner(invoke, nextMatching)
         local innateCount=callbackId==1092
         local innateValue,innatePlayer,innateItem,innateTrueOnly
         if innateCount then innateValue,innatePlayer,innateItem,innateTrueOnly=... end
+        -- REPENTOGON passes the last numeric chance to the next listener.
+        -- A listener that only observes the chance leaves it unchanged.
+        local devilChance=callbackId==1130 or callbackId==1132 or callbackId==1133
+        local chance
+        if devilChance then chance=... end
         local evaluateStat=callbackId==1226
         local statPlayer,statStage,statValue
         if evaluateStat then statPlayer,statStage,statValue=... end
@@ -315,6 +320,7 @@ local function MakeExtensionRunner(invoke, nextMatching)
                     elseif multiShot then result=invoke(callbackId,entry,shotPlayer,shotParams,shotWeapon)
                     elseif innateCount then result=invoke(callbackId,entry,innateValue,innatePlayer,innateItem,innateTrueOnly)
                     elseif evaluateStat then result=invoke(callbackId,entry,statPlayer,statStage,statValue)
+                    elseif devilChance then result=invoke(callbackId,entry,chance)
                     elseif customCache then result=invoke(callbackId,entry,cachePlayer,cacheTag,cacheValue)
                     elseif bagCrafting then result=invoke(callbackId,entry,bagPlayer,bagPickup,bagValues)
                     elseif addTrinket then result=invoke(callbackId,entry,trinketPlayer,trinketId,trinketFirst,select(4,...))
@@ -380,6 +386,7 @@ local function MakeExtensionRunner(invoke, nextMatching)
                             if type(mt)=="table" and mt.__type=="MultiShotParams" then shotParams=result end
                         elseif innateCount then innateValue=result
                         elseif evaluateStat then statValue=result
+                        elseif devilChance then if type(result)=="number" then chance=result end
                         elseif customCache then cacheValue=result
                         elseif maxCharge then if math.type(result)=="integer" then maxValue=result end
                         elseif heartLimit then if math.type(result)=="integer" then limitValue=result end
@@ -420,6 +427,7 @@ local function MakeExtensionRunner(invoke, nextMatching)
                     elseif multiShot then result=invoke(callbackId,entry,shotPlayer,shotParams,shotWeapon)
                     elseif innateCount then result=invoke(callbackId,entry,innateValue,innatePlayer,innateItem,innateTrueOnly)
                     elseif evaluateStat then result=invoke(callbackId,entry,statPlayer,statStage,statValue)
+                    elseif devilChance then result=invoke(callbackId,entry,chance)
                     elseif customCache then result=invoke(callbackId,entry,cachePlayer,cacheTag,cacheValue)
                     elseif bagCrafting then result=invoke(callbackId,entry,bagPlayer,bagPickup,bagValues)
                     elseif addTrinket then result=invoke(callbackId,entry,trinketPlayer,trinketId,trinketFirst,select(4,...))
@@ -485,6 +493,7 @@ local function MakeExtensionRunner(invoke, nextMatching)
                             if type(mt)=="table" and mt.__type=="MultiShotParams" then shotParams=result end
                         elseif innateCount then innateValue=result
                         elseif evaluateStat then statValue=result
+                        elseif devilChance then if type(result)=="number" then chance=result end
                         elseif customCache then cacheValue=result
                         elseif maxCharge then if math.type(result)=="integer" then maxValue=result end
                         elseif heartLimit then if math.type(result)=="integer" then limitValue=result end
@@ -507,6 +516,7 @@ local function MakeExtensionRunner(invoke, nextMatching)
         if tearHit then return tearParams end
         if multiShot then return shotParams end
         if innateCount then return innateValue end
+        if devilChance then return chance end
         if evaluateStat then return statValue end
         if customCache then return cacheValue end
         if addTrinket then return trinketCombined or trinketLastType end

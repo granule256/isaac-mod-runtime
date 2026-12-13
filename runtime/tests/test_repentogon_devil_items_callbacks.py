@@ -1,4 +1,4 @@
-"""Initial devil chance overrides use the pinned tonumber return semantics."""
+"""Devil chance listeners pass the latest numeric chance through the entire chain."""
 from pathlib import Path
 import subprocess
 import tempfile
@@ -8,24 +8,40 @@ from . import test_support
 
 
 class DevilItemsCallbackTests(unittest.TestCase):
-    def test_number_string_nil_and_boolean_results(self):
+    def test_chance_callbacks_chain_numbers_and_ignore_other_results(self):
         source=fixture.RUNTIME_DRIVER.replace(
             'if(mode=="off"||mode=="none"){\n        script+=',r'''if(mode=="devil_items"){
  script+=R"lua(
  assert(ModCallbacks.MC_PRE_DEVIL_APPLY_ITEMS==1130)
- m:AddCallback(1130,function(_,chance)
-  assert(math.abs(chance-.01)<1e-7);calls=calls+1
-  if calls==1 then return .35 elseif calls==2 then return '0.5'
-  elseif calls==3 then return nil else return false end
- end)
+ for _,id in ipairs({1130,1132,1133}) do
+  m:AddCallback(id,function(_,chance)
+   calls=calls+1
+   if chance==.25 then return .5 end
+   if chance==.75 then return 0 end
+   if chance==1 then return false end
+   if chance==1.25 then return '0.5' end
+  end)
+  m:AddCallback(id,function(_,chance)
+   calls=calls+1
+   if chance==.5 then return chance+.125 end
+  end)
+  m:AddCallback(id,function()calls=calls+1 end)
+ end
  )lua";
  }else if(mode=="off"||mode=="none"){
         script+=''',1)
         source=source.replace('if(mode=="catalog"){\n            assert(',r'''if(mode=="devil_items"){
- Event event{1130,EventKind::Number};event.number=.01f;
- const float values[]={.35f,.5f,0,0};
- for(const auto value:values){const auto r=Dispatch(event);Check();assert(r.hasNumber&&r.number==value);}
- assert(Number("calls")==4);
+ for(unsigned id:{1130u,1132u,1133u}){
+  Event event{id,EventKind::Number};
+  const float inputs[]={.25f,.75f,1.f,1.25f,1.35f};
+  const float expected[]={.625f,0.f,1.f,1.25f,1.35f};
+  for(int i=0;i<5;++i){
+   event.number=inputs[i];
+   const auto result=Dispatch(event);Check();
+   assert(result.hasNumber&&result.number==expected[i]);
+  }
+ }
+ assert(Number("calls")==45);
  }else if(mode=="catalog"){
             assert(''',1)
         with tempfile.TemporaryDirectory() as folder:
