@@ -196,16 +196,9 @@ constexpr ApiDeviation kApiDeviations[] = {
     {0x09010008,
      ApiDeviationKind::NotInEngine,
      "PC 契约：tools/pc_contract_docs/Input.md:121 「#### boolean IsMouseBtnPressed ( [Mouse](enums/Mouse.md) button )」"
-     "PC 的 `Input.IsMouseBtnPressed(Mouse)` 回答「**某一个**鼠标键现在按着没有」（`Input.md:123` 列了"
-     "左右键、滚轮、侧键）。**现状（2026-09-28 批次 192 起）**：语义由用户定为「手指在屏幕上 = 左键"
-     "按下」⇒ 只要屏幕上有手指就返回 **true**，没有就 false；参数仍照 PC 要求校验（`Mouse` 枚举）。"
-     "偏离后果：**不区分是哪个键** —— 模组问右键 / 滚轮 / 侧键，得到的与问左键**同一个答案**"
-     "（PC 上这几者是独立的）；把「右键按下」当成一个独立事件去分支的模组会误触发。"
-     "不抛错是硬要求 —— 它被每帧的鼠标状态跟踪调用，抛错会让整条回调被派发器摘掉。"
-     "性质：debt（我们的欠账）——理由：★ 2026-09-28 批次 192 **改档**（同 `GetMousePosition`）："
-     "指针源已经有了（触摸屏），剩下的欠账是**把多个键位映射开**（触摸屏本身只给一个「按下」，"
-     "要区分左右键得像 PC 那样另找输入源或约定手势），属还能继续做的工作、不是平台固有。"
-     "判据：runtime/tests/test_touch_pointer.py、runtime/tests/test_goodtrip_batch_a.py。"},
+     "触摸屏模拟左键、右键和中键，按键号独立查询。无效编号和没有映射的按键返回 false。"
+     "剩余 debt：触摸手势没有侧键；此前按平台固有登记的限制已缩小。"
+     "判据：runtime/tests/test_touch_pointer.py、runtime/tests/test_touch_mouse.py。"},
     {0x03010011,
      ApiDeviationKind::Placeholder,
      "PC 契约：tools/pc_contract_docs/Level.md:260 「#### int GetStartingRoomIndex」"

@@ -6,6 +6,7 @@
 #include "input_edge.hpp"
 
 #include <atomic>
+#include <cmath>
 #include <cstring>
 
 #include "interfaces/lua/api_sequence_probe.hpp"
@@ -416,7 +417,6 @@ int InputGetButtonValue(lua_State* state);
 int InputIsActionTriggered(lua_State* state);
 int InputIsActionPressed(lua_State* state);
 int InputGetActionValue(lua_State* state);
-// 鼠标两条（，为 GoodTrip 补）：Switch 上明确降级，见实现处注释。
 int InputGetMousePosition(lua_State* state);
 int InputIsMouseBtnPressed(lua_State* state);
 // 每帧"全动作快照"的刷新（定义在下面的处理器之后，口径见探针数组的声明处）。
@@ -1098,33 +1098,21 @@ int InputGetMousePosition(lua_State* state) {
     // 抛错会让整条回调被派发器摘掉。没有触摸时给**上一次**的位置（"鼠标不动时位置不变"）。
     const bool worldCoordinates = lua_gettop(state) == 1 && lua_isboolean(state, 1) &&
                                   lua_toboolean(state, 1) != 0;
-    static TouchPointerSnapshot gameTouch{};
-    if (!console::ConsoleCapturesInput()) {
-        const TouchPointerSnapshot touch = ReadTouchPointer();
-        gameTouch=touch;
-    }
-    float x = static_cast<float>(gameTouch.rawX);
-    float y = static_cast<float>(gameTouch.rawY);
-    if (worldCoordinates) {
-        float world[2] = {x, y};
-        // 引擎还没进局（`g_Game` 为空）或换算常量读不到 ⇒ **原样返回输入**（PC 的空指针保护行为）。
-        static_cast<void>(TransformScreenToWorldPosition(&x, world));
-        x = world[0];
-        y = world[1];
-    }
-    // `PushLuaVector` 收的是 float（Isaac 的 Vector 分量本来就是 float），显式转，别靠隐式收窄。
-    PushLuaVector(state, x, y);
+    const auto& mouse = g_TouchMouse.state;
+    const float screen[2] = {static_cast<float>(mouse.x), static_cast<float>(mouse.y)};
+    float world[2]{};
+    const float* pos = worldCoordinates && TransformScreenToWorldPosition(screen, world)
+                     ? world : screen;
+    PushLuaVector(state, pos[0], pos[1]);
     return 1;
 }
 
-// 同 `GetMousePosition`，指针源改成触摸屏 —— 手指在屏幕上 = 左键按下
-//（用户 2026-09-28 定的语义：最接近 PC 的"按住鼠标"，且天然适配 EID 的"3 秒内动过"判定：
-// 松手 3 秒后悬停信息自动消失）。仍然**绝不抛错**（参数不对那条除外）。
 int InputIsMouseBtnPressed(lua_State* state) {
+    // 触摸屏手势在输入帧边界统一采样，查询不会消费按键。
     CheckMouseButtonArguments(state, "Input.IsMouseBtnPressed");
-    if (console::ConsoleCapturesInput()) { lua_pushboolean(state, 0); return 1; }
-    const TouchPointerSnapshot touch = ReadTouchPointer();
-    lua_pushboolean(state, !console::ConsoleCapturesInput() && touch.pressed ? 1 : 0);
+    const auto index = lua_tointeger(state, 1);
+    lua_pushboolean(state, !console::ConsoleCapturesInput() && index >= 0 && index < 8 &&
+                           g_TouchMouse.state.down(static_cast<int>(index)));
     return 1;
 }
 
@@ -1851,9 +1839,52 @@ void SampleInputFrame(std::uint32_t frame) noexcept {
     g_InputSampleDevices.store(devices + 1u, std::memory_order_relaxed);
 }
 
+// Do not change player/controller identity. Only supplement player one's
+// shooting axes when a local mod requests mouse control and the stick is idle.
+void UpdateMouseAim(unsigned frame) noexcept {
+    auto& mouse = g_TouchMouse;
+    const auto previous = mouse.aimPlayer;
+    const float oldX = mouse.aimX, oldY = mouse.aimY;
+    mouse.aimPlayer = 0;
+    if (!mouse.state.down(0)) mouse.suppressAim = false;
+    if (!mouse.aim || !mouse.state.down(0) || mouse.suppressAim ||
+        g_TouchMouseOnline || console::ConsoleCapturesInput()) return;
+    // A map selection must not become a shot when the map closes.
+    if (g_ActionEdge.Pressed(13, kNsAnyInputDevice, frame) ||
+        LuaRuntime::ConsoleConfigMenuVisible()) {
+        mouse.suppressAim = true;
+        return;
+    }
+    for (unsigned action = 4; action <= 7; ++action)
+        if (g_ActionEdge.Pressed(action,kNsAnyInputDevice,frame)) return;
+    const auto player = ResolveEnginePlayerAt(0);
+    struct Position { float x,y; } pos{};
+    const float screen[]{static_cast<float>(mouse.state.x),static_cast<float>(mouse.state.y)};
+    float target[2]{};
+    if (!player || !engine_memory::ReadField(player,kEntityPositionOffset,&pos,
+            engine_memory::EngineMemoryReadable) || !TransformScreenToWorldPosition(screen,target)) return;
+    const float dx=target[0]-pos.x, dy=target[1]-pos.y;
+    const float norm=std::sqrt(dx*dx+dy*dy);
+    if (!std::isfinite(norm) || norm<1.0F) return;
+    mouse.aimX=dx/norm;
+    mouse.aimY=dy/norm;
+    mouse.aimPlayer=player;
+    const auto directions=[](float x,float y) {
+        return (x<-0.38F ? 1u:0u) | (x>0.38F ? 2u:0u) |
+               (y<-0.38F ? 4u:0u) | (y>0.38F ? 8u:0u);
+    };
+    mouse.aimEdges=directions(mouse.aimX,mouse.aimY) &
+        ~(previous==player ? directions(oldX,oldY) : 0u);
+}
+
 // Called once after a native cycle actually polled input, before managed callbacks.
 void FrameBoundaryHookEntry(std::uint64_t frame) noexcept {
+    if (g_TouchMouseSession) {
+        const auto touch = ReadTouchPointer();
+        PollTouchMouse(touch.contacts, static_cast<unsigned>(frame), console::ConsoleCapturesInput());
+    }
     SampleInputFrame(static_cast<std::uint32_t>(frame));
+    if (g_TouchMouseSession) UpdateMouseAim(static_cast<unsigned>(frame));
 }
 
 } // namespace
@@ -1877,6 +1908,8 @@ void EndRenderInputFrame() noexcept {
 }
 
 void ResetInputEdgeState() noexcept {
+    ResetTouchPointer();
+    ResetTouchMouse();
     for (std::size_t slot = 0; slot < 32; ++slot) {
         g_PendingRenderActionEdges[slot] = 0;
         g_VisibleRenderActionEdges[slot] = 0;
@@ -1889,6 +1922,14 @@ void ResetInputEdgeState() noexcept {
     //   `FrameBoundaryHookEntry` 是上面匿名命名空间里的内部链接函数 —— 同一 TU 内取地址并对接
     //     给 `isaac::runtime` 的函数指针，合法（不给别的 TU 用这个名字）。
     isaac::runtime::SetFrameBoundaryHook(&FrameBoundaryHookEntry);
+}
+
+int InputGetMouseWheel(lua_State* state) {
+    const auto& mouse = g_TouchMouse.state;
+    const bool captured = console::ConsoleCapturesInput();
+    PushLuaVector(state, captured ? 0.0F : static_cast<float>(mouse.wheelX),
+                         captured ? 0.0F : static_cast<float>(mouse.wheelY));
+    return 1;
 }
 
 std::size_t AttachInputMethods(lua_State* state) noexcept {

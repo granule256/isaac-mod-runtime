@@ -53,6 +53,8 @@
 #include "infrastructure/relay/entry_relay_hook_adapter.hpp"
 #include "game_observer.hpp"
 #include "interfaces/lua/input_api.hpp"
+#include "interfaces/lua/touch_mouse.hpp"
+#include "domain/console/console_panel_state.hpp"
 #include "interfaces/lua/isaac_api.hpp"
 #include "interfaces/lua/repentogon_item_custom_tags.hpp"
 #include "program/item_custom_tags.hpp"
@@ -10854,7 +10856,11 @@ int EntityPlayerShootingInputCommon(lua_State* state, const char* api) {
     using EntityPlayerGetShootingInputFn = EngineVector2Abi (*)(std::uintptr_t);
     const EngineVector2Abi value =
         isaac::runtime::engine_call::AsFunction<EntityPlayerGetShootingInputFn>(method)(entity);
-    isaac::runtime::PushLuaVector(state, value.x, value.y);
+    const auto& mouse = g_TouchMouse;
+    if (mouse.aim && mouse.aimPlayer == entity && !g_TouchMouseOnline &&
+        !console::ConsoleCapturesInput() && value.x == 0 && value.y == 0)
+        PushLuaVector(state,mouse.aimX,mouse.aimY);
+    else PushLuaVector(state, value.x, value.y);
     return 1;
 }
 
@@ -14370,6 +14376,14 @@ int OptionsNewIndex(lua_State* state) {
         LuaRuntime::SetDebugConsoleEnabled(lua_toboolean(state, 3) != 0);
         return 0;
     }
+    if (key && !std::strcmp(key, "MouseControl")) {
+        g_TouchMouse.aim = lua_toboolean(state,3) != 0;
+        return 0;
+    }
+    if (key && !std::strcmp(key, "Touchpad")) {
+        g_TouchMouse.SetPad(lua_toboolean(state,3) != 0);
+        return 0;
+    }
     if(TryWriteApi700Option(state,key)){return 0;}
     if(TryWriteRuntimeOption(state,key)){return 0;}
     if (key != nullptr && std::strcmp(key, "FoundHUD") == 0) {
@@ -14399,6 +14413,14 @@ int OptionsIndex(lua_State* state) noexcept {
     const char* key = lua_tostring(state, 2);
     if (key != nullptr && std::strcmp(key, "DebugConsoleEnabled") == 0) {
         lua_pushboolean(state, LuaRuntime::DebugConsoleEnabled());
+        return 1;
+    }
+    if (key && !std::strcmp(key, "MouseControl")) {
+        lua_pushboolean(state, g_TouchMouse.aim && !g_TouchMouseOnline);
+        return 1;
+    }
+    if (key && !std::strcmp(key, "Touchpad")) {
+        lua_pushboolean(state, g_TouchMouse.pad);
         return 1;
     }
     if(TryPushApi700Option(state,key)){return 1;}

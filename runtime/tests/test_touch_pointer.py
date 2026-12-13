@@ -447,15 +447,17 @@ class TouchPointerWiringTests(unittest.TestCase):
     def test_the_two_mouse_apis_read_the_touch_screen(self):
         for name in ("InputGetMousePosition", "InputIsMouseBtnPressed"):
             body = body_of(self.input_api, name)
-            self.assertIn("ReadTouchPointer()", body, name)
+            self.assertNotIn("ReadTouchPointer()", body, name)
+            self.assertIn("g_TouchMouse.state", body, name)
+        poll = self.input_api.split("void FrameBoundaryHookEntry(std::uint64_t frame) noexcept {", 1)[1].split("\n}", 1)[0]
+        self.assertEqual(poll.count("ReadTouchPointer()"), 1)
+        self.assertIn("PollTouchMouse(touch.contacts", poll)
 
     def test_no_mouse_api_returns_a_written_off_constant(self):
         """不许再出现"恒 (0,0)" / "恒 false" 那种写死的返回值（批次 128 钉错方向的教训）。"""
         for name in ("InputGetMousePosition", "InputIsMouseBtnPressed"):
             body = body_of(self.input_api, name)
             self.assertNotIn("0.0F, 0.0F", body, name)
-            # 控制台独占输入时的有条件屏蔽，不是设备查询恒假。
-            body = body.replace("if (console::ConsoleCapturesInput()) { lua_pushboolean(state, 0); return 1; }", "")
             self.assertNotIn("lua_pushboolean(state, 0)", body, name)
 
     def test_the_hot_path_still_never_raises(self):

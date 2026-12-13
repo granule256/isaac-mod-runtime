@@ -20,6 +20,7 @@
 #include "infrastructure/call/engine_call_access.hpp"
 #include "infrastructure/memory/engine_field_access.hpp"
 #include "pc_ns_input_device_map.hpp"
+#include "interfaces/lua/touch_mouse.hpp"
 #include "runtime_constants.hpp"
 
 #include <array>
@@ -1032,6 +1033,8 @@ inline void SetControllerSlotPort(const ControllerSlotPort& port) noexcept {
 inline void SetFrameSource(FrameSource source, void* context) noexcept {
     if constexpr (kCompiledIn) {
         detail::DeactivateNative();
+        g_TouchMouseOnline = source != nullptr;
+        g_TouchMouse.Cancel(true);
         detail::g_source = source;
         detail::g_source_context = context;
         detail::ResetFrameState();

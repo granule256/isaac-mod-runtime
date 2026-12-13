@@ -124,7 +124,7 @@ class GoodTripBatchATests(unittest.TestCase):
         批次 128 在 `GetMainTwin` 上正是这么栽的）。**不抛错那一半照旧钉着**，它才是本条的用意。
         """
         body = body_of(self.sources[INPUT_API], "InputGetMousePosition")
-        self.assertIn("ReadTouchPointer()", body)
+        self.assertIn("g_TouchMouse.state", body)
         self.assertNotIn("0.0F, 0.0F", body)
         self.assertEqual(body.count("luaL_error"), 1)
 
@@ -136,8 +136,8 @@ class GoodTripBatchATests(unittest.TestCase):
         """
         body = body_of(self.sources[INPUT_API], "InputIsMouseBtnPressed")
         self.assertIn("CheckMouseButtonArguments", body)
-        self.assertIn("ReadTouchPointer()", body)
-        self.assertIn("touch.pressed", body)
+        self.assertIn("g_TouchMouse.state", body)
+        self.assertIn("g_TouchMouse.state.down(", body)
         # 不许再有"恒假"那种写死的返回值。
         self.assertNotIn("lua_pushboolean(state, 0)", body)
 

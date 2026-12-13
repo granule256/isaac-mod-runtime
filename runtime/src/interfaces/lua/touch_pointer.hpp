@@ -95,6 +95,7 @@
 #include "infrastructure/memory/engine_field_access.hpp"
 #endif
 
+#include "touch_mouse.hpp"
 #include <atomic>
 #include <cstdint>
 
@@ -147,6 +148,7 @@ struct TouchPointerSnapshot {
     // 与 PC 的"鼠标不动时位置不变"一致，也正是 GoodTrip「与上一帧的距离平方 > 4」需要的输入。
     std::uint32_t rawX;
     std::uint32_t rawY;
+    TouchContacts contacts{};
 };
 
 // ---------------------------------------------------------------------------
@@ -269,15 +271,17 @@ inline bool ReadNewestTouchFrom(ReadU64Fn readU64, ReadU32Fn readU32, std::uintp
         if (!found || sampling > newestSampling) {
             newestSampling = sampling;
             found = true;
-            *outCount = static_cast<std::uint32_t>(
-                static_cast<std::int32_t>(readU32(entry + kEntryCountOffset, 0)));
-            *outX = readU32(entry + kEntryTouch0XOffset, kUnreadableU32);
-            *outY = readU32(entry + kEntryTouch0YOffset, kUnreadableU32);
             *outEntryIndex = i;
             *outSampling = sampling;
         }
     }
-    return found;
+    if (!found) return false;
+    // Only read the payload of the winning slot.
+    const auto entry = storage + *outEntryIndex * kLifoEntryStride;
+    *outCount = readU32(entry + kEntryCountOffset, kUnreadableU32);
+    *outX = readU32(entry + kEntryTouch0XOffset, kUnreadableU32);
+    *outY = readU32(entry + kEntryTouch0YOffset, kUnreadableU32);
+    return readU64(entry + kEntrySamplingOffset, 0) == newestSampling;
 }
 
 } // namespace touch_pointer_detail
@@ -398,7 +402,7 @@ inline TouchPointerSnapshot ReadTouchPointer() noexcept {
         // 把采样号记成 0，读数的判据靠它区分这两种情况。
         g_TouchPointerLastSampling.store(0);
         return TouchPointerSnapshot{false, g_TouchPointerLastRawX.load(),
-                                    g_TouchPointerLastRawY.load()};
+                                    g_TouchPointerLastRawY.load(), {-1,0,0,0}};
     }
     // 采样号低 32 位 + 槽位号：判"这块内存是活的"（两次读数之间应当变化）。
     g_TouchPointerLastSampling.store(static_cast<std::uint32_t>(sampling & 0xFFFFFFFFULL));
@@ -408,11 +412,30 @@ inline TouchPointerSnapshot ReadTouchPointer() noexcept {
         return TouchPointerSnapshot{false, g_TouchPointerLastRawX.load(),
                                     g_TouchPointerLastRawY.load()};
     }
+    // Read a single coherent contact set. A ring slot may have wrapped
+    // while it was inspected. Never turn an invalid sample into a click.
+    const auto entry = detail::g_shmemBase + detail::kTouchScreenStorageOffset +
+                       entryIndex * detail::kLifoEntryStride;
+    const auto first = entry + detail::kEntryTouch0Offset;
+    const auto id = detail::ReadU32(first + 12, detail::kUnreadableU32);
+    auto invalid = [] { return TouchPointerSnapshot{false,0,0,{-1,0,0,0}}; };
+    if (count > 16 || x >= 1280 || y >= 720 || id == detail::kUnreadableU32)
+        return invalid();
+    TouchContacts contacts{static_cast<int>(count),static_cast<int>(x),static_cast<int>(y),id};
+    if (count == 2) {
+        const auto x2=detail::ReadU32(first+40+detail::kTouchFieldXOffset,detail::kUnreadableU32);
+        const auto y2=detail::ReadU32(first+40+detail::kTouchFieldYOffset,detail::kUnreadableU32);
+        if (x2 >= 1280 || y2 >= 720) return invalid();
+        contacts.x = static_cast<int>((x+x2)/2);
+        contacts.y = static_cast<int>((y+y2)/2);
+    }
+    if (detail::ReadU64(entry+detail::kEntrySamplingOffset,0)!=sampling ||
+        detail::ReadU32(entry+detail::kEntryCountOffset,0)!=count) return invalid();
     g_TouchPointerLastRawX.store(x);
     g_TouchPointerLastRawY.store(y);
     g_TouchPointerLastCount.store(count);
     g_TouchPointerTouchFrames.fetch_add(1);
-    return TouchPointerSnapshot{true, x, y};
+    return TouchPointerSnapshot{true, x, y, contacts};
 #else
     // 宿主机（门禁夹具）：没有触摸屏、也没有 `svcQueryMemory`，老实回答"没按下"，**不做任何事**。
     // ⇒ 宿主门禁验的是**判据与布局**（`LooksLikeTouchScreenLifo` / `ReadNewestTouchFrom`，

@@ -3007,20 +3007,24 @@ int LuaAddPlotHistogram(lua_State* state){return LuaAddGraphic(state,ElementKind
 ImGuiPointerSample ReadImGuiPointer() noexcept {
     g_usingMouse=false;g_readMouse={};
     if(g_pointerReader)return g_pointerReader();
-    const auto touch=ReadTouchPointer();
+    const auto& touch = g_visible ? g_OverlayMouse : g_TouchMouse;
+    const auto& cursor = touch.state;
     if(g_mouseReader)g_readMouse=g_mouseReader();
     float width=1280,height=720;
     const bool dimensions=ReadFloatGlobalSlot(kIsaacScreenWidthSlotOffset,&width)&&
         ReadFloatGlobalSlot(kIsaacScreenHeightSlotOffset,&height)&&width>0&&height>0;
-    if(g_readMouse.valid&&!touch.pressed) {
+    if(g_readMouse.valid && !touch.tracking && !cursor.buttons && !cursor.wheelX && !cursor.wheelY) {
         g_usingMouse=true;
         // Same reference HID canvas as the existing touch-to-overlay conversion;
         // signed coordinates preserve the native mouse's off-screen positions.
         return {static_cast<float>(g_readMouse.x)*(dimensions?width:1280)/1280.0F,
             static_cast<float>(g_readMouse.y)*(dimensions?height:720)/720.0F,true,g_readMouse.pressed};
     }
-    return ImGuiPointerFromTouch(touch.rawX,touch.rawY,
-        dimensions&&(touch.pressed||g_TouchPointerTouchFrames.load()!=0),touch.pressed,width,height);
+    auto pointer = ImGuiPointerFromTouch(cursor.x, cursor.y, dimensions && touch.positioned,
+                                         cursor.down(0), width, height);
+    pointer.wheelX = static_cast<float>(cursor.wheelX);
+    pointer.wheelY = static_cast<float>(cursor.wheelY);
+    return pointer;
 }
 
 int LuaGetMousePosition(lua_State* state) {

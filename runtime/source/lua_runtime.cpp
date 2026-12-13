@@ -106,6 +106,7 @@ extern "C" char __fake_heap[];
 #include "interfaces/lua/font_api.hpp"
 #include "interfaces/lua/game_api.hpp"
 #include "interfaces/lua/input_api.hpp"
+#include "interfaces/lua/touch_mouse.hpp"
 // `MC_INPUT_ACTION` 的 `buttonAction` 实参要给模组（PC）口径的号
 // （引擎内部号与 PC 号不是同一张表，16..23 那一段错开 3）⇒ 用同一条真值源的反表。
 #include "interfaces/lua/input_action_map.hpp"
@@ -1565,6 +1566,7 @@ int RegisterMod(lua_State* state) {
     // Find/Remove/RemoveOwner 都按 owner 区分），否则多个 Mod 的回调会混成一家。
     g_ModRegistered = true;
     g_ModRegisteredCount.fetch_add(1, std::memory_order_release);
+    isaac::runtime::g_TouchMouseSession = true;
 
     // 返回 table，不再返回 userdata —— 这是 PC 的形态，
     // 我们原来是错的（偏差的代价：中文版 MCM 开菜单那条路直接断，见下）。
@@ -2518,6 +2520,12 @@ int PrepareRuntime(lua_State* state) {
 #endif
     RegisterModApi(state);
     isaac::runtime::CompleteRepentogonEnvironment(state);
+    if (isaac::runtime::RepentogonEnvironmentActive()) {
+        lua_getglobal(state, "Input");
+        lua_pushcfunction(state, isaac::runtime::InputGetMouseWheel);
+        lua_setfield(state, -2, "GetMouseWheel");
+        lua_pop(state, 1);
+    }
     isaac::runtime::console::SetAutocompleteDispatch(&DispatchConsoleAutocomplete);
     lua_newtable(state);
     lua_pushcfunction(state,GetConsoleControls);lua_setfield(state,-2,"GetControls");
@@ -7217,6 +7225,27 @@ void DispatchPostRender(uintptr_t manager) {
     // Native achievement UI keeps advancing while gameplay is paused. Do not
     // make its queue depend on an author's POST_RENDER subscription.
     PumpAchievementNotificationsForRender();
+    const auto& mouse = isaac::runtime::g_TouchMouse;
+    if ((mouse.pad || mouse.aimNotice) && isaac::runtime::g_TouchMouseSession &&
+        !isaac::runtime::g_TouchMouseOnline && !isaac::runtime::console::ConsoleCapturesInput()) {
+        float width{}, height{};
+        if (isaac::runtime::ReadFloatGlobalSlot(kIsaacScreenWidthSlotOffset,&width) &&
+            isaac::runtime::ReadFloatGlobalSlot(kIsaacScreenHeightSlotOffset,&height)) {
+            if (mouse.aimNotice) {
+                const char* label = mouse.aim ? "Mouse aim ON" : "Mouse aim OFF";
+                static_cast<void>(isaac::runtime::DrawScaledTextWithDefaultFont(
+                    g_LuaState, label, std::strlen(label), width / 2 - 36, height - 26, 1, 1, 1, 1, 1, 1));
+            }
+            if (mouse.pad) {
+                const float x = mouse.state.x * width / 1280.0F - 3;
+                const float y = mouse.state.y * height / 720.0F - 5;
+                static_cast<void>(isaac::runtime::DrawScaledTextWithDefaultFont(
+                    g_LuaState, "+", 1, x + 1, y + 1, 1, 1, 0, 0, 0, 1));
+                static_cast<void>(isaac::runtime::DrawScaledTextWithDefaultFont(
+                    g_LuaState, "+", 1, x, y, 1, 1, 1, 1, mouse.state.buttons ? 0 : 1, 1));
+            }
+        }
+    }
     // 入场判据从"有人登记每帧渲染回调"放宽成"每帧渲染回调或实体渲染族里有人登记"（2026-09-18）：
     // 两条路径共用同一个渲染时机、同一个派发窗口，分成两段只会让每帧多两次窗口进出。
     //
@@ -8168,8 +8197,24 @@ std::uint64_t DispatchPostGetCollectible(void* itemPool, std::uint32_t itemPoolT
 InputActionOutcome DispatchInputAction(std::uint32_t action, std::uint32_t controllerIndex,
                                        std::int32_t inputHook, std::uintptr_t entity) {
     static_cast<void>(controllerIndex);  // PC回调不暴露此参数，真实Entity由原生独立提供。
-    return DispatchLogicalInputAction(isaac::runtime::TranslateEngineActionToLuaAction(action),
-                                      inputHook, entity);
+    const auto code = isaac::runtime::TranslateEngineActionToLuaAction(action);
+    auto result = DispatchLogicalInputAction(code, inputHook, entity);
+    const auto& mouse = isaac::runtime::g_TouchMouse;
+    if (mouse.aimPlayer && mouse.aimPlayer == entity && mouse.aim && !result.overridden &&
+        code >= 4 && code <= 7 && IsOnGameThread() && !isaac::runtime::g_TouchMouseOnline &&
+        !isaac::runtime::console::ConsoleCapturesInput() && RepentogonGameplayScene()) {
+        const float axis = code==4 ? -mouse.aimX : code==5 ? mouse.aimX :
+                           code==6 ? -mouse.aimY : mouse.aimY;
+        if (inputHook==kInputHookGetActionValue && axis>0) {
+            result.value=axis;
+            result.overridden=true;
+        } else if (axis>0.38F && (inputHook==kInputHookIsActionPressed ||
+                   (inputHook==kInputHookIsActionTriggered && (mouse.aimEdges & (1u<<(code-4)))))) {
+            result.boolean=true;
+            result.overridden=true;
+        }
+    }
+    return result;
 }
 
 InputActionOutcome DispatchMenuInputAction(std::uint32_t action,
@@ -8942,6 +8987,7 @@ bool ShutdownForModReload() noexcept {
     ResetCallbackRegistrationCensus();
     g_ModRegistered = false;
     g_ModRegisteredCount.store(0,std::memory_order_relaxed);
+    isaac::runtime::ResetTouchMouse();
     g_NextModOwnerIndex.store(2,std::memory_order_relaxed);
     std::memset(g_ModOwnerNames,0,sizeof(g_ModOwnerNames));
     g_LoadingModRoot = "";
