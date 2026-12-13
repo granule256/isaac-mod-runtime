@@ -767,18 +767,38 @@ void luaV_finishOp (lua_State *L) {
 #define vmbreak		break
 
 
+/* Keep array and first-bucket hits local to the interpreter. No slot is
+** retained across accesses. Chained keys, misses and other key types still
+** use the original lookup and metamethod paths. */
+static inline const TValue *vmfield (Table *t, TString *key) {
+  if (key->tt == LUA_TSHRSTR) {
+    const Node *n = gnode(t, lmod(key->hash, sizenode(t)));
+    if (ttisshrstring(gkey(n)) && eqshrstr(tsvalue(gkey(n)), key))
+      return gval(n);
+    if (!gnext(n)) return luaO_nilobject;
+  }
+  return luaH_getstr(t, key);
+}
+
+static inline const TValue *vmslot (Table *t, const TValue *key) {
+  if (ttisshrstring(key)) return vmfield(t, tsvalue(key));
+  if (ttisinteger(key) && l_castS2U(ivalue(key)) - 1 < t->sizearray)
+    return &t->array[ivalue(key) - 1];
+  return luaH_get(t, key);
+}
+
 /*
 ** copy of 'luaV_gettable', but protecting the call to potential
 ** metamethod (which can reallocate the stack)
 */
 #define gettableProtected(L,t,k,v)  { const TValue *slot; \
-  if (luaV_fastget(L,t,k,slot,luaH_get)) { setobj2s(L, v, slot); } \
+  if (luaV_fastget(L,t,k,slot,vmslot)) { setobj2s(L, v, slot); } \
   else Protect(luaV_finishget(L,t,k,v,slot)); }
 
 
 /* same for 'luaV_settable' */
 #define settableProtected(L,t,k,v) { const TValue *slot; \
-  if (!luaV_fastset(L,t,k,slot,luaH_get,v)) \
+  if (!luaV_fastset(L,t,k,slot,vmslot,v)) \
     Protect(luaV_finishset(L,t,k,v,slot)); }
 
 
@@ -880,7 +900,7 @@ void luaV_execute (lua_State *L) {
         TValue *rc = RKC(i);
         TString *key = tsvalue(rc);  /* key must be a string */
         setobjs2s(L, ra + 1, rb);
-        if (luaV_fastget(L, rb, key, aux, luaH_getstr)) {
+        if (luaV_fastget(L, rb, key, aux, vmfield)) {
           setobj2s(L, ra, aux);
         }
         else Protect(luaV_finishget(L, rb, rc, ra, aux));

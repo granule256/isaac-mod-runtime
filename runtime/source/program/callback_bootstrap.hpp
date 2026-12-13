@@ -520,6 +520,7 @@ local function SelectRunner(invoke,nextMatching,nativeDefault)
     if not extendedPolicy then return ordinary end
     local extension=MakeExtensionRunner(invoke,nextMatching)
     return function(id,param,...)
+    if not Callbacks[id] then return end
     if IsExtensionList(id) then
         if normalizeItemConfigFilter and type(param) == "userdata" then
             param = normalizeItemConfigFilter(id, param)
