@@ -288,6 +288,7 @@ struct PlayerLookupProbe {
 // 只有那一份实现**。读不到 ⇒ 返回 false（调用方按"不派发"处理，不编造掩码）。
 [[nodiscard]] bool ReadEntityPlayerCacheFlags(std::uintptr_t player,
                                               std::uint32_t* cacheFlags) noexcept;
+void ReevaluateInitialFlight(std::uintptr_t player) noexcept;
 
 #if !defined(__SWITCH__)
 // 宿主测试注入点。**设备构建（`-D__SWITCH__`）里不存在这个类型和这个函数。**

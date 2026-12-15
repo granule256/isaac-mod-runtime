@@ -14018,6 +14018,15 @@ int SetInnateCount(lua_State* state, bool trinket) {
     return 1;
 }
 } // namespace
+void ReevaluateInitialFlight(std::uintptr_t player) noexcept {
+    std::uint32_t pending{};
+    if (!IsEntityPlayer(player) || !ReadEntityPlayerCacheFlags(player, &pending)) return;
+    // Keep the normal AddCacheFlags(CACHE_FLYING, true) merge semantics.
+    if (engine_memory::WriteField(player, kEntityPlayerCacheFlagsOffset, pending | 128u,
+                                  engine_memory::EngineMemoryWritable))
+        EvaluateInnate(player);
+}
+
 void SetInnateTriggerPort(InnateTriggerPort port) noexcept { g_InnateTriggerPort = port; }
 int RepentogonEntityPlayerAddInnateCollectible(lua_State* state) { return AddInnate(state, false); }
 int RepentogonEntityPlayerAddInnateTrinket(lua_State* state) { return AddInnate(state, true); }

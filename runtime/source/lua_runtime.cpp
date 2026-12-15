@@ -6385,6 +6385,18 @@ struct FrameEventState {
     std::uint32_t seenPickupCount{0};
     std::uintptr_t seenPlayers[kSeenPlayerCapacity]{};
     std::uint32_t seenPlayerCount{0};
+    // Flight listeners can run before their first room-dependent player update.
+    struct InitialFlight {
+        std::uintptr_t player{};
+        bool granted{};
+    } initialFlight[kSeenPlayerCapacity]{};
+    std::uint32_t initialFlightCount{};
+
+    InitialFlight* FindInitialFlight(std::uintptr_t player) noexcept {
+        for (std::uint32_t i = 0; i < initialFlightCount; ++i)
+            if (initialFlight[i].player == player) return &initialFlight[i];
+        return nullptr;
+    }
     SeenNpcAddresses seenNpcs{};
     std::uint64_t npcRoomLoadGeneration{0};
     bool npcRoomGenerationKnown{false};
@@ -6794,6 +6806,13 @@ void DispatchPlayerEntityEvents(EntityEventScan* scan, std::uintptr_t entity,
         if (!scan->CurrentWorld()) return;
         static_cast<void>(dispatcher.DispatchFiltered(isaac::runtime::kCallbackPostPlayerUpdate,
                                               isaac::runtime::ThreadAffinity::Any, filter));
+        if (auto* pending = g_FrameEventState.FindInitialFlight(entity)) {
+            const bool granted = pending->granted;
+            // Consume before EvaluateItems synchronously enters cache listeners.
+            *pending = g_FrameEventState.initialFlight[--g_FrameEventState.initialFlightCount];
+            if (granted && scan->CurrentWorld())
+                isaac::runtime::ReevaluateInitialFlight(entity);
+        }
     }
     // 玩家那张"见过"表**跨房间不清**（玩家跨房间存活，见 `FrameEventState` 的说明）。
     if (scan->renderPhase && scan->registered.Has(isaac::runtime::kCallbackPostPlayerRender)) {
@@ -7057,6 +7076,8 @@ bool DispatchFrameEvents(bool initialOnly = false) {
             if (!sameWorld()) return false;
         }
     }
+    // Drop unvisited players, including those removed during initialization.
+    if (!initialOnly) g_FrameEventState.initialFlightCount = 0;
     return true;
 }
 
@@ -7123,6 +7144,11 @@ void DispatchNativePlayerInit(std::uintptr_t player) noexcept {
     if (isaac::runtime::ClassifyCallbackEntity(player, &variant) !=
         isaac::runtime::CallbackEntityClass::Player) return;
     g_NativePlayerInitObserved = true;
+    if (auto* previous = g_FrameEventState.FindInitialFlight(player)) {
+        previous->granted = false;
+    } else if (g_FrameEventState.initialFlightCount < kSeenPlayerCapacity) {
+        g_FrameEventState.initialFlight[g_FrameEventState.initialFlightCount++] = {player, false};
+    }
     if (!isaac::runtime::BuiltinCallbackEnabled(isaac::runtime::kCallbackPostPlayerInit)) return;
     // 每次真正Init都是新生命周期；同地址重建不能靠旧指针集合去重。
     LuaCallbackInvoker invoker = LuaCallbackInvoker::ForEntity(player);
@@ -8004,8 +8030,10 @@ void DispatchEvaluateCache(std::uintptr_t player, std::int32_t cacheFlag) {
     std::uint8_t finalFlight = 0;
     if (settleFlight &&
         memory::ReadField(player, kEntityPlayerCanFlyOffset, &finalFlight,
-                          &memory::EngineMemoryReadable) &&
-        (originalFlight != 0) != (finalFlight != 0)) {
+                          &memory::EngineMemoryReadable)) {
+        if (auto* pending = g_FrameEventState.FindInitialFlight(player))
+            pending->granted = !originalFlight && finalFlight;
+        if ((originalFlight != 0) == (finalFlight != 0)) return;
         // Native CACHE_FLYING: 0x286914 writes walking=5; 0x286c2c writes flying=3.
         // Leave native/custom layers intact when callbacks retain native flight.
         const std::int32_t layer = finalFlight != 0 ? 3 : 5;
