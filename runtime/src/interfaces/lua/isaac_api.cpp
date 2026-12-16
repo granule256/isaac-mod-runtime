@@ -2472,6 +2472,29 @@ constexpr EntityIntegerField kEntityPlayerIntegerFields[] = {
 // 字段**不占 catalog 行**（与 `Vector` 的 `X`/`Y` 同例）：它们是 `__index` 里的名字，
 // 没有独立的 `lua_CFunction`，Catalog 的门禁要求"登记的条目必须真的被注册"。
 bool PushEntityField(lua_State* state, std::uintptr_t entity, const char* field, bool playerView) {
+    if ((NamePrefix2Matches(field, "Position") && std::strcmp(field, "Position") == 0) || (NamePrefix2Matches(field, "Velocity") && std::strcmp(field, "Velocity") == 0)) {
+        // `Velocity` 也走这条（PC 侧同是 `Vector`）。为什么必须读也支持：
+        // 模组会"写完再读回来"（MCM 就是 `player.Velocity = vecZero`；别的模组做
+        // `v = player.Velocity; v.X = v.X * 0.5; player.Velocity = v`）——
+        // 只有写没有读的话，那一步拿到 nil、`nil.X` 直接抛错 ⇒ 又是"整条回调被掐死"。
+        const std::uintptr_t offset =
+            field[0] == 'V' ? kEntityVelocityOffset : kEntityPositionOffset;
+        VectorHandle value{};
+        if (!ReadEngine(entity + offset, &value)) return false;
+        auto* vector = static_cast<VectorHandle*>(lua_newuserdata(state, sizeof(VectorHandle)));
+        *vector = value;
+        luaL_getmetatable(state, kVectorMetatable);
+        lua_setmetatable(state, -2);
+        return true;
+    }
+    if (NamePrefix2Matches(field, "Size") && std::strcmp(field, "Size") == 0) {
+        float radius = 0.0F;
+        if (!ReadEngine(entity + kEntitySizeOffset, &radius)) {
+            return false;
+        }
+        lua_pushnumber(state, static_cast<lua_Number>(radius));
+        return true;
+    }
     if (playerView && std::strcmp(field, "TearColor") == 0 && IsEntityPlayer(entity)) {
         EngineColorMod color{};
         if (!ReadEngine(entity + kEntityPlayerTearColorOffset, &color)) return false;
@@ -2683,14 +2706,6 @@ bool PushEntityField(lua_State* state, std::uintptr_t entity, const char* field,
         lua_pushboolean(state, value != 0);
         return true;
     }
-    if (NamePrefix2Matches(field, "Size") && std::strcmp(field, "Size") == 0) {
-        float radius = 0.0F;
-        if (!ReadEngine(entity + kEntitySizeOffset, &radius)) {
-            return false;
-        }
-        lua_pushnumber(state, static_cast<lua_Number>(radius));
-        return true;
-    }
     if (NamePrefix2Matches(field, "FrameCount") && std::strcmp(field, "FrameCount") == 0) {
         // `Entity::GetFrameCount()`（`0x5A210`）= `[Game + 0x24F99C] - [this + 0x2F4]`，
         // 两个 u32 相减（故意保留无符号回绕，与引擎逐位一致）。
@@ -2748,28 +2763,6 @@ bool PushEntityField(lua_State* state, std::uintptr_t entity, const char* field,
             return false;
         }
         lua_pushnumber(state, static_cast<lua_Number>(value));
-        return true;
-    }
-    if ((NamePrefix2Matches(field, "Position") && std::strcmp(field, "Position") == 0) || (NamePrefix2Matches(field, "Velocity") && std::strcmp(field, "Velocity") == 0)) {
-        // `Velocity` 也走这条（PC 侧同是 `Vector`）。为什么必须读也支持：
-        // 模组会"写完再读回来"（MCM 就是 `player.Velocity = vecZero`；别的模组做
-        // `v = player.Velocity; v.X = v.X * 0.5; player.Velocity = v`）——
-        // 只有写没有读的话，那一步拿到 nil、`nil.X` 直接抛错 ⇒ 又是"整条回调被掐死"。
-        const std::uintptr_t offset =
-            field[0] == 'V' ? kEntityVelocityOffset : kEntityPositionOffset;
-        float x = 0.0F;
-        float y = 0.0F;
-        if (!ReadEngine(entity + offset, &x) ||
-            !ReadEngine(entity + offset + sizeof(float), &y)) {
-            return false;
-        }
-        // 返回**新的** `Vector` userdata：把同一块 userdata 交出去（别名）会让 Mod 的
-        // `player.Position.X = 1` 之类写法改到别人的值上；`Isaac.WorldToScreen` 同理。
-        auto* vector = static_cast<VectorHandle*>(lua_newuserdata(state, sizeof(VectorHandle)));
-        vector->x = x;
-        vector->y = y;
-        luaL_getmetatable(state, kVectorMetatable);
-        lua_setmetatable(state, -2);
         return true;
     }
     return false;
@@ -3172,6 +3165,12 @@ int IndexEntity(lua_State* state, EntityView view) {
              (field[0] == 'V' && std::strcmp(field, "Variant") == 0) ||
              (field[0] == 'S' && std::strcmp(field, "SubType") == 0)) &&
             PushEntityField(state, entity, field, view == EntityView::Player)) return 1;
+        // Projectile geometry has no subtype override. Keep validation and
+        // fresh vectors, but bypass the unrelated extension field probes.
+        if (view == EntityView::Projectile &&
+            (matchesMethodKey("Position") || matchesMethodKey("Velocity") ||
+             matchesMethodKey("Size")) &&
+            PushEntityField(state, entity, field, false)) return 1;
         if (view == EntityView::Player &&
             (std::strcmp(field, "ControllerIndex") == 0 ||
              std::strcmp(field, "FrameCount") == 0 ||

@@ -28,7 +28,11 @@ extern "C" {
 unsigned methodTableCalls{};
 int CountMethodTableCall(lua_State* L,int index){++methodTableCalls;return lua_gettable(L,index);}
 #define lua_gettable CountMethodTableCall
-struct EntityHandle {bool valid;};
+struct EntityHandle {bool valid;void* lifetime;};
+namespace isaac::runtime {
+bool RetiredEntityPlayerController(void*,std::int32_t*){return false;}
+void RememberEntityPlayerController(void*,std::int32_t){}
+}
 enum class EntityView {Base,Player,Pickup,Projectile,Tear,Laser,Npc,Familiar,Bomb,Knife};
 constexpr const char* kEntityMetatable="Entity";
 const char* EntityViewMetatable(EntityView v){return v==EntityView::Base?"Entity":"Player";}
@@ -56,7 +60,7 @@ int Probe(lua_State*,std::uintptr_t,const char*){++probes;return 0;}
 #define TryPushApi600EntityField Probe
 #define TryPushApi600ExtraEntityField Probe
 #define TryPushApi600PlayerField Probe
-bool PushEntityField(lua_State*L,std::uintptr_t,const char*k,bool){++probes;if(readable&&(!std::strcmp(k,"HitPoints")||!std::strcmp(k,"ControllerIndex")||!std::strcmp(k,"FrameCount")||!std::strcmp(k,"Position")||!std::strcmp(k,"Velocity")||!std::strcmp(k,"Type")||!std::strcmp(k,"Variant")||!std::strcmp(k,"SubType"))){lua_pushinteger(L,fieldValue);return true;}return false;}
+bool PushEntityField(lua_State*L,std::uintptr_t,const char*k,bool){++probes;if(readable&&(!std::strcmp(k,"HitPoints")||!std::strcmp(k,"ControllerIndex")||!std::strcmp(k,"FrameCount")||!std::strcmp(k,"Size")||!std::strcmp(k,"Position")||!std::strcmp(k,"Velocity")||!std::strcmp(k,"Type")||!std::strcmp(k,"Variant")||!std::strcmp(k,"SubType"))){lua_pushinteger(L,fieldValue);return true;}return false;}
 bool PushEntityPickupField(lua_State*,std::uintptr_t,const char*){++probes;return false;}
 bool PushEntityProjectileField(lua_State*,std::uintptr_t,const char*){++probes;return false;}
 bool PushEntityNpcField(lua_State*,std::uintptr_t,const char*){++probes;return false;}
@@ -93,6 +97,13 @@ int main(){auto*L=luaL_newstate();luaL_requiref(L,"_G",luaopen_base,1);lua_pop(L
  probes=0;
  if(luaL_dostring(L,"assert(p.ControllerIndex==8 and p.FrameCount==8 and p.Position==8 and p.Velocity==8)"))return 15;
  if(probes!=4){std::fprintf(stderr,"player fields entered %d probes instead of 4",probes);return 16;}
+ lua_pushcfunction(L,[](lua_State* state){return IndexEntity(state,EntityView::Projectile);});
+ lua_setglobal(L,"projectile");probes=0;
+ if(luaL_dostring(L,"assert(projectile(p,'Position')==8 and projectile(p,'Velocity')==8 and projectile(p,'Size')==8)"))return 30;
+ if(probes!=3)return 31;
+ h->valid=false;probes=0;
+ if(luaL_dostring(L,"assert(projectile(p,'Position')==nil and projectile(p,'Size')==nil)")||probes)return 32;
+ h->valid=true;
  readable=false;
  if(luaL_dostring(L,"assert(p.Type==123);assert(p.Variant==nil)"))return 8;
  h->valid=false;

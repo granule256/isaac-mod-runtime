@@ -19,6 +19,21 @@ enum class RuntimeFramePhase : unsigned;
 
 namespace LuaRuntime {
 
+// Manager may update repeatedly before a single Present. Reuse that
+// interval's quota, but keep GC progressing during non-rendering loads.
+struct GcFrameWindow {
+    std::uint64_t first{};
+    bool presented{true};
+
+    std::uint64_t BeginUpdate(std::uint64_t serial) noexcept {
+        if (presented || serial - first >= 4) {
+            first = serial;
+            presented = false;
+        }
+        return first;
+    }
+};
+
 // Called once at the top-level native Manager iteration. Does no Lua work.
 void BeginGcFrame(std::uint64_t serial) noexcept;
 

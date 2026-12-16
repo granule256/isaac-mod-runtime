@@ -15,6 +15,14 @@ extern isaac::runtime::RuntimePerfCallbackBucket g_RuntimePerfCallbackBuckets[];
 }
 '''
 SCENARIO = r'''
+    LuaRuntime::GcFrameWindow window{};
+    Check(window.BeginUpdate(1) == 1 && window.BeginUpdate(2) == 1,
+          "consecutive updates share a GC allowance");
+    window.presented = true;
+    Check(window.BeginUpdate(3) == 3 && window.BeginUpdate(3) == 3,
+          "presentation grants exactly one new allowance");
+    Check(window.BeginUpdate(6) == 3 && window.BeginUpdate(7) == 7,
+          "headless updates cannot indefinitely defer collection");
     LuaRuntime::FrameTraceBeforePresent();
     LuaRuntime::FrameTraceAfterRender(-1);
     g_RuntimePerfCallbackBuckets[511].count = 2;

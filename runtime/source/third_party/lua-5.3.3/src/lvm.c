@@ -762,9 +762,22 @@ void luaV_finishOp (lua_State *L) {
   lua_assert(base <= L->top && L->top < L->stack + L->stacksize); \
 }
 
+/* Give hot instructions separate dispatch sites on AArch64. Label
+** differences keep the jump table read-only and relocation-free. */
+#if defined(__aarch64__) && defined(__GNUC__) && !defined(__cplusplus)
+#define LUA_THREADED_DISPATCH
+#define vmdispatch(o) do { \
+  unsigned int op = (o); \
+  if (op >= NUM_OPCODES) luaG_runerror(L, "invalid opcode"); \
+  goto *(&&OP_MOVE + dispatch[op]); \
+} while (0)
+#define vmcase(l) l:
+#define vmbreak do { vmfetch(); vmdispatch(GET_OPCODE(i)); } while (0)
+#else
 #define vmdispatch(o)	switch(o)
 #define vmcase(l)	case l:
 #define vmbreak		break
+#endif
 
 
 /* Keep array and first-bucket hits local to the interpreter. No slot is
@@ -804,6 +817,28 @@ static inline const TValue *vmslot (Table *t, const TValue *key) {
 
 
 void luaV_execute (lua_State *L) {
+#if defined(LUA_THREADED_DISPATCH)
+#define target(op) [op] = &&op - &&OP_MOVE
+  static const int dispatch[NUM_OPCODES] = {
+    target(OP_MOVE), target(OP_LOADK), target(OP_LOADKX),
+    target(OP_LOADBOOL), target(OP_LOADNIL), target(OP_GETUPVAL),
+    target(OP_GETTABUP), target(OP_GETTABLE), target(OP_SETTABUP),
+    target(OP_SETUPVAL), target(OP_SETTABLE), target(OP_NEWTABLE),
+    target(OP_SELF), target(OP_ADD), target(OP_SUB),
+    target(OP_MUL), target(OP_DIV), target(OP_BAND),
+    target(OP_BOR), target(OP_BXOR), target(OP_SHL),
+    target(OP_SHR), target(OP_MOD), target(OP_IDIV),
+    target(OP_POW), target(OP_UNM), target(OP_BNOT),
+    target(OP_NOT), target(OP_LEN), target(OP_CONCAT),
+    target(OP_JMP), target(OP_EQ), target(OP_LT),
+    target(OP_LE), target(OP_TEST), target(OP_TESTSET),
+    target(OP_CALL), target(OP_TAILCALL), target(OP_RETURN),
+    target(OP_FORLOOP), target(OP_FORPREP), target(OP_TFORCALL),
+    target(OP_TFORLOOP), target(OP_SETLIST), target(OP_CLOSURE),
+    target(OP_VARARG), target(OP_EXTRAARG)
+  };
+#undef target
+#endif
   CallInfo *ci = L->ci;
   LClosure *cl;
   TValue *k;
@@ -819,7 +854,12 @@ void luaV_execute (lua_State *L) {
     Instruction i;
     StkId ra;
     vmfetch();
+#if defined(LUA_THREADED_DISPATCH)
+    vmdispatch(GET_OPCODE(i));
+    {
+#else
     vmdispatch (GET_OPCODE(i)) {
+#endif
       vmcase(OP_MOVE) {
         setobjs2s(L, ra, RB(i));
         vmbreak;

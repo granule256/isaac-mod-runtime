@@ -3940,6 +3940,8 @@ RuntimeExtensionDiagnostics GetRuntimeExtensionDiagnostics() noexcept {
 }
 
 namespace {
+GcFrameWindow g_GcFrameWindow{};
+
 std::uint64_t GcBudgetClock(void*) {
     return isaac::runtime::RuntimePerfTick();
 }
@@ -3968,6 +3970,7 @@ void FrameTraceAfterRender(int previous) noexcept {
 }
 
 void FrameTraceBeforePresent() noexcept {
+    g_GcFrameWindow.presented = true;
     const auto request = __atomic_load_n(&g_RuntimeFrameTraceRequest, __ATOMIC_ACQUIRE);
     auto* trace = g_RuntimeFrameTrace;
     if ((!trace || !trace->active) && (!request || (trace && request == trace->completedUntil))) return;
@@ -4038,12 +4041,12 @@ void BeginGcFrame(std::uint64_t serial) noexcept {
     if (!IsReady() || !g_LuaState || !g_ProfileSessionStarted ||
         isaac::runtime::RuntimePerfTick() == 0) return;
     // Use Lua's 2x live-set threshold, capped at the pressure highwater.
-    // Share 2 ms across
-    // all callbacks/coroutines; pressure above 112 MiB gets a bounded 8 ms.
+    // Share 2 ms across updates and callbacks between presentations.
+    // Pressure above 112 MiB still gets a bounded 8 ms.
     // Explicit mod pause settings take precedence, even before host setup.
     lua_gc_setframebudget(g_LuaState, GcBudgetClock, nullptr, 38400, 112U * 1024U * 1024U);
     lua_gc_setautomaticpause(g_LuaState, 200, 110, 112U * 1024U * 1024U);
-    lua_gc_beginframe(g_LuaState, serial);
+    lua_gc_beginframe(g_LuaState, g_GcFrameWindow.BeginUpdate(serial));
 }
 
 const char* MusicResolveFailureReason() noexcept {
