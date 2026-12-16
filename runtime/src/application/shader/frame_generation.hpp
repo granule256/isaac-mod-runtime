@@ -175,6 +175,7 @@ static void Output(const ShaderBackend& b,ShaderTarget& src,const ShaderFrameInf
         b.clear();
         paint(src,h.resolve,quad);
     }
+    RecordScreenDraw(Tick());
     const auto swap=h.previous;
     h.previous=src;
     src=swap;
@@ -215,6 +216,7 @@ void SubmitPendingFrame(bool beforeScene) noexcept {
     b.flushPending();
     const auto present=generation::Tick();
     if(NativeGenerationPresent(true)) {
+        RecordScreenDraw(present);
         g_InterpolationTrial[20]+=generation::Tick()-present;
         g_InterpolationTrial[21]+=elapsed;
         if(beforeScene) ++sourceCadence.lateSubmits;

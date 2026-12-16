@@ -338,6 +338,15 @@ bool NativeGenerationPresent(bool) noexcept;
 alignas(8) std::uint64_t g_InterpolationTrial[22]{};
 // [19] retained halves, [20] native Present ticks, [21] elapsed ticks to submit.
 void BeginGenerationLoad() noexcept;
+bool GenerationInCombat(unsigned&) noexcept;
+// Trial-only circular trace of completed screen draws. Read off-thread after
+// the sample. This records CPU submission boundaries, not display scanout.
+std::uint64_t g_GenerationDraws[1025]{};
+static void RecordScreenDraw(std::uint64_t tick) noexcept {
+ auto& count=g_GenerationDraws[0];
+ g_GenerationDraws[1+(count&1023)]=tick;
+ ++count;
+}
 static FrameCadence sourceCadence{};
 #include "application/shader/frame_generation.hpp"
 #endif
@@ -350,7 +359,9 @@ bool BeginShaderFrame() noexcept {
  if(h.active)h.valid=false;
  h.active=false;
  const bool controlled=remaining && remaining<=3600;
- const bool automatic=sourceCadence.Advance(generation::Tick()) &&
+ unsigned live{};
+ const bool combat=GenerationInCombat(live);
+ const bool automatic=sourceCadence.Advance(generation::Tick(),combat,live) &&
      !__atomic_load_n(&g_InterpolationTrial[17],__ATOMIC_ACQUIRE);
  g_InterpolationTrial[18]=automatic;
  if(!controlled && !automatic) {

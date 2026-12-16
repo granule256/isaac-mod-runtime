@@ -37,6 +37,28 @@ int main() {
     assert(!c.Advance(t += c.frequency / 10));
     assert(window(30));
     assert(!c.Advance(t));
+    auto combat = [&](unsigned hz, unsigned late = 0) {
+        for (unsigned i = 0; i < 12; ++i) {
+            if (i < late) ++c.lateSubmits;
+            c.Advance(t += c.frequency / hz, true);
+        }
+        return c.enabled;
+    };
+    assert(!combat(60));
+    assert(combat(54));
+    assert(combat(30, 7));
+    assert(!c.Advance(t += c.frequency / 30));
+    for (int i = 0; i < 24; ++i) c.Advance(t += c.frequency / 30, false, 258);
+    assert(c.enabled);
+    assert(c.Advance(t += c.frequency / 30, false, 38));
+    assert(!c.Advance(t += c.frequency / 30, false, 2));
+    assert(!window(54));
+    assert(combat(51));
+    assert(!combat(16));
+    assert(!combat(60));
+    for (unsigned i = 0; i < 18; ++i) c.Advance(t += c.frequency / 52);
+    assert(c.Advance(t += c.frequency / 52, true));
+    assert(!c.Advance(t += c.frequency / 10, true));
 }
 '''
         with tempfile.TemporaryDirectory() as directory:

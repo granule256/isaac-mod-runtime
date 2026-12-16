@@ -6,6 +6,11 @@
 #include "infrastructure/call/engine_call_access.hpp"
 #include "relay/smart_pointer_shim.hpp"
 #include "lua_runtime.hpp"
+#if defined(ISAAC_PRESENT_TRIAL)
+#include "game_observer.hpp"
+#include "lua_runtime_state.hpp"
+#include "interfaces/lua/remaining_api.hpp"
+#endif
 #include "runtime_constants.hpp"
 #include "interfaces/lua/runtime_perf.hpp"
 #include <cstdlib>
@@ -174,6 +179,14 @@ constexpr ShaderBackend kBackend{Compile,Destroy,FrameInfo,Create,Release,Target
                                  FlushPending,PrepareCallbackDraw,HasExpandedControlMemory};
 }
 #if defined(ISAAC_PRESENT_TRIAL)
+bool GenerationInCombat(unsigned& live) noexcept {
+ void* room{};
+ if(ReadCurrentGameRoom(LuaRuntime::GameOwnerSlot(),&room)!=GameRoomObservation::Success || !room)return false;
+ const auto address=engine_memory::AddressOf(room);
+ unsigned count{};
+ if(At(address+kRoomEntityListOffset+kEntityListLiveCountOffset,&count) && count<=kEntityListLiveCapacity)live=count;
+ return ReadRoomAliveCount(address,kRoomAliveEnemiesCountOffset)>0;
+}
 // Preserve the color attachment while initializing depth for the new half.
 void BeginGenerationLoad() noexcept {
  Method<void(*)(void*,bool)>(kBeginScene)(Graphics(),false);
