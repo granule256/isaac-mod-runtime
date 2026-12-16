@@ -352,7 +352,9 @@ std::uintptr_t LiveDesc(lua_State* L) {
     return p;
 }
 int DescIndex(lua_State* L) {
-    const auto* name=lua_tostring(L,2);const auto* field=Find(name,Group::GridDesc);
+    const auto* name=lua_tostring(L,2);
+    const auto* field=name && !std::strcmp(name,"SpawnSeed")
+        ? &kFields[12] : Find(name,Group::GridDesc);
     if(!field){lua_pushnil(L);return 1;}
     auto relative=*field;relative.offset-=8;
     return Push(L,LiveDesc(L),relative);
@@ -448,6 +450,11 @@ void Metatable(lua_State* L,const char* name,const char* type,lua_CFunction inde
 int TryPushApi500GridField(lua_State* L,std::uintptr_t p,const char* name) {
     if(!GridCandidate(name))return 0;
     if(!IsLiveGridEntityPointer(p))return luaL_error(L,"GridEntity reference is no longer available");
+    // GridCandidate has already checked the full spelling. These prefixes
+    // uniquely identify base fields, including on door and rock views.
+    if (name[0]=='S' && name[1]=='t') return Push(L,p,kFields[0]);
+    if (name[0]=='C') return Push(L,p,kFields[1]);
+    if (name[0]=='V') return Push(L,p,kFields[41]);
     const auto* field=GridField(L,p,name);if(!field)return 0;
     return Push(L,p,*field);
 }

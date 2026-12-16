@@ -368,8 +368,11 @@ void luaH_resize (lua_State *L, Table *t, unsigned int nasize,
 
 
 void luaH_resizearray (lua_State *L, Table *t, unsigned int nasize) {
-  int nsize = isdummy(t->node) ? 0 : sizenode(t);
-  luaH_resize(L, t, nasize, nsize);
+  /* Pure array constructors have no hash entries to reinsert. */
+  if (isdummy(t->node) && nasize > t->sizearray)
+    setarrayvector(L, t, nasize);
+  else
+    luaH_resize(L, t, nasize, isdummy(t->node) ? 0 : sizenode(t));
 }
 
 /*

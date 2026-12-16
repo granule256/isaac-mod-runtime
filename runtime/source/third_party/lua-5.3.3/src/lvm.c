@@ -1296,7 +1296,10 @@ void luaV_execute (lua_State *L) {
           luaH_resizearray(L, h, last);  /* preallocate it at once */
         for (; n > 0; n--) {
           TValue *val = ra+n;
-          luaH_setint(L, h, last--, val);
+          /* SETLIST reserved these consecutive array slots above. */
+          lua_assert(last > 0 && last <= h->sizearray);
+          setobj2t(L, &h->array[last - 1], val);
+          last--;
           luaC_barrierback(L, h, val);
         }
         L->top = ci->top;  /* correct top (in case of previous open call) */

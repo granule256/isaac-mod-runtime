@@ -2000,21 +2000,28 @@ bool ReadEntityTable(std::uintptr_t list, const EntityTableSpec& spec, EntityTab
     if (list == 0 || view == nullptr || list > UINTPTR_MAX - spec.countOffset) {
         return false;
     }
-    std::uint32_t capacity = 0;
-    std::uint32_t count = 0;
-    if (!ReadEngine(list + spec.capacityOffset, &capacity) ||
-        capacity != spec.expectedCapacity ||
-        !ReadEngine(list + spec.countOffset, &count) || count > capacity) {
+    // Both native lists store the data pointer, capacity and count in a
+    // contiguous header. Validate and read it once per query. Neither the
+    // header nor any member pointer is retained across calls.
+    struct Header {
+        std::uintptr_t begin;
+        std::uint32_t capacity;
+        std::uint32_t count;
+    } header{};
+    static_assert(sizeof(Header) == 16);
+    static_assert(kLiveEntityTable.capacityOffset == kLiveEntityTable.beginOffset + offsetof(Header, capacity) &&
+                  kLiveEntityTable.countOffset == kLiveEntityTable.beginOffset + offsetof(Header, count));
+    static_assert(kEffectEntityTable.capacityOffset == kEffectEntityTable.beginOffset + offsetof(Header, capacity) &&
+                  kEffectEntityTable.countOffset == kEffectEntityTable.beginOffset + offsetof(Header, count));
+    if (!ReadEngine(list + spec.beginOffset, &header) ||
+        header.capacity != spec.expectedCapacity || header.count > header.capacity) {
         return false;
     }
     view->begin = 0;
-    view->count = count;
-    if (count == 0) {
-        return true;
-    }
-    std::uintptr_t begin = 0;
-    if (!ReadEngine(list + spec.beginOffset, &begin) || begin == 0 ||
-        !IsEngineMemoryReadable(begin, static_cast<std::size_t>(count) * sizeof(std::uintptr_t))) {
+    view->count = header.count;
+    if (header.count == 0) return true;
+    const auto begin = header.begin;
+    if (!begin || !IsEngineMemoryReadable(begin, header.count * sizeof(std::uintptr_t))) {
         return false;
     }
     view->begin = begin;
@@ -7415,9 +7422,9 @@ int IsaacFindInRadius(lua_State* state) {
 #endif
         return 1;
     }
-    ResetQueryDedup();
     const auto consider = [&](std::uintptr_t entity) {
         if (EntityMatchesRadiusQuery(entity, x, y, radius, mask)) {
+            if (sink.emitted == 0) ResetQueryDedup();
             PushQueryResult(&sink, entity);
         }
     };

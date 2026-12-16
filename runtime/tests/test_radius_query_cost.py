@@ -165,6 +165,15 @@ int main() {
  }
  write(0,kEntityFlagsOffset,std::uint64_t(0));
  write(1,kEntityFlagsOffset,std::uint64_t(0));
+ // A projectile can query the effect partition once per update. Empty
+ // results must be independent and must not reset the shared dedup table.
+ write(256,kEntityPositionOffset,24.0F);
+ const auto beforeEffectMiss=dedupResets;
+ if(luaL_dostring(L,"local a=query(center,20,64);a[1]=7;assert(#query(center,20,64)==0)"))return 7;
+ if(dedupResets!=beforeEffectMiss)return 8;
+ write(256,kEntityPositionOffset,0.0F);
+ effects.push_back(address(256));
+ if(luaL_dostring(L,"local a=query(center,20,64);assert(#a==1 and a[1]==256)"))return 9;
  // Position and query flags may change between queries in the same callback.
  if(luaL_dostring(L,R"lua(
   mutate();local enemies=query(center,20,8)
