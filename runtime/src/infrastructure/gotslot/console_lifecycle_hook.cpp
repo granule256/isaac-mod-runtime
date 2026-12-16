@@ -1,5 +1,5 @@
 #if defined(ISAAC_PRESENT_TRIAL)
-namespace isaac::runtime { void SubmitPendingFrame(bool) noexcept; }
+namespace isaac::runtime { void SubmitPendingFrame(bool) noexcept; void NoteFrameInput() noexcept; }
 #endif
 #include "console_lifecycle_hook.hpp"
 #include "infrastructure/console/console_panel_guards.hpp"
@@ -203,6 +203,9 @@ bool TryDrawModNameUtf8(const char* text, float x, float y,
 }
 }
 extern "C" void IsaacModRuntime_ConsoleGameInput(void* game) {
+#if defined(ISAAC_PRESENT_TRIAL)
+    isaac::runtime::NoteFrameInput();
+#endif
     const online_game_random::Scope randomScope(online_engine_input::UsesVirtualControllers());
     const bool allowWorldInput=online_engine_input::AllowGameInput(game);
 #if defined(ISAAC_RUNTIME_HAS_ONLINE_PAUSE_NATIVE)

@@ -3,6 +3,20 @@
 #include <cstdint>
 
 namespace isaac::runtime {
+// Never extrapolate the old direction across a start, stop or reversal.
+struct PredictionInput {
+    unsigned previous{};
+    bool changed{};
+    void Observe(unsigned directions) noexcept {
+        changed |= directions != previous;
+        previous = directions;
+    }
+    bool Consume() noexcept {
+        const bool interrupt = changed;
+        changed = false;
+        return interrupt;
+    }
+};
 // Source render intervals only. Generated frames must not feed this estimate.
 struct FrameCadence {
     static constexpr std::uint64_t frequency = 19200000;

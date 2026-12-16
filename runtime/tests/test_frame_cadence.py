@@ -10,6 +10,21 @@ class FrameCadenceTest(unittest.TestCase):
 #include "application/shader/frame_cadence.hpp"
 #include <cassert>
 int main() {
+    isaac::runtime::PredictionInput input;
+    input.Observe(0);
+    assert(!input.Consume());
+    input.Observe(1);
+    input.Observe(1);
+    assert(input.Consume());
+    input.Observe(1);
+    assert(!input.Consume());
+    input.Observe(2);
+    assert(input.Consume());
+    input.Observe(0);
+    assert(input.Consume());
+    input.Observe(16);
+    input.Observe(0);
+    assert(input.Consume());
     isaac::runtime::FrameCadence c;
     std::uint64_t t = 1;
     assert(!c.Advance(t));

@@ -339,6 +339,8 @@ alignas(8) std::uint64_t g_InterpolationTrial[22]{};
 // [19] retained halves, [20] native Present ticks, [21] elapsed ticks to submit.
 void BeginGenerationLoad() noexcept;
 bool GenerationInCombat(unsigned&) noexcept;
+bool GenerationDirections(unsigned&) noexcept;
+static PredictionInput predictionInput{};
 // Trial-only circular trace of completed screen draws. Read off-thread after
 // the sample. This records CPU submission boundaries, not display scanout.
 std::uint64_t g_GenerationDraws[1025]{};
@@ -349,6 +351,15 @@ static void RecordScreenDraw(std::uint64_t tick) noexcept {
 }
 static FrameCadence sourceCadence{};
 #include "application/shader/frame_generation.hpp"
+// Most recent game input hook to original screen draw, in CPU ticks.
+std::uint64_t g_FrameInputTiming[513]{};
+static std::uint64_t inputTick{};
+std::uint64_t g_DirectionTiming[129]{};
+void NoteFrameInput() noexcept {
+ inputTick=generation::Tick();
+ unsigned mask{};
+ if(GenerationDirections(mask)) predictionInput.Observe(mask);
+}
 #endif
 bool BeginShaderFrame() noexcept {
  if(g_State.active)return false;
@@ -483,6 +494,23 @@ void FinishShaderFrame(std::uintptr_t manager) noexcept {
   backend.draw(g_State.targets[source],g_State.copyProgram->native,standard,4,14*sizeof(float));
   ++g_State.passes;
  }
+#if defined(ISAAC_PRESENT_TRIAL)
+ if(inputTick) {
+  const auto elapsed=generation::Tick()-inputTick;
+  const bool changed=predictionInput.Consume();
+  if(elapsed<FrameCadence::frequency/10) {
+   if(changed) {
+    auto& changeCount=g_DirectionTiming[0];
+    g_DirectionTiming[1+(changeCount&127)]=elapsed;
+    ++changeCount;
+   }
+   auto& n=g_FrameInputTiming[0];
+   g_FrameInputTiming[1+(n&511)]=elapsed;
+   ++n;
+  }
+  inputTick=0;
+ }
+#endif
  backend.target(g_State.frame.previous,g_State.frame.previousFlag);g_State.active=false;g_State.finishing=false;
 }
 void AbortShaderFrame() noexcept {
@@ -494,6 +522,7 @@ void UnloadShaderPrograms() noexcept {
 #if defined(ISAAC_PRESENT_TRIAL)
  generation::Reset(NativeShaderBackend());
  sourceCadence={};
+ inputTick=0;predictionInput={};
 #endif
  AbortShaderFrame();if(g_State.targetBackend.drain)g_State.targetBackend.drain();
  if(g_State.targetBackend.releaseTarget)for(auto& target:g_State.targets)g_State.targetBackend.releaseTarget(&target);

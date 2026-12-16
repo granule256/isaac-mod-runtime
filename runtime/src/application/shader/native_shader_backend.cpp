@@ -8,6 +8,7 @@
 #include "lua_runtime.hpp"
 #if defined(ISAAC_PRESENT_TRIAL)
 #include "game_observer.hpp"
+#include "raw_engine_input.hpp"
 #include "lua_runtime_state.hpp"
 #include "interfaces/lua/remaining_api.hpp"
 #endif
@@ -179,6 +180,32 @@ constexpr ShaderBackend kBackend{Compile,Destroy,FrameInfo,Create,Release,Target
                                  FlushPending,PrepareCallbackDraw,HasExpandedControlMemory};
 }
 #if defined(ISAAC_PRESENT_TRIAL)
+// Observe the engine's existing movement/shooting samples. Querying actions
+// through Lua here would reenter the mod input hooks.
+bool GenerationDirections(unsigned& mask) noexcept {
+ if(!Verified())return false;
+ std::uintptr_t manager{},begin{},end{};
+ if(!At(g_VerifiedBase+kKageInputManagerSlotOffset,&manager)||!manager ||
+    !At(manager+kKageInputDeviceVectorBeginOffset,&begin) ||
+    !At(manager+kKageInputDeviceVectorEndOffset,&end) || !begin || end<=begin)return false;
+ const auto address=LuaRuntime::InputIsActionPressedThunk();
+ if(!address)return false;
+ const auto pressed=engine_call::AsFunction<bool(*)(void*,unsigned,unsigned,void*)>(address);
+ const LuaRuntime::RawEngineInputQueryScope raw;
+ mask=0;
+ bool found=false;
+ const auto count=(end-begin)/sizeof(std::uintptr_t);
+ for(unsigned i=0;i<count && i<8;++i) {
+  std::uintptr_t device{};
+  unsigned actions{},id{};
+  if(!At(begin+i*sizeof(device),&device)||!device ||
+     !At(device+kKageInputDeviceIdOffset,&id)||!id ||
+     !At(device+kKageInputDeviceActionCountOffset,&actions)||actions<8)continue;
+  for(unsigned j=0;j<8;++j)if(pressed(nullptr,j,id,nullptr))mask|=1u<<j;
+  found=true;
+ }
+ return found;
+}
 bool GenerationInCombat(unsigned& live) noexcept {
  void* room{};
  if(ReadCurrentGameRoom(LuaRuntime::GameOwnerSlot(),&room)!=GameRoomObservation::Success || !room)return false;
