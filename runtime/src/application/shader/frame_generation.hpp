@@ -7,7 +7,7 @@ struct History {
     Program* prediction{};
     unsigned width{}, height{};
     bool active{}, captured{}, valid{}, pending{}, packed{}, right{}, marked{};
-    std::uint64_t previousTick{};
+    std::uint64_t previousTick{}, sourceCycle{};
 };
 static History history;
 static constexpr char vertex[] = R"(
@@ -151,12 +151,12 @@ static void Output(const ShaderBackend& b,ShaderTarget& src,const ShaderFrameInf
     b.target(f.previous,f.previousFlag);
     b.clear();
     paint(src,h.resolve,quad);
-    RecordScreenDraw(Tick());
     const auto swap=h.previous;
     h.previous=src;
     src=swap;
     h.valid=true;
     h.previousTick=now;
+    h.sourceCycle=NativeFrameClock::Count();
     h.active=false;
     ++g_InterpolationTrial[3];
     g_InterpolationTrial[8]+=Tick()-now;
@@ -166,6 +166,16 @@ static void Output(const ShaderBackend& b,ShaderTarget& src,const ShaderFrameInf
 void SubmitPendingFrame(bool beforeScene) noexcept {
     auto& h=generation::history;
     if(!h.pending || g_State.active) return;
+    // Leave the slot to the engine until it actually omits a render.
+    // In particular, never let a speculative Present throttle the next
+    // real frame just because the current update took more than 10 ms.
+    if(!h.marked && !MissedRender(h.sourceCycle,NativeFrameClock::Count())) {
+        if(beforeScene) {
+            h.pending=false;
+            ++g_InterpolationTrial[12];
+        }
+        return;
+    }
     const auto now=generation::Tick();
     const auto elapsed=now-h.previousTick;
     if(predictionInput.changed && !h.marked) {

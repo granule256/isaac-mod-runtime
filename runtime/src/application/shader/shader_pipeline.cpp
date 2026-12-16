@@ -3,6 +3,7 @@
 #if defined(ISAAC_PRESENT_TRIAL)
 #include "application/shader/native_shader_backend.hpp"
 #include "application/shader/frame_cadence.hpp"
+#include "application/callback/callback_dispatcher.hpp"
 #endif
 #include <cmath>
 #include <cstdlib>
@@ -359,6 +360,7 @@ void NoteFrameInput() noexcept {
  inputTick=generation::Tick();
  unsigned mask{};
  if(GenerationDirections(mask)) predictionInput.Observe(mask);
+ SubmitPendingFrame(false);
 }
 #endif
 bool BeginShaderFrame() noexcept {
@@ -495,6 +497,7 @@ void FinishShaderFrame(std::uintptr_t manager) noexcept {
   ++g_State.passes;
  }
 #if defined(ISAAC_PRESENT_TRIAL)
+ RecordScreenDraw(generation::Tick());
  if(inputTick) {
   const auto elapsed=generation::Tick()-inputTick;
   const bool changed=predictionInput.Consume();

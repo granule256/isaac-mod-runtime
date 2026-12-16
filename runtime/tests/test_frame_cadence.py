@@ -10,6 +10,12 @@ class FrameCadenceTest(unittest.TestCase):
 #include "application/shader/frame_cadence.hpp"
 #include <cassert>
 int main() {
+    using isaac::runtime::MissedRender;
+    static_assert(!MissedRender(70, 70));
+    static_assert(!MissedRender(70, 71));
+    static_assert(MissedRender(70, 72));
+    static_assert(!MissedRender(70, 73));
+    static_assert(!MissedRender(70, 1));
     isaac::runtime::PredictionInput input;
     input.Observe(0);
     assert(!input.Consume());

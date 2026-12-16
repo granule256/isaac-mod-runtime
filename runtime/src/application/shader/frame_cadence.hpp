@@ -3,6 +3,11 @@
 #include <cstdint>
 
 namespace isaac::runtime {
+// The manager advances once per native cycle even when it skips Render.
+// A long update in a single cycle can still be followed by a real frame.
+constexpr bool MissedRender(std::uint64_t source, std::uint64_t current) noexcept {
+    return current > source && current - source == 2;
+}
 // Never extrapolate the old direction across a start, stop or reversal.
 struct PredictionInput {
     unsigned previous{};
