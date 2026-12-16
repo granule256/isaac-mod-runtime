@@ -1,5 +1,9 @@
 #include "application/shader/shader_pipeline.hpp"
 #include "application/shader/shader_identity.hpp"
+#if defined(ISAAC_PRESENT_TRIAL)
+#include "application/shader/native_shader_backend.hpp"
+#include "application/shader/frame_cadence.hpp"
+#endif
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -326,10 +330,65 @@ bool IdentityOutput(const Program& p,const float* before) {
  return true;
 }
 }
+#if defined(ISAAC_PRESENT_TRIAL)
+bool NativeGenerationPresent(bool) noexcept;
+// Remaining source frames, mode, begin, resolved, extra submits, captures,
+// failures, extra submit ticks, composite ticks, dimensions and XML pass count.
+// Phase ticks [13,14], submit location [15,16], manual override and auto state [17,18].
+alignas(8) std::uint64_t g_InterpolationTrial[19]{};
+static FrameCadence sourceCadence{};
+#include "application/shader/frame_generation.hpp"
+#endif
 bool BeginShaderFrame() noexcept {
- if(!g_State.programs||g_State.active){return false;}
+ if(g_State.active)return false;
+#if defined(ISAAC_PRESENT_TRIAL)
+ SubmitPendingFrame(true);
+ auto& h=generation::history;
+ auto remaining=__atomic_load_n(&g_InterpolationTrial[0],__ATOMIC_ACQUIRE);
+ if(h.active)h.valid=false;
+ h.active=false;
+ const bool controlled=remaining && remaining<=3600;
+ const bool automatic=sourceCadence.Advance(generation::Tick()) &&
+     !__atomic_load_n(&g_InterpolationTrial[17],__ATOMIC_ACQUIRE);
+ g_InterpolationTrial[18]=automatic;
+ if(!controlled && !automatic) {
+  // Keep compiled programs and private images until resize or shader
+  // unload. Recompiling after every pacing transition causes a long
+  // interval that immediately disables generation again.
+  h.valid=false;
+  if(!g_State.programs)return false;
+ } else {
+  ++g_InterpolationTrial[2];
+  if(controlled) {
+   __atomic_compare_exchange_n(&g_InterpolationTrial[0],&remaining,remaining-1,false,__ATOMIC_RELEASE,__ATOMIC_RELAXED);
+  } else {
+   g_InterpolationTrial[1]=4;
+  }
+ }
+ const auto& backend=g_State.programs?g_State.programs->backend:NativeShaderBackend();
+#else
+ if(!g_State.programs)return false;
  const auto& backend=g_State.programs->backend;
+#endif
  ShaderFrameInfo frame{};if(!backend.frameInfo(&frame)||!frame.width||!frame.height){g_State.error=ShaderPipelineError::Target;return false;}
+#if defined(ISAAC_PRESENT_TRIAL)
+ if(controlled || automatic) {
+  g_InterpolationTrial[9]=frame.width;
+  g_InterpolationTrial[10]=frame.height;
+  g_InterpolationTrial[11]=g_State.count;
+  const bool cold=h.width!=frame.width || h.height!=frame.height;
+  if(!generation::Arm(backend,frame)) {
+   ++g_InterpolationTrial[6];
+   __atomic_store_n(&g_InterpolationTrial[17],1,__ATOMIC_RELEASE);
+   __atomic_store_n(&g_InterpolationTrial[0],0,__ATOMIC_RELEASE);
+   if(!g_State.programs)return false;
+  } else if(cold) {
+   sourceCadence.last=generation::Tick();
+   sourceCadence.elapsed=0;
+   sourceCadence.samples=0;
+  }
+ }
+#endif
  if(g_State.targetWidth!=frame.width||g_State.targetHeight!=frame.height||g_State.targetBackend.createTarget!=backend.createTarget) {
   backend.drain();if(g_State.targetBackend.releaseTarget)for(auto& target:g_State.targets)g_State.targetBackend.releaseTarget(&target);
   g_State.targetBackend=backend;
@@ -346,6 +405,9 @@ bool BeginShaderFrame() noexcept {
 }
 bool CaptureShaderScreenTarget() noexcept {
  if(!g_State.active||g_State.finishing){return false;}
+#if defined(ISAAC_PRESENT_TRIAL)
+ if(generation::history.active){generation::history.captured=true;++g_InterpolationTrial[5];}
+#endif
  g_State.frame.previous={};g_State.frame.previousFlag=true;
  g_State.frameBackend->target(g_State.targets[0],true);g_State.frameBackend->clear();return true;
 }
@@ -353,6 +415,12 @@ void FinishShaderFrame(std::uintptr_t manager) noexcept {
  if(!g_State.active||g_State.finishing){return;}
  g_State.finishing=true;
  const auto& backend=*g_State.frameBackend;unsigned source=0;bool pendingCopy=false;
+#if defined(ISAAC_PRESENT_TRIAL)
+ const bool generate=generation::history.active && generation::history.captured;
+ if(generation::history.active&&!generate)++g_InterpolationTrial[12];
+#else
+ constexpr bool generate=false;
+#endif
  unsigned consecutiveCopies = 0;
  for(auto* p=g_State.programs;p;p=p->next) {
   for(unsigned i=0;i<4;++i)std::memset(p->vertices+i*p->view.strideFloats+14,0,(p->view.strideFloats-14)*sizeof(float));
@@ -382,11 +450,17 @@ void FinishShaderFrame(std::uintptr_t manager) noexcept {
   if(consecutiveCopies<8&&valuesOk&&IdentityOutput(*p,standardBefore)){
    ++consecutiveCopies;pendingCopy=true;continue;
   }
-  const auto destination=p->next?g_State.targets[1-source]:g_State.frame.previous;
-  backend.target(destination,p->next?true:g_State.frame.previousFlag);backend.clear();
+  const auto destination=(p->next||generate)?g_State.targets[1-source]:g_State.frame.previous;
+  backend.target(destination,(p->next||generate)?true:g_State.frame.previousFlag);backend.clear();
   backend.draw(g_State.targets[source],p->native,p->vertices,4,static_cast<unsigned>(p->view.strideFloats*sizeof(float)));
   ++g_State.passes;source=1-source;pendingCopy=false;consecutiveCopies=0;
  }
+#if defined(ISAAC_PRESENT_TRIAL)
+ if(generate){
+  generation::Output(backend,g_State.targets[source],g_State.frame);
+  pendingCopy=false;
+ }
+#endif
  if(pendingCopy){
   float standard[4*14]{};
   if(!backend.standardVertices(g_State.targets[source],g_State.frame,standard,14)){
@@ -404,6 +478,10 @@ void AbortShaderFrame() noexcept {
 }
 void UnloadShaderPrograms() noexcept {
  if(g_State.active){g_State.unloadPending=true;return;}
+#if defined(ISAAC_PRESENT_TRIAL)
+ generation::Reset(NativeShaderBackend());
+ sourceCadence={};
+#endif
  AbortShaderFrame();if(g_State.targetBackend.drain)g_State.targetBackend.drain();
  if(g_State.targetBackend.releaseTarget)for(auto& target:g_State.targets)g_State.targetBackend.releaseTarget(&target);
  if(g_State.programs){g_State.programs->backend.drain();FreeList(g_State.programs,true);}

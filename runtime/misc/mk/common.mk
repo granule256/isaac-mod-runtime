@@ -121,6 +121,9 @@ $(CONSOLE_EXCEPTION_OBJECTS): CXXFLAGS += -fexceptions
 # builds use speed optimization; the linker still enforces the RX budget.
 ifneq ($(PROBE_BREAK),1)
 lua_runtime.o: CXXFLAGS += -O3
+ifeq ($(FRAME_GENERATION_TRIAL),1)
+shader_pipeline.o native_shader_backend.o console_lifecycle_hook.o: CXXFLAGS += -DISAAC_PRESENT_TRIAL=1
+endif
 endif
 
 # The per-family Lua API units were split out of `lua_runtime.o` (which is

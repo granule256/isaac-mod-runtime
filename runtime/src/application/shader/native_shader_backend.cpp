@@ -173,5 +173,16 @@ bool HasExpandedControlMemory() {
 constexpr ShaderBackend kBackend{Compile,Destroy,FrameInfo,Create,Release,Target,Clear,Standard,Draw,Drain,
                                  FlushPending,PrepareCallbackDraw,HasExpandedControlMemory};
 }
+#if defined(ISAAC_PRESENT_TRIAL)
+bool NativeGenerationPresent(bool submit) noexcept {
+ if(!Verified()||!LuaRuntime::IsOnGameThread())return false;
+ const auto address=g_VerifiedBase+kManagerPresentTargetOffset;
+ auto* graphics=Graphics();
+ if(!graphics||!engine_call::VerifyEntryBytes(address,kManagerPresentTargetExpectedBytes.data(),
+       kManagerPresentTargetExpectedBytes.size(),engine_memory::EngineMemoryReadable))return false;
+ if(submit)engine_call::AsFunction<void(*)(void*)>(address)(graphics);
+ return true;
+}
+#endif
 const ShaderBackend& NativeShaderBackend() noexcept{return kBackend;}
 }

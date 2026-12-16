@@ -1,3 +1,6 @@
+#if defined(ISAAC_PRESENT_TRIAL)
+namespace isaac::runtime { void SubmitPendingFrame(bool) noexcept; }
+#endif
 #include "console_lifecycle_hook.hpp"
 #include "infrastructure/console/console_panel_guards.hpp"
 #include "infrastructure/console/console_panel_storage.hpp"
@@ -225,6 +228,9 @@ extern "C" void IsaacModRuntime_ConsoleGameUpdate(void* game) {
     ContinueGameUpdate(game);
 #endif
     online_engine_input::EndGameUpdate();
+#if defined(ISAAC_PRESENT_TRIAL)
+    isaac::runtime::SubmitPendingFrame(false);
+#endif
 }
 extern "C" void IsaacModRuntime_ConsoleGameRender(void* game) {
     console::RunConsoleGameRender(game,Original(console::native_panel::kGameRenderOffset));
@@ -240,6 +246,9 @@ extern "C" void IsaacModRuntime_ConsoleGameInterpolate(void* game) {
     ContinueGameInterpolate(game);
 #endif
     online_engine_input::EndGameInterpolate();
+#if defined(ISAAC_PRESENT_TRIAL)
+    isaac::runtime::SubmitPendingFrame(false);
+#endif
 }
 extern "C" void IsaacModRuntime_ConsoleFontDraw(void* font, const char* text, float x, float y,
                                                const void* color, int width, bool center) {
