@@ -38,7 +38,11 @@ public:
     std::size_t SlotCount() const noexcept {return slots_.size();}
     bool CanAllocate(std::size_t count) const noexcept;
 private:
-    struct Slot {Words original{};Kind kind{};bool active{},exposed{};};
+    // Process-local handles. File IDs are assigned separately by Encoder.
+    // An old copy must never be able to release the next occupant of a slot.
+    static constexpr std::uint32_t kSlotCount = 1u << 18;
+    static constexpr std::uint32_t Index(std::uint32_t id) {return id & (kSlotCount-1);}
+    struct Slot {Words original{};std::uint32_t id{};Kind kind{};bool active{},exposed{};};
     Result Find(Kind,const Words&) const noexcept;
     Result FindId(Kind,std::uint32_t) const noexcept;
     Result Allocate(Kind,Words);

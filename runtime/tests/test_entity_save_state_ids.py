@@ -6,7 +6,30 @@ DRIVER=r'''
 #include "application/repentogon/entity_save_state_ids.hpp"
 #include <cassert>
 using namespace isaac::runtime::save_state_ids;
+static void LateSnapshotRelease(){
+ Store ids;
+ Words retired{91,-1};
+ assert(ids.Hijack(Kind::Entity,retired).status==Status::Ok);
+ const auto old=retired;
+ assert(ids.Clear(Kind::Entity,retired).status==Status::Ok);
+ for(unsigned i=0;i<40000;++i) {
+  Words live{i,12};
+  assert(ids.Hijack(Kind::Entity,live).status==Status::Ok);
+  const auto token=live.id;
+  auto late=old;
+  assert(ids.Clear(Kind::Entity,late).status==Status::InvalidId);
+  assert(ids.Original(Kind::Entity,old).status==Status::InvalidId);
+  assert(ids.UpdateOriginal(Kind::Entity,late,{42,-1}).status==Status::InvalidId);
+  assert(ids.Copy(Kind::Entity,late).status==Status::InvalidId);
+  assert(ids.Unwrap(Kind::Entity,live).status==Status::Ok);
+  assert(ids.Rewrap(Kind::Entity,live,old.id).status==Status::InvalidId);
+  assert(live==Words({i,12}));
+  assert(ids.Rewrap(Kind::Entity,live,token).status==Status::Ok);
+  assert(ids.ActiveCount()==1&&ids.Clear(Kind::Entity,live).status==Status::Ok);
+ }
+}
 int main(){
+ LateSnapshotRelease();
  Store store;Words entity{0xfedcba98U,-1};const auto first=store.Hijack(Kind::Entity,entity);
  assert(first.status==Status::Ok&&first.id==0&&entity.id==0&&entity.marker==kHijacked&&store.ActiveCount()==1);
  const auto original=store.Original(Kind::Entity,entity);assert(original.status==Status::Ok&&original.words.id==0xfedcba98U&&original.words.marker==-1);
@@ -23,7 +46,7 @@ int main(){
  assert(store.Original(Kind::Entity,copy).words==Words({0xffffffffU,21}));
  assert(store.Clear(Kind::Entity,entity).status==Status::Ok&&store.ActiveCount()==1);
  assert(store.Clear(Kind::Entity,entity).status!=Status::Ok&&store.ActiveCount()==1);
- Words player{64,32};const auto reused=store.Hijack(Kind::Player,player);assert(reused.status==Status::Ok&&reused.id==0&&store.ActiveCount()==2);
+ Words player{64,32};const auto reused=store.Hijack(Kind::Player,player);assert(reused.status==Status::Ok&&reused.id!=first.id&&store.ActiveCount()==2&&store.SlotCount()==2);
  assert(store.Original(Kind::Player,player).words==Words({64,32}));
  Words corrupt{999999,kHijacked};const auto before=corrupt;
  assert(store.Copy(Kind::Entity,corrupt).status==Status::InvalidId&&corrupt==before);

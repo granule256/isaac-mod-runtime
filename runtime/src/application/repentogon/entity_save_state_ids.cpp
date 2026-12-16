@@ -20,8 +20,9 @@ Status ValidateOriginal(Kind kind,Words fields) noexcept {
 }
 Result Store::FindId(Kind kind,std::uint32_t id) const noexcept {
     if(!ValidKind(kind))return {Status::InvalidKind};
-    if(id>=slots_.size()||!slots_[id].active)return {Status::InvalidId};
-    const auto& slot=slots_[id];
+    if(Index(id)>=slots_.size())return {Status::InvalidId};
+    const auto& slot=slots_[Index(id)];
+    if(!slot.active||slot.id!=id)return {Status::InvalidId};
     if(slot.kind!=kind)return {Status::WrongKind};
     return {slot.exposed?Status::InUse:Status::Ok,id,id,slot.original};
 }
@@ -37,10 +38,10 @@ Result Store::Allocate(Kind kind,Words original) {
     std::uint32_t id{};
     if(!free_.empty()) {id=free_.back();free_.pop_back();}
     else {
-        if(slots_.size()>=std::numeric_limits<std::uint32_t>::max())return {Status::Capacity};
+        if(slots_.size()>=kSlotCount)return {Status::Capacity};
         id=static_cast<std::uint32_t>(slots_.size());slots_.emplace_back();
     }
-    slots_[id]={original,kind,true,false};++active_;
+    slots_[Index(id)]={original,id,kind,true,false};++active_;
     return {Status::Ok,id,id,original};
 }
 Result Store::Hijack(Kind kind,Words& fields) {
@@ -57,7 +58,7 @@ Result Store::Original(Kind kind,const Words& fields) const noexcept {return Fin
 Result Store::UpdateOriginal(Kind kind,const Words& fields,Words original) noexcept {
     if(!ValidWords(kind,original))return {Status::InvalidMarker};
     auto result=Find(kind,fields);
-    if(result.status==Status::Ok) {slots_[result.id].original=original;result.words=original;}
+    if(result.status==Status::Ok) {slots_[Index(result.id)].original=original;result.words=original;}
     return result;
 }
 Result Store::Copy(Kind kind,Words& fields) {
@@ -70,15 +71,17 @@ Result Store::Copy(Kind kind,Words& fields) {
 Result Store::Clear(Kind kind,Words& fields) {
     const auto result=Find(kind,fields);
     if(result.status!=Status::Ok)return result;
-    free_.push_back(result.id);
-    slots_[result.id].active=false;--active_;
+    // Retire the slot instead of wrapping its generation back to zero.
+    if(result.id<=std::numeric_limits<std::uint32_t>::max()-kSlotCount)
+        free_.push_back(result.id+kSlotCount);
+    slots_[Index(result.id)].active=false;--active_;
     // A surviving native view must not resolve a recycled ID as a different state.
     fields.marker=kCleared;
     return result;
 }
 Result Store::Unwrap(Kind kind,Words& fields) noexcept {
     const auto result=Find(kind,fields);
-    if(result.status==Status::Ok) {slots_[result.id].exposed=true;fields=result.words;}
+    if(result.status==Status::Ok) {slots_[Index(result.id)].exposed=true;fields=result.words;}
     return result;
 }
 Result Store::Rewrap(Kind kind,Words& fields,std::uint32_t id) noexcept {
@@ -86,12 +89,11 @@ Result Store::Rewrap(Kind kind,Words& fields,std::uint32_t id) noexcept {
     if(result.status==Status::Ok)return {Status::AlreadyTracked};
     if(result.status!=Status::InUse)return result;
     if(!ValidWords(kind,fields))return {Status::InvalidMarker};
-    auto& slot=slots_[id];slot.original=fields;slot.exposed=false;
+    auto& slot=slots_[Index(id)];slot.original=fields;slot.exposed=false;
     result.status=Status::Ok;result.words=fields;fields={id,kHijacked};
     return result;
 }
 bool Store::CanAllocate(std::size_t count) const noexcept {
-    return count<=static_cast<std::uint64_t>(std::numeric_limits<std::uint32_t>::max())-
-        slots_.size()+free_.size();
+    return count<=kSlotCount-slots_.size()+free_.size();
 }
 }
