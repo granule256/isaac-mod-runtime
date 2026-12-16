@@ -79,23 +79,29 @@ void ClearRerollOverride(Udata* userdata) noexcept {
 }
 
 LuaRuntime::EntityLifetimeToken* PushEntityLifetimeToken(lua_State* state, std::uintptr_t entity) {
-    PushMap(state);
-    // 固定 Lua 5.3.3：复用表中已存在的 token，直接替换栈顶的 map 根。
-    // 不分配、不触发 GC；仍以本次取得的 registry map 为准。
-    TValue key{};
-    setpvalue(&key, engine_memory::AsObject(entity));
-    const TValue* slot = luaH_get(s_Map, &key);
-    if (ttisfulluserdata(slot)) {
-        Udata* userdata = uvalue(slot);
-        if (userdata->len == sizeof(LuaRuntime::EntityLifetimeToken)) {
-            auto* token = static_cast<LuaRuntime::EntityLifetimeToken*>(
-                static_cast<void*>(getudatamem(userdata)));
-            if (token->entity == entity && token->alive) {
-                setuvalue(state, state->top - 1, userdata);
-                return token;
+    // Verify both the VM and the live registry slot. The table can be
+    // replaced independently of entity retirement or a coroutine switch.
+    const auto* registry = &G(state)->l_registry;
+    if (s_Map && G(state)->mainthread == s_MainState && ttistable(registry) &&
+        hvalue(registry) == s_Registry) {
+        TValue key{};
+        setpvalue(&key, const_cast<unsigned char*>(&kRegistryKey));
+        const TValue* map = luaH_get(hvalue(registry), &key);
+        if (ttistable(map) && hvalue(map) == s_Map) {
+            setpvalue(&key, engine_memory::AsObject(entity));
+            const TValue* slot = luaH_get(s_Map, &key);
+            if (ttisfulluserdata(slot) && uvalue(slot)->len == sizeof(LuaRuntime::EntityLifetimeToken)) {
+                auto* token = static_cast<LuaRuntime::EntityLifetimeToken*>(
+                    static_cast<void*>(getudatamem(uvalue(slot))));
+                if (token->entity == entity && token->alive) {
+                    setobj2s(state, state->top, slot);
+                    ++state->top;
+                    return token;
+                }
             }
         }
     }
+    PushMap(state);
     const int map = lua_gettop(state);
     lua_rawgetp(state, map, engine_memory::AsObject(entity));
     if (lua_isnil(state, -1)) {
@@ -146,15 +152,19 @@ bool RetiredEntityPlayerController(const LuaRuntime::EntityLifetimeToken* token,
 
 int PushEntityLifetimeData(lua_State* state, std::uintptr_t entity) {
     static_cast<void>(PushEntityLifetimeToken(state, entity));
-    const int token = lua_gettop(state);
-    lua_getuservalue(state, token);
-    if (lua_isnil(state, -1)) {
-        lua_pop(state, 1);
-        lua_newtable(state);
-        lua_pushvalue(state, -1);
-        lua_setuservalue(state, token);
+    // The token is already on the stack. Return its current table in
+    // that slot, without rotating the stack on every GetData call.
+    auto* userdata = uvalue(state->top - 1);
+    TValue data{};
+    getuservalue(state, userdata, &data);
+    if (!ttisnil(&data)) {
+        setobj2s(state, state->top - 1, &data);
+        return 1;
     }
-    lua_remove(state, token);
+    lua_newtable(state);
+    lua_pushvalue(state, -1);
+    lua_setuservalue(state, -3);
+    lua_remove(state, -2);
     return 1;
 }
 

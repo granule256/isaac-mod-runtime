@@ -4584,6 +4584,7 @@ struct LuaCallbackInvoker final : isaac::runtime::ICallbackInvoker {
     enum class ArgumentPacking : std::uint8_t {
         General,
         InputAction,
+        Projectile,
     };
 
     std::uintptr_t manager{0};
@@ -4596,6 +4597,14 @@ struct LuaCallbackInvoker final : isaac::runtime::ICallbackInvoker {
     std::int64_t inputActionValue{0};
 
 private:
+    struct ProjectileTag final {};
+
+    LuaCallbackInvoker(ProjectileTag, std::uintptr_t entity, const char* view) noexcept
+        : arguments{CallbackArguments::NoInit{}},
+          argumentPacking(ArgumentPacking::Projectile) {
+        arguments.AddEntity(entity, view);
+    }
+
     struct InputActionTag final {};
 
     LuaCallbackInvoker(InputActionTag, std::uintptr_t entity,
@@ -4622,6 +4631,11 @@ public:
         if (withExtra) {
             arguments.AddInteger(extra);
         }
+    }
+
+    [[nodiscard]] static LuaCallbackInvoker ForProjectile(
+        std::uintptr_t entity, const char* view) noexcept {
+        return LuaCallbackInvoker{ProjectileTag{}, entity, view};
     }
 
     // MC_INPUT_ACTION always has `(Entity, InputHook, ButtonAction)`. Keep the values direct so
@@ -4736,6 +4750,17 @@ private:
         } else {
             lua_rawgeti(state, LUA_REGISTRYINDEX, descriptor->luaReference);
             lua_rawgeti(state, LUA_REGISTRYINDEX, descriptor->modReference);
+        }
+        // Both projectile events have one resolved entity, no output
+        // anchors and no return conversion. Keep the normal protected
+        // runner so live matches, nested listeners and errors are unchanged.
+        if (self->argumentPacking == ArgumentPacking::Projectile && self->batchMode && !self->ownerBatch) {
+            const auto& arg = self->arguments.items[0];
+            isaac::runtime::PushEntityCallbackArgument(state, arg.entity,
+                reinterpret_cast<const char*>(arg.auxiliary));
+            lua_call(state, 3, collecting ? 1 : 0);
+            lua_gc_advance(state);
+            return collecting ? 1 : 0;
         }
         std::size_t packedArgumentCount = 0;
         isaac::runtime::EngineColorMod* color = nullptr;
@@ -7560,7 +7585,7 @@ static void DispatchProjectileNativeEvent(std::uint32_t id, std::uintptr_t proje
     std::uint32_t variant = 0;
     const char* view = isaac::runtime::ReadProjectileCallbackView(projectile, &variant);
     if (!view) return;
-    auto invoker = LuaCallbackInvoker::ForEntity(projectile, view);
+    auto invoker = LuaCallbackInvoker::ForProjectile(projectile, view);
     isaac::runtime::CallbackDispatcher dispatcher{g_CallbackRegistry,invoker};
     static_cast<void>(dispatcher.DispatchFiltered(id,
         isaac::runtime::ThreadAffinity::Any,variant));

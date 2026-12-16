@@ -7289,8 +7289,10 @@ bool CanUseEnemyRadiusIndex() noexcept {
 // The collision grid is rebuilt after entity updates and excludes entities
 // with collision disabled. Build an ordered filter over the live roster instead.
 struct EnemyRadiusCandidates {
+    // A room with 512 projectiles also has a player and other live entities.
+    // Store the full roster, keeping the per-query match buffer bounded.
     static constexpr std::size_t kCapacity = 512;
-    std::array<std::uintptr_t, kCapacity> roster{};
+    std::array<std::uintptr_t, kEntityListLiveCapacity> roster{};
     std::array<std::uintptr_t, kCapacity> candidates{};
     std::uintptr_t list{};
     std::uint64_t revision{};
@@ -7323,6 +7325,10 @@ struct EnemyRadiusCandidates {
                 ReadEngineUnchecked(entity, &vtable) && vtable == projectileVtable &&
                 ReadEngineUnchecked(entity + kEntityTypeOffset, &type) &&
                 type == kEntityTypeProjectile) continue;
+            if (count == candidates.size()) {
+                ++count;  // fall back to the complete scan until the roster changes
+                return;
+            }
             candidates[count++] = entity;
         }
     }
@@ -7335,9 +7341,10 @@ bool TryPushIndexedEnemyRadius(QuerySink& sink, std::uintptr_t list,
     if (!CanUseEnemyRadiusIndex()) return false;
     EntityTableView view{};
     if (!ReadEntityTable(list, kLiveEntityTable, &view) ||
-        view.count > EnemyRadiusCandidates::kCapacity) return false;
+        view.count > g_EnemyRadiusCandidates.roster.size()) return false;
     if (view.count == 0) return true;
     g_EnemyRadiusCandidates.Refresh(list, view);
+    if (g_EnemyRadiusCandidates.count > EnemyRadiusCandidates::kCapacity) return false;
 
     // Freeze only this call's matches before Lua allocations can reenter.
     std::array<std::uintptr_t, EnemyRadiusCandidates::kCapacity> matches;

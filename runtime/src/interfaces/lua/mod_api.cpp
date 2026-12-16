@@ -18,6 +18,8 @@
 
 extern "C" {
 #include <lauxlib.h>
+#include "lstate.h"
+#include "ltable.h"
 
 // ============================================================================
 // `Mod:SaveData` 的归属探针（只读；每调用一次记一笔）
@@ -94,11 +96,19 @@ LuaRuntime::ModHandle* ModHandleFromObject(lua_State* state, int index) noexcept
         index = lua_absindex(state, index);
         lua_getfield(state, LUA_REGISTRYINDEX, kModObjectHandles);
         if (lua_istable(state, -1)) {
-            lua_pushvalue(state, index);
-            lua_rawget(state, -2);
+            // The registered handle is a raw lookup. Replace the temporary
+            // map on the stack, keeping the userdata rooted through validation.
+            if (index > 0) {
+                const auto* slot = luaH_get(hvalue(state->top - 1), state->ci->func + index);
+                setobj2s(state, state->top - 1, slot);
+            } else {
+                lua_pushvalue(state, index);
+                lua_rawget(state, -2);
+                lua_remove(state, -2);
+            }
             auto* handle = static_cast<LuaRuntime::ModHandle*>(
                 luaL_testudata(state, -1, LuaRuntime::kModMetatable));
-            lua_pop(state, 2);
+            lua_pop(state, 1);
             if (handle != nullptr) return handle;
         } else {
             lua_pop(state, 1);

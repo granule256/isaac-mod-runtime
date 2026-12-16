@@ -23,7 +23,7 @@ extern "C" {
 #include "lauxlib.h"
 #include "lualib.h"
 }
-constexpr unsigned kEntitySnapshotSpan=0x348, kEntityFlagsOffset=0x1b8,
+constexpr unsigned kEntityListLiveCapacity=2048, kEntitySnapshotSpan=0x348, kEntityFlagsOffset=0x1b8,
  kEntityTypeOffset=0x38, kEntityVariantOffset=0x3c, kEntitySubTypeOffset=0x40,
  kEntityIndexOffset=0x30, kEntityPositionOffset=0x100, kEntitySizeOffset=0x344,
  kEntityFlagNoQueryBit=46, kEntityTypeEffect=1000, kEntityTypePlayer=1,
@@ -188,6 +188,15 @@ int main() {
   assert(#query(center,20,0)==0)
   assert(#query(center,-1,8)==0)
  )lua")) {std::fprintf(stderr,"%s",lua_tostring(L,-1));return 2;}
+ // Crossing 512 roster slots must not send projectile-only growth back
+ // through a full scan. A real candidate overflow still uses the full walk.
+ live.assign(514,address(9));live[0]=address(4);live[513]=address(257);
+ if(luaL_dostring(L,"local a=query(center,20,8);assert(#a==2 and a[1]==4 and a[2]==257)"))return 10;
+ if(g_EnemyRadiusCandidates.rosterCount!=514 || g_EnemyRadiusCandidates.count!=2)return 11;
+ live[513]=address(9);
+ if(luaL_dostring(L,"local a=query(center,20,8);assert(#a==1 and a[1]==4)"))return 12;
+ live.assign(513,address(4));live.push_back(address(257));
+ if(luaL_dostring(L,"local a=query(center,20,8);assert(#a==2 and a[1]==4 and a[2]==257)"))return 13;
  roomValid=false;
  if(luaL_dostring(L,"assert(#query(center,20,8|32)==0)"))return 3;
  std::printf("{\"pointer_checks\":%u,\"index_reads\":%u,\"spatial_reads\":%u,"
