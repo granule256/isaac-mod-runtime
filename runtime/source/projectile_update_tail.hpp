@@ -11,6 +11,13 @@ inline constexpr std::uintptr_t kGate=0x68CCD0,kSlot=kGate+32;
 inline constexpr std::uint32_t kOriginal=0x910603FFU;
 inline constexpr std::uint32_t kBranch=0x140d9621U;
 inline constexpr std::uint64_t kFunctionHash=0xde22012419af876cULL;
+// The bundled projectile death callback redirects one call in Update to
+// an out-of-line replay. Authenticate both the entire alternate Update
+// and the replay before publishing the regular post-update listener.
+inline constexpr std::uint64_t kUpdateWithDeathHash=0xdb98dfc89f865889ULL;
+inline constexpr std::uintptr_t kDeathReplay=0x4ac5e4;
+inline constexpr std::size_t kDeathReplaySize=12;
+inline constexpr std::uint64_t kDeathReplayHash=0x936ad29b9b912469ULL;
 inline constexpr std::array<std::uint32_t,8> kGateWords={0x10000110U,0xc8dffe10U,0xb4000070U,0xaa1c03e0U,0xd63f0200U,0x910603ffU,0x17f269daU,0xd503201fU};
 // 初始化尾部同一协议；此处x19仍为this，原LDP在回调后重放。
 inline constexpr std::uintptr_t kInitFunction=0x31F154,kInitSize=0x194,kInitSite=0x31F2D8;
@@ -33,6 +40,12 @@ inline bool ImageMatches(const std::uint8_t* image,std::size_t size,bool initial
   const auto value=at>=site&&at<site+4?static_cast<std::uint8_t>(original>>((at-site)*8)):image[at];
   hash=(hash^value)*1099511628211ULL;
  }
- return hash==(initialize?kInitHash:kFunctionHash);
+ if(initialize)return hash==kInitHash;
+ if(hash==kFunctionHash)return true;
+ if(hash!=kUpdateWithDeathHash||size<kDeathReplay+kDeathReplaySize)return false;
+ std::uint64_t replay=14695981039346656037ULL;
+ for(std::size_t i=0;i<kDeathReplaySize;++i)
+  replay=(replay^image[kDeathReplay+i])*1099511628211ULL;
+ return replay==kDeathReplayHash;
 }
 } // namespace isaac::runtime::projectile_tail
