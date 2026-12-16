@@ -174,6 +174,10 @@ constexpr ShaderBackend kBackend{Compile,Destroy,FrameInfo,Create,Release,Target
                                  FlushPending,PrepareCallbackDraw,HasExpandedControlMemory};
 }
 #if defined(ISAAC_PRESENT_TRIAL)
+// Preserve the color attachment while initializing depth for the new half.
+void BeginGenerationLoad() noexcept {
+ Method<void(*)(void*,bool)>(kBeginScene)(Graphics(),false);
+}
 bool NativeGenerationPresent(bool submit) noexcept {
  if(!Verified()||!LuaRuntime::IsOnGameThread())return false;
  const auto address=g_VerifiedBase+kManagerPresentTargetOffset;

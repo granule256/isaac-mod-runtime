@@ -6,7 +6,7 @@ struct History {
     Program* resolve{};
     Program* midpoint{};
     unsigned width{}, height{};
-    bool active{}, captured{}, valid{}, pending{};
+    bool active{}, captured{}, valid{}, pending{}, packed{}, right{};
     std::uint64_t previousTick{};
 };
 static History history;
@@ -29,34 +29,43 @@ varying vec4 info;
 void main() { gl_FragColor = texture2D(Texture0,uv); }
 )";
 // The left and right halves contain consecutive full scenes. Search both
-// directions around the midpoint. Blend uncertain matches at occlusions.
+// directions around the midpoint. Use current pixels for uncertain matches.
 static constexpr char motion[] = R"(
 uniform sampler2D Texture0;
 varying vec2 uv;
 varying vec4 info;
-vec3 a(vec2 p) { return textureLod(Texture0,vec2(p.x*0.5,p.y),0.0).rgb; }
-vec3 b(vec2 p) { return textureLod(Texture0,vec2(p.x*0.5+info.x*0.5,p.y),0.0).rgb; }
+vec3 a(vec2 p) { return textureLod(Texture0,vec2(p.x*0.5+info.w*0.5,p.y),0.0).rgb; }
+vec3 b(vec2 p) { return textureLod(Texture0,vec2(p.x*0.5+(info.x-info.w)*0.5,p.y),0.0).rgb; }
 float distanceRGB(vec3 d) { return dot(abs(d),vec3(0.27,0.55,0.18)); }
 void main() {
     vec2 p=uv;
+    p.x=clamp(p.x,1.0/float(textureSize(Texture0,0).x),info.x-1.0/float(textureSize(Texture0,0).x));
     vec3 first=a(p), last=b(p);
     vec3 result=last;
     float difference=distanceRGB(first-last);
-    if (difference>0.024 && p.x>0.02 && p.x<info.x-0.02 && p.y>0.03 && p.y<info.y-0.03) {
+    // Keep the current sample for HUD edges, white glyphs and disocclusions.
+    float white=max(min(first.r,min(first.g,first.b)),min(last.r,min(last.g,last.b)));
+    if (difference>0.024 && white<0.60 && p.x>0.08*info.x && p.x<0.92*info.x && p.y>0.13*info.y && p.y<0.94*info.y) {
         // Match opposite sides of each sample with a bounded tap count.
-        vec2 px=6.0/vec2(textureSize(Texture0,0));
+        vec2 px=4.0/vec2(textureSize(Texture0,0));
         vec2 dx=vec2(px.x,0.0),dy=vec2(0.0,px.y);
         vec3 al=a(p-dx), ar=a(p+dx), au=a(p-dy), ad=a(p+dy);
         vec3 bl=b(p-dx), br=b(p+dx), bu=b(p-dy), bd=b(p+dy);
         float x1=distanceRGB(al-br),x2=distanceRGB(ar-bl);
         float y1=distanceRGB(au-bd),y2=distanceRGB(ad-bu);
-        float x=min(x1,x2),y=min(y1,y2);
+        // Test the displacement against both endpoints. A flat background
+        // alone otherwise tends to win at the edge of a bright moving sprite.
+        vec2 sx=x1<x2 ? dx : -dx;
+        vec2 sy=y1<y2 ? dy : -dy;
+        float x=min(x1,x2)+0.25*(distanceRGB(a(p-2.0*sx)-last)+distanceRGB(b(p+2.0*sx)-first));
+        float y=min(y1,y2)+0.25*(distanceRGB(a(p-2.0*sy)-last)+distanceRGB(b(p+2.0*sy)-first));
         vec3 hx=x1<x2 ? al+br : ar+bl;
         vec3 hy=y1<y2 ? au+bd : ad+bu;
         vec3 mid=x<y?hx:hy;
         float confidence=clamp(1.0-2.0*min(x,y)/difference,0.0,1.0);
         confidence*=smoothstep(0.02,0.15,abs(x-y));
-        result=0.5*mix(first+last,mid,confidence);
+        // Prefer the current image over drawing two translucent contours.
+        result=mix(last,0.5*mid,confidence);
     }
     if(info.z>0.5 && uv.x<0.045 && uv.y<0.025) result=vec3(0.05,1.0,0.7);
     gl_FragColor=vec4(result,1.0);
@@ -119,12 +128,21 @@ static void Output(const ShaderBackend& b,ShaderTarget& src,const ShaderFrameInf
     };
     if(insert) {
         b.target(h.pair,true);
-        b.clear();
+        // The previous source is already in one half. Only replace the
+        // other half while frames are consecutive, reseeding after a gap.
+        const bool reuse=h.packed;
+        if(reuse) {
+            BeginGenerationLoad();
+            ++g_InterpolationTrial[19];
+        } else {
+            h.right=false;
+            b.clear();
+        }
         float side[56];
         std::memcpy(side,quad,sizeof(side));
         for(unsigned i=0;i<4;i++) side[14*i]*=0.5f;
-        paint(h.previous,h.resolve,side);
-        for(unsigned i=0;i<4;i++) side[14*i]+=f.projectionWidth*0.5f;
+        if(!reuse) paint(h.previous,h.resolve,side);
+        if(!h.right) for(unsigned i=0;i<4;i++) side[14*i]+=f.projectionWidth*0.5f;
         paint(src,h.resolve,side);
         g_InterpolationTrial[13]+=Tick()-now;
         b.target(f.previous,f.previousFlag);
@@ -134,8 +152,10 @@ static void Output(const ShaderBackend& b,ShaderTarget& src,const ShaderFrameInf
             side[14*i+3]=quad[2*14+7];
             side[14*i+4]=quad[2*14+8];
             side[14*i+5]=mode==3?1.f:0.f;
+            side[14*i+6]=h.right?side[14*i+3]:0.f;
         }
         paint(h.pair,h.midpoint,side);
+        h.right=!h.right;
         const auto start=Tick();
         g_InterpolationTrial[14]+=start-now;
         if(mode==6) {
@@ -149,6 +169,7 @@ static void Output(const ShaderBackend& b,ShaderTarget& src,const ShaderFrameInf
             h.pending=true;
         }
     }
+    h.packed=insert;
     if(!h.pending) {
         b.target(f.previous,f.previousFlag);
         b.clear();
@@ -192,7 +213,10 @@ void SubmitPendingFrame(bool beforeScene) noexcept {
     b.clear();
     b.draw(h.previous,h.resolve->native,quad,4,14*sizeof(float));
     b.flushPending();
+    const auto present=generation::Tick();
     if(NativeGenerationPresent(true)) {
+        g_InterpolationTrial[20]+=generation::Tick()-present;
+        g_InterpolationTrial[21]+=elapsed;
         if(beforeScene) ++sourceCadence.lateSubmits;
         ++g_InterpolationTrial[4];
         g_InterpolationTrial[7]+=generation::Tick()-now;

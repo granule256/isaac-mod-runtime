@@ -335,7 +335,9 @@ bool NativeGenerationPresent(bool) noexcept;
 // Remaining source frames, mode, begin, resolved, extra submits, captures,
 // failures, extra submit ticks, composite ticks, dimensions and XML pass count.
 // Phase ticks [13,14], submit location [15,16], manual override and auto state [17,18].
-alignas(8) std::uint64_t g_InterpolationTrial[19]{};
+alignas(8) std::uint64_t g_InterpolationTrial[22]{};
+// [19] retained halves, [20] native Present ticks, [21] elapsed ticks to submit.
+void BeginGenerationLoad() noexcept;
 static FrameCadence sourceCadence{};
 #include "application/shader/frame_generation.hpp"
 #endif
