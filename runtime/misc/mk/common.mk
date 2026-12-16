@@ -170,6 +170,9 @@ LUA_HOT_CFILES := lapi.o ltable.o lstring.o lobject.o lmem.o lstate.o \
 $(filter-out $(LUA_HOT_CFILES),$(LUA_SIZE_OPTIMIZED_CFILES)): CFLAGS += -Oz
 ifneq ($(PROBE_BREAK),1)
 $(LUA_HOT_CFILES): CFLAGS += -O3
+# Preserve the per-opcode dispatch sites in luaV_execute. At -O3 GCC
+# otherwise merges all of them into a single indirect branch.
+lvm.o: CFLAGS += -fno-crossjumping
 endif
 # The historical claim above does not apply to table/string/math/auxiliary
 # operations reached by per-frame mod callbacks. Probe builds retain global -Oz.
