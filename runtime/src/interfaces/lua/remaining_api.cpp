@@ -4157,11 +4157,14 @@ bool CallGridEntityGetPosition(std::uintptr_t method, const std::array<u8, 16>& 
 // `GridEntity` 的 `__index`：先答基类**字段**，再落到方法表（`GetType`/`GetVariant`/`GetRNG`）。
 // 两种句柄都认（门是 `GridEntity` 的子类：PC 里 `door.Position`/`door.VarData` 同样可读）。
 int GridEntityIndex(lua_State* state) {
-    const char* key = lua_tostring(state, 2);
+    std::size_t length = 0;
+    const char* key = lua_tolstring(state, 2, &length);
     const bool methodOnly = key != nullptr && key[0] == 'G' &&
-        (std::strcmp(key, "GetType") == 0 || std::strcmp(key, "GetVariant") == 0 ||
-         std::strcmp(key, "GetSaveState") == 0 || std::strcmp(key, "GetSprite") == 0 ||
-         std::strcmp(key, "GetGridIndex") == 0);
+        ((length == 7 && std::strcmp(key, "GetType") == 0) ||
+         (length == 10 && std::strcmp(key, "GetVariant") == 0) ||
+         (length == 12 && (std::strcmp(key, "GetSaveState") == 0 ||
+                           std::strcmp(key, "GetGridIndex") == 0)) ||
+         (length == 9 && std::strcmp(key, "GetSprite") == 0));
     // These methods have no field or subtype override. The selected method
     // still validates its receiver when called and is read from the live table.
     void* entityPointer = key == nullptr || methodOnly ? nullptr : GridEntityArgument(state, 1);
@@ -4214,6 +4217,12 @@ int GridEntityIndex(lua_State* state) {
     luaL_getmetatable(state, LuaRuntime::kGridEntityMetatable);
     lua_getfield(state, -1, "__methods");
     if (lua_istable(state, -1)) {
+        if (methodOnly) {
+            // Use the original interned key. The C return discards both tables.
+            lua_pushvalue(state, 2);
+            lua_gettable(state, -2);
+            return 1;
+        }
         const char* subclass=nullptr;
         std::uintptr_t subtypeVptr{};
         if(entityPointer&&key&&(std::strcmp(key,"MakeBridge")==0||std::strcmp(key,"SetLadder")==0||std::strcmp(key,"UpdateCollision")==0||std::strcmp(key,"RespawnRedPoop")==0||std::strcmp(key,"ReduceSpawnRate")==0||std::strcmp(key,"Reward")==0)&&

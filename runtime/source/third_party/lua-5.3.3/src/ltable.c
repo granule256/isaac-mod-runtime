@@ -300,7 +300,16 @@ static int numusehash (const Table *t, unsigned int *nums, unsigned int *pna) {
 
 static void setarrayvector (lua_State *L, Table *t, unsigned int size) {
   unsigned int i;
-  luaM_reallocvector(L, t->array, t->sizearray, size, TValue);
+  if (usesinline(t)) {
+    if (size > 4) {
+      TValue *array = luaM_newvector(L, size, TValue);
+      for (i = 0; i < t->sizearray; ++i)
+        setobj2t(L, &array[i], &t->array[i]);
+      t->array = array;
+    }
+  }
+  else
+    luaM_reallocvector(L, t->array, t->sizearray, size, TValue);
   for (i=t->sizearray; i<size; i++)
      setnilvalue(&t->array[i]);
   t->sizearray = size;
@@ -351,7 +360,8 @@ void luaH_resize (lua_State *L, Table *t, unsigned int nasize,
         luaH_setint(L, t, i + 1, &t->array[i]);
     }
     /* shrink array */
-    luaM_reallocvector(L, t->array, oldasize, nasize, TValue);
+    if (!usesinline(t))
+      luaM_reallocvector(L, t->array, oldasize, nasize, TValue);
   }
   /* re-insert elements from hash part */
   for (j = twoto(oldhsize) - 1; j >= 0; j--) {
@@ -404,11 +414,11 @@ static void rehash (lua_State *L, Table *t, const TValue *ek) {
 */
 
 
-Table *luaH_new (lua_State *L) {
-  GCObject *o = luaC_newobj(L, LUA_TTABLE, sizeof(Table));
+static Table *newtable (lua_State *L, size_t bytes) {
+  GCObject *o = luaC_newobj(L, LUA_TTABLE, bytes);
   Table *t = gco2t(o);
   t->metatable = NULL;
-  t->flags = cast_byte(~LUA_TABLE_WATCHED);
+  t->flags = cast_byte(~LUA_TABLE_FLAGS);
   t->array = NULL;
   t->sizearray = 0;
   setnodevector(L, t, 0);
@@ -416,11 +426,31 @@ Table *luaH_new (lua_State *L) {
 }
 
 
+Table *luaH_new (lua_State *L) {
+  return newtable(L, sizeof(Table));
+}
+
+
+/* Keep short-lived four-element arrays in the table allocation. If the
+** array grows, the original block stays intact until the table is freed. */
+Table *luaH_newarray4 (lua_State *L) {
+  int i;
+  Table *t = newtable(L, sizeof(Table) + 4 * sizeof(TValue));
+  t->flags |= LUA_TABLE_INLINE4;
+  t->array = inlinearray(t);
+  t->sizearray = 4;
+  for (i = 0; i < 4; ++i)
+    setnilvalue(&t->array[i]);
+  return t;
+}
+
+
 void luaH_free (lua_State *L, Table *t) {
   if (!isdummy(t->node))
     luaM_freearray(L, t->node, cast(size_t, sizenode(t)));
-  luaM_freearray(L, t->array, t->sizearray);
-  luaM_free(L, t);
+  if (!usesinline(t))
+    luaM_freearray(L, t->array, t->sizearray);
+  luaM_freemem(L, t, tablebytes(t));
 }
 
 

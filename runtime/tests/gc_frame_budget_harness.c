@@ -8,6 +8,7 @@
 #include "lstate.h"
 #include "lgc.h"
 #include "lgcbudget.h"
+#include "ltable.h"
 
 #define CHECK(c) do {if (!(c)) {fprintf(stderr,"%s:%d: %s\n",__func__,__LINE__,#c);exit(1);}} while(0)
 typedef struct {size_t live, peak; int fail, failed;} Alloc;
@@ -214,8 +215,55 @@ static void test_pausepolicy(void) {
   CHECK(threshold(L)>gettotalbytes(G(L))*12/10);
   CHECK(threshold(L)<gettotalbytes(G(L))*13/10);closevm(L,&a);
 }
+static int grow_array(lua_State *L) {
+  luaH_resizearray(L,hvalue(L->ci->func+1),128);
+  return 0;
+}
+static void test_varargs(void) {
+  Alloc a={0};lua_State *L=newvm(&a);Table *t;
+  CHECK(luaL_dostring(L,"local function pack(a,...) return {...} end "
+                      "return pack(0,2,nil,false,{}),pack(0,1,2,3),pack(0,1,2,3,4,5)")==0);
+  CHECK(!usesinline(hvalue(L->top-1)) && !usesinline(hvalue(L->top-2)));
+  lua_pop(L,2);t=hvalue(L->top-1);
+  CHECK(usesinline(t) && t->sizearray==4);
+  t->flags|=LUA_TABLE_WATCHED;
+  lua_pushinteger(L,17);lua_setfield(L,1,"field");
+  CHECK(usesinline(t) && (t->flags & LUA_TABLE_WATCHED));
+  luaH_resize(L,t,1,4);CHECK(usesinline(t));
+  lua_gc(L,LUA_GCCOLLECT,0);
+  luaH_resize(L,t,4,1);CHECK(usesinline(t));
+  lua_pushcfunction(L,grow_array);lua_pushvalue(L,1);a.fail=2;
+  CHECK(lua_pcall(L,1,0,0)==LUA_ERRMEM);lua_pop(L,1);
+  CHECK(a.failed==2 && usesinline(t));
+  lua_pushcfunction(L,grow_array);lua_pushvalue(L,1);
+  CHECK(lua_pcall(L,1,0,0)==LUA_OK && !usesinline(t));
+  lua_gc(L,LUA_GCCOLLECT,0);
+  CHECK(lua_rawgeti(L,1,1)==LUA_TNUMBER && lua_tointeger(L,-1)==2);
+  CHECK(lua_rawgeti(L,1,2)==LUA_TNIL);
+  CHECK(lua_rawgeti(L,1,3)==LUA_TBOOLEAN && !lua_toboolean(L,-1));
+  CHECK(lua_rawgeti(L,1,4)==LUA_TTABLE);
+  CHECK(lua_getfield(L,1,"field")==LUA_TNUMBER && lua_tointeger(L,-1)==17);
+  closevm(L,&a);
+}
+
+static void test_userdata(void) {
+  Alloc a={0};lua_State *L=newvm(&a);void *p=lua_newuserdata(L,8);
+  CHECK(!luaL_testudata(L,1,"View"));
+  luaL_newmetatable(L,"View");lua_setmetatable(L,1);
+  CHECK(luaL_testudata(L,-1,"View")==p);
+  lua_newtable(L);lua_setfield(L,LUA_REGISTRYINDEX,"View");
+  CHECK(!luaL_testudata(L,1,"View"));
+  lua_pushnil(L);lua_setfield(L,LUA_REGISTRYINDEX,"View");
+  lua_newtable(L);lua_newtable(L);
+  lua_getmetatable(L,1);lua_setfield(L,-2,"View");
+  lua_setfield(L,-2,"__index");lua_setmetatable(L,LUA_REGISTRYINDEX);
+  CHECK(luaL_testudata(L,1,"View")==p);
+  lua_pushlightuserdata(L,p);lua_getmetatable(L,1);lua_setmetatable(L,2);
+  CHECK(luaL_testudata(L,-1,"View")==p && lua_gettop(L)==2);
+  closevm(L,&a);
+}
 int main(int argc,char **argv) {
-  const char *names[]={"pausepolicy","shared","continuation","explicit","stop","finalizers","gcerror","nested","pressure","oom","isolation","credit","saturation"};
-  void (*tests[])(void)={test_pausepolicy,test_shared,test_continuation,test_explicit,test_stop,test_finalizers,test_gcerror,test_nested,test_pressure,test_oom,test_isolation,test_credit,test_saturation};
-  int i;CHECK(argc==2);for(i=0;i<13;++i)if(!strcmp(argv[1],names[i])) {tests[i]();puts("PASS");return 0;}return 2;
+  const char *names[]={"pausepolicy","shared","continuation","explicit","stop","finalizers","gcerror","nested","pressure","oom","isolation","credit","saturation","varargs","userdata"};
+  void (*tests[])(void)={test_pausepolicy,test_shared,test_continuation,test_explicit,test_stop,test_finalizers,test_gcerror,test_nested,test_pressure,test_oom,test_isolation,test_credit,test_saturation,test_varargs,test_userdata};
+  size_t i;CHECK(argc==2);for(i=0;i<sizeof(tests)/sizeof(tests[0]);++i)if(!strcmp(argv[1],names[i])) {tests[i]();puts("PASS");return 0;}return 2;
 }

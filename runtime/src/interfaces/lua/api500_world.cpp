@@ -328,9 +328,7 @@ const Field* GridField(lua_State* L,std::uintptr_t p,const char* name) {
     if(const auto* base=Find(name,Group::Grid))return base;
     return Find(name,GridGroup(L,p));
 }
-std::uintptr_t TryDesc(lua_State* L,int index) noexcept {
-    if(lua_rawlen(L,index)!=sizeof(View))return 0;
-    const auto* view=static_cast<const View*>(luaL_testudata(L,index,kDescMeta));
+std::uintptr_t ResolveDesc(lua_State* L,int index,const View* view) noexcept {
     if(!view||!view->base||view->base!=LuaRuntime::EngineModuleBase())return 0;
     if(view->owner) {
         for(auto* scope=g_GridDescBorrow;scope;scope=scope->previous)
@@ -342,12 +340,17 @@ std::uintptr_t TryDesc(lua_State* L,int index) noexcept {
     if(!p||p!=view->object||!IsLiveGridEntityPointer(p))return 0;
     return p<=UINTPTR_MAX-8?p+8:0;
 }
+std::uintptr_t TryDesc(lua_State* L,int index) noexcept {
+    if(lua_rawlen(L,index)!=sizeof(View))return 0;
+    return ResolveDesc(L,index,static_cast<const View*>(luaL_testudata(L,index,kDescMeta)));
+}
 std::uintptr_t DescIdentity(lua_State*L,int index) noexcept {
     const auto p=TryDesc(L,index);
     return p&&engine_memory::EngineMemoryReadable(p,32)?p:0;
 }
 std::uintptr_t LiveDesc(lua_State* L) {
-    luaL_checkudata(L,1,kDescMeta);const auto p=TryDesc(L,1);
+    const auto* view=static_cast<const View*>(luaL_checkudata(L,1,kDescMeta));
+    const auto p=lua_rawlen(L,1)==sizeof(View)?ResolveDesc(L,1,view):0;
     if(!p)luaL_error(L,"GridEntityDesc owner or module is no longer available");
     return p;
 }

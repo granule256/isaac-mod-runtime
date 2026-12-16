@@ -9,6 +9,8 @@ from .test_support import lua_harness_objects
 
 ROOT = Path(__file__).resolve().parents[2]
 PREFIX = r'''
+#include <array>
+#include <limits>
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
@@ -107,9 +109,9 @@ int main(){
 class RawCallbackMatchTests(unittest.TestCase):
     def test_production_raw_matcher_cost_and_protected_fallbacks(self):
         source = (ROOT/'runtime/src/interfaces/lua/callback_table_api.cpp').read_text()
-        body = ''
-        if 'int NextMatchingCallbackGeneric(' in source:
-            body += function(source, 'int NextMatchingCallbackGeneric(') + '\n'
+        # The matcher also depends on the production cache and its invalidation helpers.
+        start = source.index('int NextMatchingCallbackGeneric(')
+        body = source[start:source.index('int NextMatchingCallback(', start)]
         body += function(source, 'int NextMatchingCallback(') + '\n'
         with tempfile.TemporaryDirectory(prefix='raw-callback-match-') as tmp:
             work = Path(tmp)

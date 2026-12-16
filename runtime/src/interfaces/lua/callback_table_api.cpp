@@ -144,7 +144,7 @@ InputActionMatchCaches g_InputMatches;
 constexpr std::size_t kCombatCacheWays = 4;
 std::array<EffectMatchCache, 3 * kCombatCacheWays> g_CombatMatches;
 const global_State* g_EffectMatchVm{};
-static_assert(TM_EQ < 7);
+static_assert((1u << TM_EQ) < LUA_TABLE_INLINE4);
 
 void WatchCallbackTable(lua_State* state, Table* table) {
     if ((table->flags & LUA_TABLE_WATCHED) == 0) {
@@ -274,11 +274,17 @@ int NextMatchingCallback(lua_State* state) {
 // matcher and ipairs result. Keep entry/Param access and short-circuit
 // behavior identical to the Lua loop, even when a listener mutates the list.
 bool InvokeNativeDefaultEntry(lua_State* state, int count, int entry) {
-    lua_pushvalue(state, lua_upvalueindex(1));
-    lua_pushvalue(state, 2);
-    lua_pushvalue(state, entry);
+    // The runner reserved count extra slots after entry. Copy this live
+    // frame without indexing the Lua stack again for each argument. No
+    // pointer into the frame survives lua_call, which may grow the stack.
+    const auto* frame = state->ci->func;
+    auto* dest = state->top;
+    setobj2s(state, dest, &clCvalue(frame)->upvalue[0]);
+    setobj2s(state, dest + 1, frame + 2);
+    setobj2s(state, dest + 2, frame + entry);
     for (int argument = 4; argument <= count; ++argument)
-        lua_pushvalue(state, argument);
+        setobj2s(state, dest + argument - 1, frame + argument);
+    state->top += count;
     lua_call(state, count - 1, 1);
     if (!lua_isnil(state, -1)) return true;
     lua_pop(state, 1);

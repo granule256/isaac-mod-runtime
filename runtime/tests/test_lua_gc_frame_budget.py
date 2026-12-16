@@ -20,7 +20,7 @@ class GcFrameBudgetTest(unittest.TestCase):
                            capture_output=True, text=True)
             for case in ['pausepolicy', 'shared', 'continuation', 'explicit', 'stop', 'finalizers',
                          'gcerror', 'nested', 'pressure', 'oom', 'isolation', 'credit',
-                         'saturation']:
+                         'saturation', 'varargs', 'userdata']:
                 with self.subTest(case=case):
                     result = subprocess.run([str(exe), case], capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

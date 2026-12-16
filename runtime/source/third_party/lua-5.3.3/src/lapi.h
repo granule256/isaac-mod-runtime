@@ -11,6 +11,8 @@
 #include "llimits.h"
 #include "lstate.h"
 
+LUAI_FUNC int luaA_testudata (lua_State *L, int idx, const char *name, void **p);
+
 #define api_incr_top(L)   {L->top++; api_check(L, L->top <= L->ci->top, \
 				"stack overflow");}
 

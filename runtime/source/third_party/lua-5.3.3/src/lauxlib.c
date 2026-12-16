@@ -17,12 +17,8 @@
 #include <string.h>
 
 
-/*
-** This file uses only the official API of Lua.
-** Any function declared here could be written as an application function.
-*/
-
 #include "lua.h"
+#include "lapi.h"  /* stack-free userdata checks */
 
 #include "lauxlib.h"
 
@@ -317,7 +313,9 @@ LUALIB_API void luaL_setmetatable (lua_State *L, const char *tname) {
 
 
 LUALIB_API void *luaL_testudata (lua_State *L, int ud, const char *tname) {
-  void *p = lua_touserdata(L, ud);
+  void *p;
+  if (luaA_testudata(L, ud, tname, &p)) return p;
+  p = lua_touserdata(L, ud);
   if (p != NULL) {  /* value is a userdata? */
     if (lua_getmetatable(L, ud)) {  /* does it have a metatable? */
       luaL_getmetatable(L, tname);  /* get correct metatable */

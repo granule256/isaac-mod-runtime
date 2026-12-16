@@ -466,7 +466,7 @@ static lu_mem traversetable (global_State *g, Table *h) {
   }
   else  /* not weak */
     traversestrongtable(g, h);
-  return sizeof(Table) + sizeof(TValue) * h->sizearray +
+  return tablebytes(h) + (usesinline(h) ? 0 : sizeof(TValue) * h->sizearray) +
                          sizeof(Node) * cast(size_t, sizenode(h));
 }
 

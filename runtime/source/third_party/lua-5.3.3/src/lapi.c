@@ -584,6 +584,27 @@ LUA_API int lua_pushthread (lua_State *L) {
 */
 
 
+/* A direct registry hit does not need two temporary stack entries.
+** Leave light userdata and registry __index to the ordinary API path. */
+int luaA_testudata (lua_State *L, int idx, const char *name, void **p) {
+  const TValue *obj = index2addr(L, idx);
+  *p = NULL;
+  if (ttisfulluserdata(obj)) {
+    Udata *u = uvalue(obj);
+    if (u->metatable != NULL) {
+      const TValue *mt;
+      TString *key = luaS_new(L, name);
+      if (!luaV_fastget(L, &G(L)->l_registry, key, mt, luaH_getstr))
+        return 0;
+      if (ttistable(mt) && hvalue(mt) == u->metatable)
+        *p = getudatamem(u);
+    }
+  }
+  else if (ttislightuserdata(obj)) return 0;
+  return 1;
+}
+
+
 static int auxgetstr (lua_State *L, const TValue *t, const char *k) {
   const TValue *slot;
   TString *str = luaS_new(L, k);
