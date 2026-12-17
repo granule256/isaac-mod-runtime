@@ -338,7 +338,8 @@ bool NativeGenerationPresent(bool) noexcept;
 // Phase ticks [13,14], submit location [15,16], manual override and auto state [17,18].
 // [22] disables local protection for a paired comparison in the same process.
 // [23] restores the previous dense combat thresholds for paired trials.
-alignas(8) std::uint64_t g_InterpolationTrial[24]{};
+// [24] restores submission before input on direction changes for paired trials.
+alignas(8) std::uint64_t g_InterpolationTrial[25]{};
 // [19] retained halves, [20] native Present ticks, [21] elapsed ticks to submit.
 void BeginGenerationLoad() noexcept;
 bool GenerationInCombat(unsigned&) noexcept;
@@ -373,15 +374,23 @@ std::uint64_t g_FrameInputTiming[513]{};
 static std::uint64_t inputTick{};
 std::uint64_t g_DirectionTiming[129]{};
 std::uint64_t g_DirectionOnset[128]{};
-static std::uint64_t directionTick{};
-void NoteFrameInput() noexcept {
+std::uint64_t g_DirectionDispatch[128]{};
+static std::uint64_t directionTick{},dispatchDelay{};
+bool NoteFrameInput() noexcept {
  inputTick=generation::Tick();
  unsigned mask{};
+ bool edge=false;
  if(GenerationDirections(mask)) {
-  if(!predictionInput.changed && mask!=predictionInput.previous)directionTick=inputTick;
+  edge=!predictionInput.changed && mask!=predictionInput.previous;
+  if(edge)directionTick=inputTick;
   predictionInput.Observe(mask);
  }
- SubmitPendingFrame(false);
+ // Only a fresh direction edge can benefit from reordering. Leave steady
+ // movement and later input polls in the same update on their usual cadence.
+ const bool inputFirst=edge && !__atomic_load_n(&g_InterpolationTrial[24],__ATOMIC_ACQUIRE);
+ if(!inputFirst)SubmitPendingFrame(false);
+ if(edge)dispatchDelay=generation::Tick()-inputTick;
+ return inputFirst;
 }
 #endif
 bool BeginShaderFrame() noexcept {
@@ -529,6 +538,7 @@ void FinishShaderFrame(std::uintptr_t manager) noexcept {
    if(changed) {
     auto& changeCount=g_DirectionTiming[0];
     g_DirectionOnset[changeCount&127]=inputTick+elapsed-directionTick;
+    g_DirectionDispatch[changeCount&127]=dispatchDelay;
     g_DirectionTiming[1+(changeCount&127)]=elapsed;
     ++changeCount;
    }
