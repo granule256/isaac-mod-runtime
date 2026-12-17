@@ -7,6 +7,7 @@ SOURCE=ROOT/'runtime/source'
 HEADER=SOURCE/'clear_award_internal_hook.hpp'
 HARNESS=r'''
 #include "clear_award_internal_hook.hpp"
+#include "clear_award_internal_guards.hpp"
 #include "lua_runtime.hpp"
 #include <array>
 #include <cstring>
@@ -36,6 +37,19 @@ static unsigned Flow(unsigned seed,float x,float y){
  if(resume>1)std::abort();return resume;
 }
 int main(int argc,char**argv){
+ auto image=clear_award::kOriginalFunction;
+ if(!clear_award::MatchesFunction(image.data()))return 10;
+ const unsigned a=0x1402ad6a,b=0x140485f1;
+ std::memcpy(image.data()+0x1380,&a,4);
+ std::memcpy(image.data()+0x1650,&b,4);
+ if(!clear_award::MatchesFunction(image.data()))return 11;
+ const unsigned cold=0x14048585;
+ std::memcpy(image.data()+0x1650,&cold,4);
+ if(!clear_award::MatchesFunction(image.data()))return 14;
+ image[0x1650]^=1;
+ if(clear_award::MatchesFunction(image.data()))return 12;
+ image[0x1650]^=1;image[0x178]^=1;
+ if(clear_award::MatchesFunction(image.data()))return 13;
  if(argc!=2)return 99;scene=argv[1];native.constructVector=Ctor;
  LuaRuntime::SetRngBindings(reinterpret_cast<std::uintptr_t>(&SetSeed),reinterpret_cast<std::uintptr_t>(&Next));
  std::string body="return true";

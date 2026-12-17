@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#include <cstring>
 namespace isaac::runtime::clear_award {
 inline constexpr std::array<std::uint8_t,0x2C28> kOriginalFunction = {
     0xFF,0x83,0x04,0xD1,0xE9,0x23,0x0B,0x6D,0xFD,0x7B,0x0C,0xA9,0xFD,0x03,0x03,0x91,
@@ -711,4 +712,24 @@ inline constexpr std::array<std::uint8_t,0x2C28> kOriginalFunction = {
     0xF8,0x5F,0x41,0xA9,0xFD,0x7B,0xC4,0xA8,0xBA,0x59,0x08,0x14,0xE0,0x03,0x13,0xAA,
     0xC0,0x5A,0x08,0x94,0x9F,0xCC,0x00,0x94,
 };
+
+inline bool MatchesFunction(const void* image) noexcept {
+    // Two other reward hooks can already be installed at startup. Only accept
+    // their exact branches or the original instructions, checking all other bytes.
+    const auto* code = static_cast<const std::uint8_t*>(image);
+    const auto* original = kOriginalFunction.data();
+    constexpr std::size_t first = 0x457B90 - 0x456810;
+    constexpr std::size_t second = 0x457E60 - 0x456810;
+    const auto matchesSite = [&](std::size_t offset, std::uint32_t branch) {
+        return std::memcmp(code + offset, original + offset, 4) == 0 ||
+               std::memcmp(code + offset, &branch, 4) == 0;
+    };
+    return std::memcmp(code, original, first) == 0 &&
+           matchesSite(first, 0x1402AD6AU) &&
+           std::memcmp(code + first + 4, original + first + 4, second - first - 4) == 0 &&
+           // The second branch points at its replay stub before activation.
+           (matchesSite(second, 0x14048585U) || matchesSite(second, 0x140485F1U)) &&
+           std::memcmp(code + second + 4, original + second + 4,
+                       kOriginalFunction.size() - second - 4) == 0;
+}
 }

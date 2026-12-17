@@ -268,8 +268,7 @@ Status InternalHookAdapter::Install(HookId id, const HookTarget& target) noexcep
             return Status{StatusCode::Rejected};
         }
         const std::uint8_t vectorCtor[12]={0,0,0,0xBD,1,4,0,0xBD,0xC0,3,0x5F,0xD6};
-        if (std::memcmp(engine_memory::AsObject(target.base+0x456810),
-                        clear_award::kOriginalFunction.data(),clear_award::kOriginalFunction.size()) ||
+        if (!clear_award::MatchesFunction(engine_memory::AsObject(target.base+0x456810)) ||
             std::memcmp(engine_memory::AsObject(target.base+0x4FD0A0),vectorCtor,12)) {
             lastFailure_=static_cast<std::uint32_t>(relay::InternalHookFailure::GuardMismatch);
             return Status{StatusCode::Rejected};
