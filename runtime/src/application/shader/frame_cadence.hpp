@@ -30,8 +30,13 @@ struct PredictionFocus {
         return {px/w, py/h, true};
     }
     constexpr bool AllowsTurn(bool combat, bool beforeScene, bool second,
-                              std::uint64_t age) const noexcept {
-        return valid && combat && !beforeScene && age <= (second ? 40u : 22u)*19200;
+                              std::uint64_t age, bool crowded = false) const noexcept {
+        if (!valid || !combat) return false;
+        // At scene start a missed render is already confirmed by the caller.
+        // Preserve input response when updates still fit one refresh. Only
+        // fill a late first slot in dense combat, never queue a second here.
+        if (beforeScene) return crowded && !second && age >= 18*19200 && age <= 22*19200;
+        return age <= (second ? 40u : 22u)*19200;
     }
 };
 // Never extrapolate the old direction across a start, stop or reversal.

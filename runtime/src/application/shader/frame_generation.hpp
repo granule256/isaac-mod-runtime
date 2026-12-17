@@ -198,7 +198,9 @@ void SubmitPendingFrame(bool beforeScene) noexcept {
     const auto elapsed=now-h.previousTick;
     const bool deferred=LatePredictionSlot(cycles,elapsed,beforeScene);
     const bool turning=predictionInput.changed && !h.marked;
-    const bool protect=turning && h.focus.AllowsTurn(sourceCadence.fighting,beforeScene,second,elapsed);
+    const bool protect=turning && h.focus.AllowsTurn(
+        sourceCadence.fighting,beforeScene,second,elapsed,sourceCadence.crowded) &&
+        (!beforeScene || !__atomic_load_n(&g_InterpolationTrial[25],__ATOMIC_ACQUIRE));
     if(second) {
         // The pair is immutable until the next scene. Never advance it twice.
         if(beforeScene || (turning && !protect) || !h.packed || !h.valid ||
@@ -279,7 +281,7 @@ void SubmitPendingFrame(bool beforeScene) noexcept {
     const auto present=generation::Tick();
     g_InterpolationTrial[14]+=present-packed;
     if(NativeGenerationPresent(true)) {
-        if(protect)decision=PredictionDecision::Protected;
+        if(protect)decision=beforeScene ? PredictionDecision::ProtectedScene : PredictionDecision::Protected;
         RecordScreenDraw(present,second?3u:(deferred?2u:1u));
         if(!second && !beforeScene && !h.marked && !deferred)
             h.firstPrediction=present;

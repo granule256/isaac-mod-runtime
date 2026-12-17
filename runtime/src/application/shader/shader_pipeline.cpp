@@ -339,7 +339,8 @@ bool NativeGenerationPresent(bool) noexcept;
 // [22] disables local protection for a paired comparison in the same process.
 // [23] restores the previous dense combat thresholds for paired trials.
 // [24] restores submission before input on direction changes for paired trials.
-alignas(8) std::uint64_t g_InterpolationTrial[25]{};
+// [25] restores cancellation on turns at scene start for paired trials.
+alignas(8) std::uint64_t g_InterpolationTrial[26]{};
 // [19] retained halves, [20] native Present ticks, [21] elapsed ticks to submit.
 void BeginGenerationLoad() noexcept;
 bool GenerationInCombat(unsigned&) noexcept;
@@ -356,7 +357,7 @@ std::uint32_t g_GenerationSteps[1024]{};
 // predictions. Keep 24 native cycle bits and the original two draw-kind bits.
 enum class PredictionDecision : unsigned {
  None, Inactive, History, Scene, Turn, Early, Expired, Backend, Target, Pack,
- Protected, MissingFocus, SecondScene, SecondExpired, SecondTurn
+ Protected, MissingFocus, SecondScene, SecondExpired, SecondTurn, ProtectedScene
 };
 static PredictionDecision decision{};
 static void RecordScreenDraw(std::uint64_t tick, unsigned kind=0) noexcept {

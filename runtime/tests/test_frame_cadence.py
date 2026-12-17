@@ -40,7 +40,14 @@ int main() {
     static_assert(focus.AllowsTurn(true,false,false,22*ms));
     static_assert(!focus.AllowsTurn(true,false,false,22*ms+1));
     static_assert(!focus.AllowsTurn(false,false,false,15*ms));
-    static_assert(!focus.AllowsTurn(true,true,false,15*ms));
+    static_assert(!focus.AllowsTurn(true,true,false,19*ms));
+    static_assert(focus.AllowsTurn(true,true,false,18*ms,true));
+    static_assert(focus.AllowsTurn(true,true,false,22*ms,true));
+    static_assert(!focus.AllowsTurn(true,true,false,18*ms-1,true));
+    static_assert(!focus.AllowsTurn(true,true,false,22*ms+1,true));
+    static_assert(!focus.AllowsTurn(true,true,true,19*ms,true));
+    static_assert(!focus.AllowsTurn(false,true,false,19*ms,true));
+    static_assert(!PredictionFocus{}.AllowsTurn(true,true,false,19*ms,true));
     static_assert(focus.AllowsTurn(true,false,true,35*ms));
     static_assert(!focus.AllowsTurn(true,false,true,40*ms+1));
     isaac::runtime::PredictionInput input;
