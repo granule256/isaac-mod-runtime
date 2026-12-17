@@ -9,6 +9,7 @@
 #include "lgc.h"
 #include "lgcbudget.h"
 #include "ltable.h"
+#include "lstring.h"
 
 #define CHECK(c) do {if (!(c)) {fprintf(stderr,"%s:%d: %s\n",__func__,__LINE__,#c);exit(1);}} while(0)
 typedef struct {size_t live, peak; int fail, failed;} Alloc;
@@ -182,6 +183,16 @@ static void test_oom(void) {
 }
 static void test_isolation(void) {
   Alloc a={0},b={0};Clock c={0,1};lua_State *L=newvm(&a),*M=newvm(&b);
+  const char *keys[] = {"Function", "Mod", "IsaacRuntime.ModObjectHandles", "IsaacRuntime.Mod"};
+  for (int i=0; i<4; ++i) {
+    CHECK(!G(L)->isaacListenerKeys[i]);
+    G(L)->isaacListenerKeys[i] = luaS_new(L,keys[i]);
+    lua_gc(L,LUA_GCCOLLECT,0);
+  }
+  for (int i=0; i<4; ++i) {
+    CHECK(!G(M)->isaacListenerKeys[i]);
+    CHECK(G(L)->isaacListenerKeys[i] == luaS_new(L,keys[i]));
+  }
   garbage(L,3000);garbage(M,3000);budget(L,&c,1,0);CHECK(call(L,automatic)==LUA_OK);
   {l_mem debt=G(M)->GCdebt;CHECK(call(M,automatic)==LUA_OK);CHECK(G(M)->GCdebt<debt);}
   closevm(L,&a);closevm(M,&b);L=newvm(&a);garbage(L,1000);

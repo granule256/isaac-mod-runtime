@@ -153,6 +153,7 @@ typedef struct global_State {
   TString *strcache[STRCACHE_N][STRCACHE_M];  /* cache for strings in API */
   lua_GCBudget gcbudget;  /* appended: existing field offsets stay unchanged */
   unsigned long long isaacTableEpoch;
+  TString *isaacListenerKeys[4];  /* field names only, never listener values */
 } global_State;
 
 

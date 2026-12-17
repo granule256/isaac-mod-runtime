@@ -273,21 +273,20 @@ int NextMatchingCallback(lua_State* state) {
 // Called by the protected native runner after it has verified the live
 // matcher and ipairs result. Keep entry/Param access and short-circuit
 // behavior identical to the Lua loop, even when a listener mutates the list.
-bool InvokeNativeDefaultEntry(lua_State* state, int count, int entry) {
-    // The runner reserved count extra slots after entry. Copy this live
-    // frame without indexing the Lua stack again for each argument. No
-    // pointer into the frame survives lua_call, which may grow the stack.
+bool InvokeNativeDefaultEntry(lua_State* state, int count, const TValue* entry) {
+    // Copy the live entry directly into the call frame. No stack or table
+    // slot pointer survives lua_call, which can resize either one.
     const auto* frame = state->ci->func;
     auto* dest = state->top;
     setobj2s(state, dest, &clCvalue(frame)->upvalue[0]);
     setobj2s(state, dest + 1, frame + 2);
-    setobj2s(state, dest + 2, frame + entry);
+    setobj2s(state, dest + 2, entry);
     for (int argument = 4; argument <= count; ++argument)
         setobj2s(state, dest + argument - 1, frame + argument);
     state->top += count;
     lua_call(state, count - 1, 1);
-    if (!lua_isnil(state, -1)) return true;
-    lua_pop(state, 1);
+    if (!ttisnil(state->top - 1)) return true;
+    --state->top;
     return false;
 }
 
@@ -327,7 +326,7 @@ int RunNativeDefaultCallbacksFrom(lua_State* state, int count, int minusOne,
             lua_pop(state, 1);
         }
         if (matches) {
-            if (InvokeNativeDefaultEntry(state, count, entry)) return 1;
+            if (InvokeNativeDefaultEntry(state, count, state->ci->func + entry)) return 1;
         }
         lua_pop(state, 1);
     }
@@ -369,7 +368,7 @@ EffectMatchCache* NativeMatchCacheFor(lua_State* state, lua_Integer event,
 
 int RunNativeDefaultCallbacks(lua_State* state) {
     const int count = lua_gettop(state);
-    if (!lua_checkstack(state, count + 3))
+    if (count > LUA_MINSTACK - 3 && !lua_checkstack(state, count + 3))
         return luaL_error(state, "not enough memory preparing callback arguments");
     lua_pushinteger(state, -1);
     const int minusOne = count + 1;
@@ -384,13 +383,12 @@ int RunNativeDefaultCallbacks(lua_State* state) {
     if (lua_isinteger(state, 2) && integerFilter) {
         if (auto* cache = NativeMatchCacheFor(state, lua_tointeger(state, 2), filter, parameterKey)) {
             const auto epoch = cache->epoch;
-            const auto* list = cache->table;
+            auto* list = hvalue(state->ci->func + 1);
             for (std::size_t position = 0; position < cache->count; ++position) {
                 const auto index = cache->matches[position];
-                lua_rawgeti(state, 1, static_cast<lua_Integer>(index));
-                if (lua_isnil(state, -1)) return 0;
-                if (InvokeNativeDefaultEntry(state, count, entry)) return 1;
-                lua_pop(state, 1);
+                const auto* slot = luaH_getint(list, static_cast<lua_Integer>(index));
+                if (ttisnil(slot)) return 0;
+                if (InvokeNativeDefaultEntry(state, count, slot)) return 1;
                 // A nested dispatch can replace this cache slot even when the
                 // callback table has not changed.
                 if (G(state)->isaacTableEpoch != epoch || cache->table != list ||

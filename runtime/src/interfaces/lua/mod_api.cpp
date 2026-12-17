@@ -536,18 +536,19 @@ std::uint32_t ModObjectOwner(lua_State* state, int object) noexcept {
 
 bool PushNativeListener(lua_State* state, int count, std::uint32_t* owner) {
     if (count < 2 || count > LUA_MINSTACK - 4) return false;
-    // Root the keys until the last intern operation, which can trigger an
-    // emergency collection. No allocation or Lua call below the stack pop.
-    for (auto* name : {"Function", "Mod", kModObjectHandles, LuaRuntime::kModMetatable}) {
-        auto* key = luaS_new(state, name);
-        setsvalue2s(state, state->top, key);
-        ++state->top;
+    // Each name becomes a VM root before the next intern can trigger GC.
+    // Publish the last one only once all four are available, even after OOM.
+    auto* keys = G(state)->isaacListenerKeys;
+    if (!keys[3]) {
+        keys[0] = luaS_new(state, "Function");
+        keys[1] = luaS_new(state, "Mod");
+        keys[2] = luaS_new(state, kModObjectHandles);
+        keys[3] = luaS_new(state, LuaRuntime::kModMetatable);
     }
-    state->top -= 4;
-    auto* functionKey = tsvalue(state->top);
-    auto* modKey = tsvalue(state->top + 1);
-    auto* handlesKey = tsvalue(state->top + 2);
-    auto* typeKey = tsvalue(state->top + 3);
+    auto* functionKey = keys[0];
+    auto* modKey = keys[1];
+    auto* handlesKey = keys[2];
+    auto* typeKey = keys[3];
     const auto* frame = state->ci->func;
     const auto* registry = &G(state)->l_registry;
     if (!ttistable(frame + 2) || !ttistable(registry)) return false;
