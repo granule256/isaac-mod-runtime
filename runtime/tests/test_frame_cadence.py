@@ -31,6 +31,18 @@ int main() {
     static_assert(!SecondPredictionSlot(4,32*ms,16*ms,true));
     static_assert(!SecondPredictionSlot(3,32*ms,16*ms,false));
     static_assert(!SecondPredictionSlot(5,32*ms,16*ms,false));
+    using isaac::runtime::PredictionFocus;
+    constexpr auto focus=PredictionFocus::FromScreen(213,60,426,240);
+    static_assert(focus.valid && focus.x==0.5f && focus.y==0.25f);
+    static_assert(!PredictionFocus::FromScreen(427,60,426,240).valid);
+    static_assert(!PredictionFocus::FromScreen(0,0,0,240).valid);
+    static_assert(!PredictionFocus{}.AllowsTurn(true,false,false,15*ms));
+    static_assert(focus.AllowsTurn(true,false,false,22*ms));
+    static_assert(!focus.AllowsTurn(true,false,false,22*ms+1));
+    static_assert(!focus.AllowsTurn(false,false,false,15*ms));
+    static_assert(!focus.AllowsTurn(true,true,false,15*ms));
+    static_assert(focus.AllowsTurn(true,false,true,35*ms));
+    static_assert(!focus.AllowsTurn(true,false,true,40*ms+1));
     isaac::runtime::PredictionInput input;
     input.Observe(0);
     assert(!input.Consume());

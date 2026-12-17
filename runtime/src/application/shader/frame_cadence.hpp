@@ -21,6 +21,19 @@ constexpr bool SecondPredictionSlot(std::uint64_t cycles, std::uint64_t age,
     return !beforeScene && cycles == 4 && age >= 29 * 19200 && age <= 40 * 19200 &&
            gap >= 14 * 19200;
 }
+// Protect the last rendered player, never a position sampled mid-update.
+struct PredictionFocus {
+    float x{}, y{};
+    bool valid{};
+    static constexpr PredictionFocus FromScreen(float px, float py, float w, float h) noexcept {
+        if (!(w > 0 && h > 0 && px >= 0 && px <= w && py >= 0 && py <= h)) return {};
+        return {px/w, py/h, true};
+    }
+    constexpr bool AllowsTurn(bool combat, bool beforeScene, bool second,
+                              std::uint64_t age) const noexcept {
+        return valid && combat && !beforeScene && age <= (second ? 40u : 22u)*19200;
+    }
+};
 // Never extrapolate the old direction across a start, stop or reversal.
 struct PredictionInput {
     unsigned previous{};

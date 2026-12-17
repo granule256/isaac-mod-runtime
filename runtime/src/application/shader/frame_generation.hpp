@@ -8,6 +8,7 @@ struct History {
     Program* resolve{};
     Program* prediction{};
     unsigned width{}, height{};
+    PredictionFocus focus{};
     bool active{}, captured{}, valid{}, pending{}, packed{}, reuse{}, right{}, marked{};
     std::uint64_t previousTick{}, sourceCycle{}, firstPrediction{};
 };
@@ -48,7 +49,15 @@ void main() {
     vec3 current=scene(now), previous=scene(old), result=current;
     float change=delta(current-previous);
     vec2 q=vec2(p)/vec2(dim);
-    if(change>0.04 && q.x>0.1 && q.x<0.9 && q.y>0.16 && q.y<0.92 &&
+    // On turns z stores the prediction phase plus screen x, w stores the
+    // texture side plus a quarter of screen y. Keep the player and a margin
+    // around the head and feet identical to the last original.
+    bool guarded=info.z>1.5;
+    bool later=guarded ? info.z>3.5 : (info.z>0.125 && info.z<0.375);
+    vec2 focus=vec2(info.z-(later?4.0:2.0),(info.w-(info.w>0.5?1.0:0.0))*4.0);
+    vec2 dist=q-focus;
+    bool keep=guarded && abs(dist.x)<0.09 && dist.y> -0.22 && dist.y<0.09;
+    if(!keep && change>0.04 && q.x>0.1 && q.x<0.9 && q.y>0.16 && q.y<0.92 &&
        all(greaterThan(min(p,dim-p),ivec2(16)))) {
         float best=0.06;
         ivec2 shift=ivec2(0);
@@ -61,12 +70,12 @@ void main() {
             if(cost<best) { best=cost; shift=v; }
         }
         if(best<0.06 && best<change*0.4) {
-            ivec2 offset=(info.z>0.125 && info.z<0.375) ? (shift*3)/4 : shift/2;
+            ivec2 offset=later ? (shift*3)/4 : shift/2;
             vec3 candidate=scene(now-offset);
             if(delta(candidate-scene(old-shift-offset))<0.045) result=candidate;
         }
     }
-    if(info.z>0.5 && uv.x<0.045 && uv.y<0.025) result=vec3(0.05,1.0,0.7);
+    if(!guarded && info.z>0.5 && uv.x<0.045 && uv.y<0.025) result=vec3(0.05,1.0,0.7);
     gl_FragColor=vec4(result,1.0);
 })";
 
@@ -125,6 +134,9 @@ static void Output(const ShaderBackend& b,ShaderTarget& src,const ShaderFrameInf
     h.packed=false;
     h.marked=mode==3;
     h.pending=insert;
+    h.focus=insert && !h.marked && sourceCadence.fighting &&
+        !__atomic_load_n(&g_InterpolationTrial[22],__ATOMIC_ACQUIRE) ?
+        GenerationFocus(f) : PredictionFocus{};
     // The engine always presents the newly rendered image first. Only a
     // speculative image may remain in flight across the next update.
     b.target(f.previous,f.previousFlag);
@@ -185,11 +197,14 @@ void SubmitPendingFrame(bool beforeScene) noexcept {
     const auto now=generation::Tick();
     const auto elapsed=now-h.previousTick;
     const bool deferred=LatePredictionSlot(cycles,elapsed,beforeScene);
+    const bool turning=predictionInput.changed && !h.marked;
+    const bool protect=turning && h.focus.AllowsTurn(sourceCadence.fighting,beforeScene,second,elapsed);
     if(second) {
-        // The pair is immutable until the next scene. Never sample a new
-        // direction from stale images or advance the ping-pong pair twice.
-        if(beforeScene || predictionInput.changed || !h.packed || !h.valid ||
+        // The pair is immutable until the next scene. Never advance it twice.
+        if(beforeScene || (turning && !protect) || !h.packed || !h.valid ||
            cycle<h.sourceCycle || cycles>4 || elapsed>40*19200) {
+            decision=beforeScene ? PredictionDecision::SecondScene :
+                (turning && !protect ? PredictionDecision::SecondTurn : PredictionDecision::SecondExpired);
             h.firstPrediction=0;
             return;
         }
@@ -197,12 +212,15 @@ void SubmitPendingFrame(bool beforeScene) noexcept {
         h.firstPrediction=0;
     } else if(!h.marked && !MissedRender(h.sourceCycle,cycle) && !deferred) {
         if(beforeScene) {
+            decision=PredictionDecision::Scene;
             h.pending=false;
             ++g_InterpolationTrial[12];
         }
         return;
     }
-    if(predictionInput.changed && !h.marked) {
+    if(turning && !protect) {
+        decision=(!h.focus.valid && !__atomic_load_n(&g_InterpolationTrial[22],__ATOMIC_RELAXED) &&
+                  sourceCadence.fighting) ? PredictionDecision::MissingFocus : PredictionDecision::Turn;
         // Cancel only this prediction. Both real images remain valid, and
         // the next render will overwrite the older one with the new input.
         h.pending=false;
@@ -213,10 +231,13 @@ void SubmitPendingFrame(bool beforeScene) noexcept {
     h.pending=false;
     // Never replay a stale scene across suspension, loading or mode changes.
     if(elapsed<192000) {
+        decision=PredictionDecision::Early;
         ++g_InterpolationTrial[12];
         return;
     }
     if((!second && elapsed>512000) || !h.valid || !NativeGenerationPresent(false)) {
+        decision=elapsed>512000 && !second ? PredictionDecision::Expired :
+            (!h.valid ? PredictionDecision::History : PredictionDecision::Backend);
         h.valid=false;
         ++g_InterpolationTrial[12];
         return;
@@ -227,12 +248,14 @@ void SubmitPendingFrame(bool beforeScene) noexcept {
     if(!b.frameInfo(&current) || current.previous.image ||
        current.width!=h.width || current.height!=h.height ||
        !b.standardVertices(h.pair,current,quad,14)) {
+        decision=PredictionDecision::Target;
         ++g_InterpolationTrial[6];
         h.valid=false;
         return;
     }
     const auto packStart=generation::Tick();
     if(!second && !generation::Pack(b,current)) {
+        decision=PredictionDecision::Pack;
         ++g_InterpolationTrial[6];
         h.valid=false;
         return;
@@ -246,12 +269,17 @@ void SubmitPendingFrame(bool beforeScene) noexcept {
         quad[14*i+4]=static_cast<float>(h.height);
         quad[14*i+5]=h.marked?1.f:(second?0.25f:0.f);
         quad[14*i+6]=h.right?1.f:0.f;
+        if(protect) {
+            quad[14*i+5]=(second?4.f:2.f)+h.focus.x;
+            quad[14*i+6]+=0.25f*h.focus.y;
+        }
     }
     b.draw(h.pair,h.prediction->native,quad,4,14*sizeof(float));
     b.flushPending();
     const auto present=generation::Tick();
     g_InterpolationTrial[14]+=present-packed;
     if(NativeGenerationPresent(true)) {
+        if(protect)decision=PredictionDecision::Protected;
         RecordScreenDraw(present,second?3u:(deferred?2u:1u));
         if(!second && !beforeScene && !h.marked && !deferred)
             h.firstPrediction=present;
@@ -261,5 +289,5 @@ void SubmitPendingFrame(bool beforeScene) noexcept {
         ++g_InterpolationTrial[4];
         g_InterpolationTrial[7]+=generation::Tick()-now;
         ++g_InterpolationTrial[beforeScene?15:16];
-    }
+    } else decision=PredictionDecision::Backend;
 }

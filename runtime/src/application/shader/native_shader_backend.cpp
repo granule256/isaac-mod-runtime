@@ -7,6 +7,8 @@
 #include "relay/smart_pointer_shim.hpp"
 #include "lua_runtime.hpp"
 #if defined(ISAAC_PRESENT_TRIAL)
+#include "application/shader/frame_cadence.hpp"
+#include "interfaces/lua/isaac_api.hpp"
 #include "game_observer.hpp"
 #include "raw_engine_input.hpp"
 #include "lua_runtime_state.hpp"
@@ -205,6 +207,15 @@ bool GenerationDirections(unsigned& mask) noexcept {
   found=true;
  }
  return found;
+}
+PredictionFocus GenerationFocus(const ShaderFrameInfo& frame) noexcept {
+ const auto players=ResolveEnginePlayerArray();
+ if(!players.readable || players.count!=1)return {};
+ const auto player=ResolveEnginePlayerAt(0);
+ float world[2]{},screen[2]{};
+ if(!player || !Read(player+kEntityPositionOffset,world,sizeof(world)) ||
+    !TransformWorldPosition(world,screen,WorldTransformTarget::kScreen))return {};
+ return PredictionFocus::FromScreen(screen[0],screen[1],frame.projectionWidth,frame.projectionHeight);
 }
 bool GenerationInCombat(unsigned& live) noexcept {
  void* room{};

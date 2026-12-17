@@ -336,11 +336,13 @@ bool NativeGenerationPresent(bool) noexcept;
 // Remaining source frames, mode, begin, resolved, extra submits, captures,
 // failures, extra submit ticks, composite ticks, dimensions and XML pass count.
 // Phase ticks [13,14], submit location [15,16], manual override and auto state [17,18].
-alignas(8) std::uint64_t g_InterpolationTrial[22]{};
+// [22] disables local protection for a paired comparison in the same process.
+alignas(8) std::uint64_t g_InterpolationTrial[23]{};
 // [19] retained halves, [20] native Present ticks, [21] elapsed ticks to submit.
 void BeginGenerationLoad() noexcept;
 bool GenerationInCombat(unsigned&) noexcept;
 bool GenerationDirections(unsigned&) noexcept;
+PredictionFocus GenerationFocus(const ShaderFrameInfo&) noexcept;
 static PredictionInput predictionInput{};
 // Trial-only circular trace of completed screen draws. Read off-thread after
 // the sample. This records CPU submission boundaries, not display scanout.
@@ -348,9 +350,18 @@ std::uint64_t g_GenerationDraws[1025]{};
 // Same slots as g_GenerationDraws. Top two bits distinguish original,
 // first prediction, deferred first prediction and second prediction.
 std::uint32_t g_GenerationSteps[1024]{};
+// Bits 24..29 describe the interval ending at this draw, including cancelled
+// predictions. Keep 24 native cycle bits and the original two draw-kind bits.
+enum class PredictionDecision : unsigned {
+ None, Inactive, History, Scene, Turn, Early, Expired, Backend, Target, Pack,
+ Protected, MissingFocus, SecondScene, SecondExpired, SecondTurn
+};
+static PredictionDecision decision{};
 static void RecordScreenDraw(std::uint64_t tick, unsigned kind=0) noexcept {
  auto& count=g_GenerationDraws[0];
- g_GenerationSteps[count&1023]=(kind<<30)|(NativeFrameClock::Count()&0x3fffffffu);
+ g_GenerationSteps[count&1023]=(kind<<30)|(static_cast<unsigned>(decision)<<24)|
+     (NativeFrameClock::Count()&0xffffffu);
+ decision=PredictionDecision::None;
  g_GenerationDraws[1+(count&1023)]=tick;
  ++count;
 }
@@ -502,6 +513,8 @@ void FinishShaderFrame(std::uintptr_t manager) noexcept {
  }
 #if defined(ISAAC_PRESENT_TRIAL)
  RecordScreenDraw(generation::Tick());
+ if(!generate)decision=PredictionDecision::Inactive;
+ else if(!generation::history.pending)decision=PredictionDecision::History;
  if(inputTick) {
   const auto elapsed=generation::Tick()-inputTick;
   const bool changed=predictionInput.Consume();
@@ -529,7 +542,7 @@ void UnloadShaderPrograms() noexcept {
 #if defined(ISAAC_PRESENT_TRIAL)
  generation::Reset(NativeShaderBackend());
  sourceCadence={};
- inputTick=0;predictionInput={};
+ inputTick=0;predictionInput={};decision=PredictionDecision::None;
 #endif
  AbortShaderFrame();if(g_State.targetBackend.drain)g_State.targetBackend.drain();
  if(g_State.targetBackend.releaseTarget)for(auto& target:g_State.targets)g_State.targetBackend.releaseTarget(&target);
