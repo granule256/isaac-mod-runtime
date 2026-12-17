@@ -3,10 +3,12 @@
 namespace { namespace generation {
 struct History {
     ShaderTarget previous{}, pair{};
+    // Borrow the swapped-out source only until the next BeginShaderFrame.
+    const ShaderTarget* prior{};
     Program* resolve{};
     Program* prediction{};
     unsigned width{}, height{};
-    bool active{}, captured{}, valid{}, pending{}, packed{}, right{}, marked{};
+    bool active{}, captured{}, valid{}, pending{}, packed{}, reuse{}, right{}, marked{};
     std::uint64_t previousTick{}, sourceCycle{};
 };
 static History history;
@@ -118,48 +120,54 @@ static void Output(const ShaderBackend& b,ShaderTarget& src,const ShaderFrameInf
     // The actual submission slot is checked after the update. An earlier
     // fast source interval does not tell us when the next one will finish.
     if(mode==5 && (g_InterpolationTrial[2]&1)) insert=false;
-    auto paint=[&](const ShaderTarget& target,Program* pg,float* v){
-        b.draw(target,pg->native,v,4,14*sizeof(float));
-        b.flushPending();
-    };
-    if(insert) {
-        b.target(h.pair,true);
-        // The previous source is already in one half. Only replace the
-        // other half while frames are consecutive, reseeding after a gap.
-        const bool reuse=h.packed;
-        if(reuse) {
-            BeginGenerationLoad();
-            ++g_InterpolationTrial[19];
-        } else {
-            h.right=false;
-            b.clear();
-        }
-        float side[56];
-        std::memcpy(side,quad,sizeof(side));
-        for(unsigned i=0;i<4;i++) side[14*i]*=0.5f;
-        if(!reuse) paint(h.previous,h.resolve,side);
-        if(!h.right) for(unsigned i=0;i<4;i++) side[14*i]+=f.projectionWidth*0.5f;
-        paint(src,h.resolve,side);
-        g_InterpolationTrial[13]+=Tick()-now;
-        h.right=!h.right;
-        h.marked=mode==3;
-        h.pending=true;
-    }
-    h.packed=insert;
+    h.reuse=h.packed && insert;
+    h.packed=false;
+    h.marked=mode==3;
+    h.pending=insert;
     // The engine always presents the newly rendered image first. Only a
     // speculative image may remain in flight across the next update.
     b.target(f.previous,f.previousFlag);
     b.clear();
-    paint(src,h.resolve,quad);
+    b.draw(src,h.resolve->native,quad,4,14*sizeof(float));
+    b.flushPending();
     const auto swap=h.previous;
     h.previous=src;
     src=swap;
+    h.prior=insert?&src:nullptr;
     h.valid=true;
     h.previousTick=now;
     h.sourceCycle=NativeFrameClock::Count();
     h.active=false;
     ++g_InterpolationTrial[3];
     g_InterpolationTrial[8]+=Tick()-now;
+}
+
+static bool Pack(const ShaderBackend& b,const ShaderFrameInfo& f) {
+    auto& h=history;
+    float side[56]{};
+    if(!h.prior || !h.prior->image || !b.standardVertices(h.previous,f,side,14))
+        return false;
+    for(unsigned i=0;i<4;i++) side[14*i]*=0.5f;
+    b.target(h.pair,true);
+    auto paint=[&](const ShaderTarget& target){
+        b.draw(target,h.resolve->native,side,4,14*sizeof(float));
+        b.flushPending();
+    };
+    // Only a submitted predecessor can supply the retained half. After a
+    // cancellation the two sources are still intact, so rebuild both halves.
+    if(h.reuse) {
+        BeginGenerationLoad();
+        ++g_InterpolationTrial[19];
+    } else {
+        h.right=false;
+        b.clear();
+        paint(*h.prior);
+    }
+    if(!h.right) for(unsigned i=0;i<4;i++) side[14*i]+=f.projectionWidth*0.5f;
+    paint(h.previous);
+    h.right=!h.right;
+    h.packed=true;
+    return true;
 }
 } } // namespace generation
 
@@ -207,6 +215,14 @@ void SubmitPendingFrame(bool beforeScene) noexcept {
         h.valid=false;
         return;
     }
+    const auto packStart=generation::Tick();
+    if(!generation::Pack(b,current)) {
+        ++g_InterpolationTrial[6];
+        h.valid=false;
+        return;
+    }
+    const auto packed=generation::Tick();
+    g_InterpolationTrial[13]+=packed-packStart;
     b.target(current.previous,true);
     b.clear();
     for(unsigned i=0;i<4;i++) {
@@ -218,7 +234,7 @@ void SubmitPendingFrame(bool beforeScene) noexcept {
     b.draw(h.pair,h.prediction->native,quad,4,14*sizeof(float));
     b.flushPending();
     const auto present=generation::Tick();
-    g_InterpolationTrial[14]+=present-now;
+    g_InterpolationTrial[14]+=present-packed;
     if(NativeGenerationPresent(true)) {
         RecordScreenDraw(present);
         g_InterpolationTrial[20]+=generation::Tick()-present;
