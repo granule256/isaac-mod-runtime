@@ -6994,8 +6994,7 @@ int ItemConfigItemIsAvailable(lua_State* state) {
         lua_pushboolean(state, method != 0 && CallPillEffectIsAvailable(method, entry) ? 1 : 0);
         return 1;
     }
-    const std::uintptr_t method = ItemIsAvailableMethod();
-    lua_pushboolean(state, method != 0 && CallItemIsAvailable(method, entry) ? 1 : 0);
+    lua_pushboolean(state, IsNativeItemAvailable(entry) ? 1 : 0);
     return 1;
 }
 
@@ -7173,6 +7172,11 @@ int IsaacGetPlayer(lua_State* state) {
 }
 
 } // namespace
+
+bool IsNativeItemAvailable(std::uintptr_t item) {
+    const auto method = ItemIsAvailableMethod();
+    return method != 0 && CallItemIsAvailable(method, item);
+}
 
 bool PushValidatedItemConfigItem(lua_State* state, std::uintptr_t item) {
     return PushValidatedItemConfigItemImpl(state, item);

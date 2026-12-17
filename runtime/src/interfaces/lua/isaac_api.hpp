@@ -159,6 +159,7 @@ struct EntityFieldProbe {
 // `Isaac.GetItemConfig()` 的探针（第八轮）：bit0 链路解析成功、bit1 向量可读、
 // bit2 因"向量还没建立"而返回对象、bit3 因"参数非法"而返回 nil；bits8..31 调用次数。
 [[nodiscard]] std::uint32_t GetItemConfigProbeSnapshot() noexcept;
+[[nodiscard]] bool IsNativeItemAvailable(std::uintptr_t item);
 
 // `Entity.FrameCount` 的探针读数：EID 的 `main.lua:1473` 判 `entity.FrameCount > 0`，
 // 而过滤器链掩码显示它从不走到后面的 `EID:getEntityData` —— 只有该值恒 0 才会如此。

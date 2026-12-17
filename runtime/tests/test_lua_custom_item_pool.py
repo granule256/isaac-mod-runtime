@@ -62,6 +62,10 @@ static std::uint32_t NativeGetCollectible(void* item_pool,
     assert(entry->pool.begin[0].itemId == 316);
     assert(entry->pool.begin[1].itemId == 806);
     assert(entry->pool.begin[2].itemId == 900);
+    const auto* regular = reinterpret_cast<const unsigned char*>(&entry->pool.begin[1]);
+    const auto* special = reinterpret_cast<const unsigned char*>(&entry->pool.begin[2]);
+    assert(regular[0x14] == 1 && regular[0x15] == 0);
+    assert(special[0x14] == 0 && special[0x15] == 1);
     assert(std::fabs(entry->pool.totalWeight - 3.5F) < 0.0001F);
 
     custom::NativePoolItem* selected = &entry->pool.begin[1];
@@ -100,10 +104,11 @@ static std::int32_t ResolveName(void*, const char* name, std::size_t length) {
     return -1;
 }
 
-static bool InspectId(void*, std::int32_t id, bool* is_special) {
+static bool InspectId(void*, std::int32_t id, bool* available, bool* is_special) {
     if (id != 316 && id != 806 && id != 900) {
         return false;
     }
+    *available = id != 900;
     *is_special = (id == 900);
     return true;
 }

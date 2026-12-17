@@ -282,8 +282,8 @@ std::int32_t ResolveCustomPoolItemName(void*, const char* name,
     return id;
 }
 
-bool InspectCustomPoolCollectible(void*, std::int32_t id, bool* isSpecial) {
-    if (isSpecial == nullptr || id < 0) {
+bool InspectCustomPoolCollectible(void*, std::int32_t id, bool* available, bool* isSpecial) {
+    if (available == nullptr || isSpecial == nullptr || id < 0) {
         return false;
     }
     *isSpecial = false;
@@ -324,11 +324,11 @@ bool InspectCustomPoolCollectible(void*, std::int32_t id, bool* isSpecial) {
         !engine_memory::ReadAt(item + kItemConfigItemIdOffset, &storedId,
                                &IsEngineMemoryReadable) ||
         storedId != static_cast<std::uint32_t>(id) ||
-        // `ItemConfig_Item.Special` is the boolean at +0xB4 used by the
-        // native picker's special-item retry path.
+        // Special and availability are independent in the native pool.
         !engine_memory::ReadAt(item + 0xB4, &special, &IsEngineMemoryReadable)) {
         return false;
     }
+    *available = IsNativeItemAvailable(item);
     *isSpecial = special != 0;
     return true;
 }

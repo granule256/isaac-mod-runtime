@@ -20,8 +20,8 @@ struct NativePoolItem {
     float weight;
     float decreaseBy;
     float removeOn;
+    std::uint8_t isAvailable;
     std::uint8_t isSpecial;
-    std::uint8_t isUnlocked;
     std::uint16_t reserved;
 };
 
@@ -54,8 +54,8 @@ static_assert(offsetof(NativePoolItem, initialWeight) == 0x04);
 static_assert(offsetof(NativePoolItem, weight) == 0x08);
 static_assert(offsetof(NativePoolItem, decreaseBy) == 0x0C);
 static_assert(offsetof(NativePoolItem, removeOn) == 0x10);
-static_assert(offsetof(NativePoolItem, isSpecial) == 0x14);
-static_assert(offsetof(NativePoolItem, isUnlocked) == 0x15);
+static_assert(offsetof(NativePoolItem, isAvailable) == 0x14);
+static_assert(offsetof(NativePoolItem, isSpecial) == 0x15);
 static_assert(sizeof(NativePool) == 0x48);
 static_assert(offsetof(NativePool, totalWeight) == 0x00);
 static_assert(offsetof(NativePool, begin) == 0x08);
@@ -71,7 +71,7 @@ struct Bindings {
     void* context{};
     std::int32_t (*resolveName)(void* context, const char* name,
                                 std::size_t length){};
-    bool (*inspectId)(void* context, std::int32_t id, bool* isSpecial){};
+    bool (*inspectId)(void* context, std::int32_t id, bool* isAvailable, bool* isSpecial){};
 };
 
 // Loads the custom pool from XMLData on first use and returns the exact Pool
@@ -169,8 +169,8 @@ inline PoolState* FindPool(std::uint32_t poolId) noexcept {
 
 inline bool ResolveItemId(const xml_data::XmlChild& child,
                           const Bindings& bindings, std::int32_t* itemId,
-                          bool* isSpecial) noexcept {
-    if (itemId == nullptr || isSpecial == nullptr ||
+                          bool* isAvailable, bool* isSpecial) noexcept {
+    if (itemId == nullptr || isAvailable == nullptr || isSpecial == nullptr ||
         bindings.inspectId == nullptr) {
         return false;
     }
@@ -182,7 +182,7 @@ inline bool ResolveItemId(const xml_data::XmlChild& child,
             return false;
         }
         *itemId = parsed;
-        return bindings.inspectId(bindings.context, parsed, isSpecial);
+        return bindings.inspectId(bindings.context, parsed, isAvailable, isSpecial);
     }
 
     const char* name = AttributeValue(child, "name");
@@ -195,7 +195,7 @@ inline bool ResolveItemId(const xml_data::XmlChild& child,
         return false;
     }
     *itemId = resolved;
-    return bindings.inspectId(bindings.context, resolved, isSpecial);
+    return bindings.inspectId(bindings.context, resolved, isAvailable, isSpecial);
 }
 
 inline bool LoadPool(const xml_data::XmlRecord& record,
@@ -218,8 +218,8 @@ inline bool LoadPool(const xml_data::XmlRecord& record,
     if (items != nullptr) {
         for (const xml_data::XmlChild& child : items->entries) {
             std::int32_t itemId = 0;
-            bool isSpecial = false;
-            if (!ResolveItemId(child, bindings, &itemId, &isSpecial)) {
+            bool isAvailable = false, isSpecial = false;
+            if (!ResolveItemId(child, bindings, &itemId, &isAvailable, &isSpecial)) {
                 continue;
             }
 
@@ -250,6 +250,8 @@ inline bool LoadPool(const xml_data::XmlRecord& record,
             destination.weight = weight;
             destination.decreaseBy = decreaseBy;
             destination.removeOn = removeOn;
+            // The native picker retries unavailable entries before returning the fallback.
+            destination.isAvailable = isAvailable ? 1U : 0U;
             destination.isSpecial = isSpecial ? 1U : 0U;
             totalWeight += weight;
             ++loaded;
