@@ -103,6 +103,16 @@ int main() {
     assert(!window(54));
     assert(combat(51));
     assert(!combat(16));
+    auto crowded=[&](unsigned hz,bool sustain) {
+        for(unsigned i=0;i<12;++i)c.Advance(t+=c.frequency/hz,true,256,sustain);
+        return c.enabled;
+    };
+    assert(!crowded(22,false));
+    assert(crowded(22,true));
+    assert(crowded(19,true));
+    assert(!crowded(17,true));
+    assert(!crowded(19,true));
+    assert(!combat(22));
     assert(!combat(60));
     for (unsigned i = 0; i < 18; ++i) c.Advance(t += c.frequency / 52);
     assert(c.Advance(t += c.frequency / 52, true));

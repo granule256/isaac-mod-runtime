@@ -55,7 +55,8 @@ struct FrameCadence {
     unsigned samples{}, lateSubmits{};
     bool enabled{}, fighting{}, crowded{};
 
-    bool Advance(std::uint64_t now, bool combat = false, unsigned live = 0) noexcept {
+    bool Advance(std::uint64_t now, bool combat = false, unsigned live = 0,
+                 bool sustain = true) noexcept {
         // Two submissions can cap source rendering at 30 Hz even after all
         // work disappears. Re-sample without generation once at load exit.
         const bool released = !combat && (fighting || (crowded && live <= 16));
@@ -72,7 +73,10 @@ struct FrameCadence {
         last = now;
         if (++samples >= (combat ? 12u : 24u)) {
             const auto span = frequency * samples;
-            const auto low = enabled ? 21u : 24u;
+            // Bursts of two updates can pull a crowded combat window just
+            // below 21 Hz. Keep its history until load drops or progress stalls.
+            const auto low = sustain && combat && live>=64 ? (enabled ? 18u : 21u)
+                                                            : (enabled ? 21u : 24u);
             // During combat a missed refresh often leaves the original rate
             // above 40 Hz. Allow these intervals without enabling at 60 Hz.
             const auto high = combat ? (enabled ? 59u : 58u) : (enabled ? 46u : 39u);

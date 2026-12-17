@@ -337,7 +337,8 @@ bool NativeGenerationPresent(bool) noexcept;
 // failures, extra submit ticks, composite ticks, dimensions and XML pass count.
 // Phase ticks [13,14], submit location [15,16], manual override and auto state [17,18].
 // [22] disables local protection for a paired comparison in the same process.
-alignas(8) std::uint64_t g_InterpolationTrial[23]{};
+// [23] restores the previous dense combat thresholds for paired trials.
+alignas(8) std::uint64_t g_InterpolationTrial[24]{};
 // [19] retained halves, [20] native Present ticks, [21] elapsed ticks to submit.
 void BeginGenerationLoad() noexcept;
 bool GenerationInCombat(unsigned&) noexcept;
@@ -371,10 +372,15 @@ static FrameCadence sourceCadence{};
 std::uint64_t g_FrameInputTiming[513]{};
 static std::uint64_t inputTick{};
 std::uint64_t g_DirectionTiming[129]{};
+std::uint64_t g_DirectionOnset[128]{};
+static std::uint64_t directionTick{};
 void NoteFrameInput() noexcept {
  inputTick=generation::Tick();
  unsigned mask{};
- if(GenerationDirections(mask)) predictionInput.Observe(mask);
+ if(GenerationDirections(mask)) {
+  if(!predictionInput.changed && mask!=predictionInput.previous)directionTick=inputTick;
+  predictionInput.Observe(mask);
+ }
  SubmitPendingFrame(false);
 }
 #endif
@@ -389,7 +395,8 @@ bool BeginShaderFrame() noexcept {
  const bool controlled=remaining && remaining<=3600;
  unsigned live{};
  const bool combat=GenerationInCombat(live);
- const bool automatic=sourceCadence.Advance(generation::Tick(),combat,live) &&
+ const bool sustain=!(__atomic_load_n(&g_InterpolationTrial[23],__ATOMIC_ACQUIRE)&1);
+ const bool automatic=sourceCadence.Advance(generation::Tick(),combat,live,sustain) &&
      !__atomic_load_n(&g_InterpolationTrial[17],__ATOMIC_ACQUIRE);
  g_InterpolationTrial[18]=automatic;
  if(!controlled && !automatic) {
@@ -521,6 +528,7 @@ void FinishShaderFrame(std::uintptr_t manager) noexcept {
   if(elapsed<FrameCadence::frequency/10) {
    if(changed) {
     auto& changeCount=g_DirectionTiming[0];
+    g_DirectionOnset[changeCount&127]=inputTick+elapsed-directionTick;
     g_DirectionTiming[1+(changeCount&127)]=elapsed;
     ++changeCount;
    }
@@ -528,7 +536,7 @@ void FinishShaderFrame(std::uintptr_t manager) noexcept {
    g_FrameInputTiming[1+(n&511)]=elapsed;
    ++n;
   }
-  inputTick=0;
+  inputTick=directionTick=0;
  }
 #endif
  backend.target(g_State.frame.previous,g_State.frame.previousFlag);g_State.active=false;g_State.finishing=false;
@@ -542,7 +550,7 @@ void UnloadShaderPrograms() noexcept {
 #if defined(ISAAC_PRESENT_TRIAL)
  generation::Reset(NativeShaderBackend());
  sourceCadence={};
- inputTick=0;predictionInput={};decision=PredictionDecision::None;
+ inputTick=directionTick=0;predictionInput={};decision=PredictionDecision::None;
 #endif
  AbortShaderFrame();if(g_State.targetBackend.drain)g_State.targetBackend.drain();
  if(g_State.targetBackend.releaseTarget)for(auto& target:g_State.targets)g_State.targetBackend.releaseTarget(&target);
