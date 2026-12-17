@@ -1797,7 +1797,7 @@ EntityHandle* TryGetEntityHandle(lua_State* state, int index) noexcept {
     if (state == nullptr || index == 0) {
         return nullptr;
     }
-    constexpr const char* metatables[] = {
+    static constexpr const char* metatables[] = {
         kEntityPlayerMetatable, kEntityMetatable, kEntityPickupMetatable,
         kEntityProjectileMetatable, kEntityTearMetatable, kEntityBombMetatable, kEntitySlotMetatable,
         kEntityLaserMetatable, kEntityKnifeMetatable, kEntityNPCMetatable, kEntityFamiliarMetatable,
@@ -1811,11 +1811,26 @@ EntityHandle* TryGetEntityHandle(lua_State* state, int index) noexcept {
     if (lua_getmetatable(state, LUA_REGISTRYINDEX)) {
         lua_pop(state, 1);
     } else if (lua_getmetatable(state, index)) {
-        for (std::size_t i = 1; i < sizeof(metatables) / sizeof(metatables[0]); ++i) {
+        // 只记上次命中的名单序号。碰撞、地址复用或注册表替换都必须重新核对真实元表。
+        static std::atomic<unsigned char> hints[64]{};
+        const auto* table = lua_topointer(state, -1);
+        std::uintptr_t bits{};
+        std::memcpy(&bits, &table, sizeof(table));
+        auto& slot = hints[((bits >> 4) ^ (bits >> 10)) & 63];
+        const auto hint = slot.load(std::memory_order_relaxed);
+        const auto matches = [&](std::size_t i) {
             luaL_getmetatable(state, metatables[i]);
             const bool same = lua_rawequal(state, -1, -2) != 0;
             lua_pop(state, 1);
-            if (same) {
+            return same;
+        };
+        if (hint && matches(hint)) {
+            lua_pop(state, 1);
+            return handle;
+        }
+        for (std::size_t i = 1; i < sizeof(metatables) / sizeof(metatables[0]); ++i) {
+            if (i != hint && matches(i)) {
+                slot.store(static_cast<unsigned char>(i), std::memory_order_relaxed);
                 lua_pop(state, 1);
                 return handle;
             }

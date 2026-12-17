@@ -21,7 +21,9 @@ class EntityHandleLookupCostTests(unittest.TestCase):
             r'inline constexpr char ' + name + r'\[\] = "[^"]+";', header
         ).group() for name in names)
         prefix = r'''
+#include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 extern "C" {
@@ -35,6 +37,11 @@ void* CountedTest(lua_State* L,int index,const char* name) {
  ++probes;return luaL_testudata(L,index,name);
 }
 #define luaL_testudata CountedTest
+int CountedGet(lua_State* L,const char* name) {
+ ++probes;return lua_getfield(L,LUA_REGISTRYINDEX,name);
+}
+#undef luaL_getmetatable
+#define luaL_getmetatable CountedGet
 '''
         main = r'''
 int main() {
@@ -83,9 +90,11 @@ int main() {
  if(!eval("assert(registryLookups==2);setmetatable(registry,nil);registry['IsaacRuntime.EntityPickup']=pickup;registry['IsaacRuntime.EntityProjectile']=savedProjectile"))return 24;
  lua_pop(L,1);
 
- for(const auto* name:{kEntityPlayerMetatable,kEntityMetatable,kEntityNPCMetatable,kEntityFamiliarMetatable}){
+ for(const auto* name:names){
   auto* value=static_cast<EntityHandle*>(lua_newuserdata(L,sizeof(EntityHandle)));
-  luaL_getmetatable(L,name);lua_setmetatable(L,-2);probes=0;
+  luaL_getmetatable(L,name);lua_setmetatable(L,-2);
+  if(TryGetEntityHandle(L,-1)!=value)return 25;
+  probes=0;
   if(TryGetEntityHandle(L,1)!=value||lua_gettop(L)!=1)return 19;
   const unsigned limit=!std::strcmp(name,kEntityPlayerMetatable)?1:2;
   if(probes>limit){std::fprintf(stderr,"%s needs %u metatable probes (limit %u)",name,probes,limit);return 20;}
