@@ -3,6 +3,7 @@
 #if defined(ISAAC_PRESENT_TRIAL)
 #include "application/shader/native_shader_backend.hpp"
 #include "application/shader/frame_cadence.hpp"
+#include "native_room_events.hpp"
 #include "application/callback/callback_dispatcher.hpp"
 #endif
 #include <cmath>
@@ -400,7 +401,9 @@ bool BeginShaderFrame() noexcept {
  SubmitPendingFrame(true);
  auto& h=generation::history;
  auto remaining=__atomic_load_n(&g_InterpolationTrial[0],__ATOMIC_ACQUIRE);
- if(h.active)h.valid=false;
+ // An unfinished capture cannot supply a source or a retained half.
+ if(h.active || (h.valid && !h.scene.Continues(generation::CurrentScene())))
+  generation::DiscardHistory();
  h.active=false;
  const bool controlled=remaining && remaining<=3600;
  unsigned live{};
@@ -413,7 +416,7 @@ bool BeginShaderFrame() noexcept {
   // Keep compiled programs and private images until resize or shader
   // unload. Recompiling after every pacing transition causes a long
   // interval that immediately disables generation again.
-  h.valid=false;
+  generation::DiscardHistory();
   if(!g_State.programs)return false;
  } else {
   ++g_InterpolationTrial[2];
@@ -475,7 +478,10 @@ void FinishShaderFrame(std::uintptr_t manager) noexcept {
  const auto& backend=*g_State.frameBackend;unsigned source=0;bool pendingCopy=false;
 #if defined(ISAAC_PRESENT_TRIAL)
  const bool generate=generation::history.active && generation::history.captured;
- if(generation::history.active&&!generate)++g_InterpolationTrial[12];
+ if(generation::history.active&&!generate){
+  generation::DiscardHistory();
+  ++g_InterpolationTrial[12];
+ }
 #else
  constexpr bool generate=false;
 #endif
@@ -553,6 +559,11 @@ void FinishShaderFrame(std::uintptr_t manager) noexcept {
  backend.target(g_State.frame.previous,g_State.frame.previousFlag);g_State.active=false;g_State.finishing=false;
 }
 void AbortShaderFrame() noexcept {
+#if defined(ISAAC_PRESENT_TRIAL)
+ // The manager also calls Abort after a successful Finish. Preserve a
+ // completed frame in that case, but discard an interrupted capture.
+ if(g_State.active)generation::DiscardHistory();
+#endif
  if(g_State.active){g_State.frameBackend->target(g_State.frame.previous,g_State.frame.previousFlag);g_State.active=false;}
  if(g_State.unloadPending&&!g_State.finishing){g_State.unloadPending=false;UnloadShaderPrograms();}
 }

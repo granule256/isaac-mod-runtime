@@ -9,10 +9,22 @@ struct History {
     Program* prediction{};
     unsigned width{}, height{};
     PredictionFocus focus{};
+    PredictionScene scene{};
     bool active{}, captured{}, valid{}, pending{}, packed{}, reuse{}, right{}, marked{};
     std::uint64_t previousTick{}, sourceCycle{}, firstPrediction{};
 };
 static History history;
+static PredictionScene CurrentScene() noexcept {
+    return {NativeRoomLoadStartGeneration(),NativeLevelInitGeneration(),
+            NativeLevelInitializing() || g_NativeRoomLoadDepth.load(std::memory_order_acquire)!=0};
+}
+static void DiscardHistory() noexcept {
+    auto& h=history;
+    h.pending=h.valid=h.packed=h.reuse=false;
+    h.firstPrediction=0;
+    h.prior=nullptr;
+    h.focus={};
+}
 static constexpr char vertex[] = R"(
 attribute vec3 Position;
 attribute vec2 TexCoord;
@@ -112,6 +124,7 @@ static bool Arm(const ShaderBackend& b, const ShaderFrameInfo& frame) {
         h.width=frame.width;
         h.height=frame.height;
     }
+    h.scene=CurrentScene();
     h.active=true;
     h.captured=false;
     return true;
@@ -147,7 +160,8 @@ static void Output(const ShaderBackend& b,ShaderTarget& src,const ShaderFrameInf
     h.previous=src;
     src=swap;
     h.prior=insert?&src:nullptr;
-    h.valid=true;
+    h.valid=h.scene.Continues(CurrentScene());
+    if(!h.valid)DiscardHistory();
     h.previousTick=now;
     h.sourceCycle=NativeFrameClock::Count();
     h.firstPrediction=0;
@@ -192,6 +206,11 @@ void SubmitPendingFrame(bool beforeScene) noexcept {
     // Leave the slot to the engine until it actually omits a render.
     // In particular, never let a speculative Present throttle the next
     // real frame just because the current update took more than 10 ms.
+    if(!h.scene.Continues(generation::CurrentScene())) {
+        generation::DiscardHistory();
+        decision=PredictionDecision::History;
+        return;
+    }
     const auto cycle=NativeFrameClock::Count();
     const auto cycles=cycle-h.sourceCycle;
     const auto now=generation::Tick();

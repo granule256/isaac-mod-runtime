@@ -31,6 +31,12 @@ int main() {
     static_assert(!SecondPredictionSlot(4,32*ms,16*ms,true));
     static_assert(!SecondPredictionSlot(3,32*ms,16*ms,false));
     static_assert(!SecondPredictionSlot(5,32*ms,16*ms,false));
+    constexpr isaac::runtime::PredictionScene room{4, 2, false};
+    static_assert(room.Continues({4, 2, false}));
+    static_assert(!room.Continues({5, 2, false})); // same-index reload
+    static_assert(!room.Continues({4, 3, false})); // regenerated floor
+    static_assert(!room.Continues({4, 2, true}));
+    static_assert(!isaac::runtime::PredictionScene{4, 2, true}.Continues(room));
     using isaac::runtime::PredictionFocus;
     constexpr auto focus=PredictionFocus::FromScreen(213,60,426,240);
     static_assert(focus.valid && focus.x==0.5f && focus.y==0.25f);

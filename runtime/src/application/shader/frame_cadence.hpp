@@ -21,6 +21,15 @@ constexpr bool SecondPredictionSlot(std::uint64_t cycles, std::uint64_t age,
     return !beforeScene && cycles == 4 && age >= 29 * 19200 && age <= 40 * 19200 &&
            gap >= 14 * 19200;
 }
+// A room may reload at the same index and resolution within a single refresh.
+// Track the native load boundary even if the game omits the next render.
+struct PredictionScene {
+    std::uint64_t room{}, level{};
+    bool loading{};
+    constexpr bool Continues(PredictionScene next) const noexcept {
+        return !loading && !next.loading && room == next.room && level == next.level;
+    }
+};
 // Protect the last rendered player, never a position sampled mid-update.
 struct PredictionFocus {
     float x{}, y{};
