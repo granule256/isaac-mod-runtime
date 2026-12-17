@@ -9,7 +9,7 @@ struct History {
     Program* prediction{};
     unsigned width{}, height{};
     bool active{}, captured{}, valid{}, pending{}, packed{}, reuse{}, right{}, marked{};
-    std::uint64_t previousTick{}, sourceCycle{};
+    std::uint64_t previousTick{}, sourceCycle{}, firstPrediction{};
 };
 static History history;
 static constexpr char vertex[] = R"(
@@ -61,8 +61,9 @@ void main() {
             if(cost<best) { best=cost; shift=v; }
         }
         if(best<0.06 && best<change*0.4) {
-            vec3 candidate=scene(now-shift/2);
-            if(delta(candidate-scene(old-shift-shift/2))<0.045) result=candidate;
+            ivec2 offset=(info.z>0.125 && info.z<0.375) ? (shift*3)/4 : shift/2;
+            vec3 candidate=scene(now-offset);
+            if(delta(candidate-scene(old-shift-offset))<0.045) result=candidate;
         }
     }
     if(info.z>0.5 && uv.x<0.045 && uv.y<0.025) result=vec3(0.05,1.0,0.7);
@@ -137,6 +138,7 @@ static void Output(const ShaderBackend& b,ShaderTarget& src,const ShaderFrameInf
     h.valid=true;
     h.previousTick=now;
     h.sourceCycle=NativeFrameClock::Count();
+    h.firstPrediction=0;
     h.active=false;
     ++g_InterpolationTrial[3];
     g_InterpolationTrial[8]+=Tick()-now;
@@ -173,19 +175,33 @@ static bool Pack(const ShaderBackend& b,const ShaderFrameInfo& f) {
 
 void SubmitPendingFrame(bool beforeScene) noexcept {
     auto& h=generation::history;
-    if(!h.pending || g_State.active) return;
+    const bool second=h.firstPrediction!=0;
+    if((!h.pending && !second) || g_State.active) return;
     // Leave the slot to the engine until it actually omits a render.
     // In particular, never let a speculative Present throttle the next
     // real frame just because the current update took more than 10 ms.
-    if(!h.marked && !MissedRender(h.sourceCycle,NativeFrameClock::Count())) {
+    const auto cycle=NativeFrameClock::Count();
+    const auto cycles=cycle-h.sourceCycle;
+    const auto now=generation::Tick();
+    const auto elapsed=now-h.previousTick;
+    const bool deferred=LatePredictionSlot(cycles,elapsed,beforeScene);
+    if(second) {
+        // The pair is immutable until the next scene. Never sample a new
+        // direction from stale images or advance the ping-pong pair twice.
+        if(beforeScene || predictionInput.changed || !h.packed || !h.valid ||
+           cycle<h.sourceCycle || cycles>4 || elapsed>40*19200) {
+            h.firstPrediction=0;
+            return;
+        }
+        if(!SecondPredictionSlot(cycles,elapsed,now-h.firstPrediction,beforeScene)) return;
+        h.firstPrediction=0;
+    } else if(!h.marked && !MissedRender(h.sourceCycle,cycle) && !deferred) {
         if(beforeScene) {
             h.pending=false;
             ++g_InterpolationTrial[12];
         }
         return;
     }
-    const auto now=generation::Tick();
-    const auto elapsed=now-h.previousTick;
     if(predictionInput.changed && !h.marked) {
         // Cancel only this prediction. Both real images remain valid, and
         // the next render will overwrite the older one with the new input.
@@ -200,7 +216,7 @@ void SubmitPendingFrame(bool beforeScene) noexcept {
         ++g_InterpolationTrial[12];
         return;
     }
-    if(elapsed>512000 || !h.valid || !NativeGenerationPresent(false)) {
+    if((!second && elapsed>512000) || !h.valid || !NativeGenerationPresent(false)) {
         h.valid=false;
         ++g_InterpolationTrial[12];
         return;
@@ -216,7 +232,7 @@ void SubmitPendingFrame(bool beforeScene) noexcept {
         return;
     }
     const auto packStart=generation::Tick();
-    if(!generation::Pack(b,current)) {
+    if(!second && !generation::Pack(b,current)) {
         ++g_InterpolationTrial[6];
         h.valid=false;
         return;
@@ -228,7 +244,7 @@ void SubmitPendingFrame(bool beforeScene) noexcept {
     for(unsigned i=0;i<4;i++) {
         quad[14*i+3]=static_cast<float>(h.width);
         quad[14*i+4]=static_cast<float>(h.height);
-        quad[14*i+5]=h.marked?1.f:0.f;
+        quad[14*i+5]=h.marked?1.f:(second?0.25f:0.f);
         quad[14*i+6]=h.right?1.f:0.f;
     }
     b.draw(h.pair,h.prediction->native,quad,4,14*sizeof(float));
@@ -236,7 +252,9 @@ void SubmitPendingFrame(bool beforeScene) noexcept {
     const auto present=generation::Tick();
     g_InterpolationTrial[14]+=present-packed;
     if(NativeGenerationPresent(true)) {
-        RecordScreenDraw(present);
+        RecordScreenDraw(present,second?3u:(deferred?2u:1u));
+        if(!second && !beforeScene && !h.marked && !deferred)
+            h.firstPrediction=present;
         g_InterpolationTrial[20]+=generation::Tick()-present;
         g_InterpolationTrial[21]+=elapsed;
         if(beforeScene) ++sourceCadence.lateSubmits;

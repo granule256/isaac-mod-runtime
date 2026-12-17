@@ -8,6 +8,19 @@ namespace isaac::runtime {
 constexpr bool MissedRender(std::uint64_t source, std::uint64_t current) noexcept {
     return current > source && current - source == 2;
 }
+// A fast second cycle can end before the first prediction is due. The next
+// input/update boundary is still useful if the engine has not begun drawing.
+constexpr bool LatePredictionSlot(std::uint64_t cycles, std::uint64_t age,
+                                  bool beforeScene) noexcept {
+    return !beforeScene && cycles == 3 && age >= 12 * 19200 && age <= 22 * 19200;
+}
+// Only a second missed pair of native cycles can use the retained texture.
+// Leave at least 14 ms after the first draw. Never wait on the game thread.
+constexpr bool SecondPredictionSlot(std::uint64_t cycles, std::uint64_t age,
+                                    std::uint64_t gap, bool beforeScene) noexcept {
+    return !beforeScene && cycles == 4 && age >= 29 * 19200 && age <= 40 * 19200 &&
+           gap >= 14 * 19200;
+}
 // Never extrapolate the old direction across a start, stop or reversal.
 struct PredictionInput {
     unsigned previous{};

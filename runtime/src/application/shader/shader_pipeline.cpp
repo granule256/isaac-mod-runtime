@@ -345,8 +345,12 @@ static PredictionInput predictionInput{};
 // Trial-only circular trace of completed screen draws. Read off-thread after
 // the sample. This records CPU submission boundaries, not display scanout.
 std::uint64_t g_GenerationDraws[1025]{};
-static void RecordScreenDraw(std::uint64_t tick) noexcept {
+// Same slots as g_GenerationDraws. Top two bits distinguish original,
+// first prediction, deferred first prediction and second prediction.
+std::uint32_t g_GenerationSteps[1024]{};
+static void RecordScreenDraw(std::uint64_t tick, unsigned kind=0) noexcept {
  auto& count=g_GenerationDraws[0];
+ g_GenerationSteps[count&1023]=(kind<<30)|(NativeFrameClock::Count()&0x3fffffffu);
  g_GenerationDraws[1+(count&1023)]=tick;
  ++count;
 }
