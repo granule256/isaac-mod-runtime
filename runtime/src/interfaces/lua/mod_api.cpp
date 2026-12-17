@@ -19,6 +19,7 @@
 extern "C" {
 #include <lauxlib.h>
 #include "lstate.h"
+#include "lstring.h"
 #include "ltable.h"
 
 // ============================================================================
@@ -531,6 +532,45 @@ void BindModObjectHandle(lua_State* state, int object, int handle) {
 std::uint32_t ModObjectOwner(lua_State* state, int object) noexcept {
     const auto* handle = ModHandleFromObject(state, object);
     return handle != nullptr ? handle->ownerPacked : 0;
+}
+
+bool PushNativeListener(lua_State* state, int count, std::uint32_t* owner) {
+    if (count < 2 || count > LUA_MINSTACK - 4) return false;
+    // Root the keys until the last intern operation, which can trigger an
+    // emergency collection. No allocation or Lua call below the stack pop.
+    for (auto* name : {"Function", "Mod", kModObjectHandles, LuaRuntime::kModMetatable}) {
+        auto* key = luaS_new(state, name);
+        setsvalue2s(state, state->top, key);
+        ++state->top;
+    }
+    state->top -= 4;
+    auto* functionKey = tsvalue(state->top);
+    auto* modKey = tsvalue(state->top + 1);
+    auto* handlesKey = tsvalue(state->top + 2);
+    auto* typeKey = tsvalue(state->top + 3);
+    const auto* frame = state->ci->func;
+    const auto* registry = &G(state)->l_registry;
+    if (!ttistable(frame + 2) || !ttistable(registry)) return false;
+    auto* entry = hvalue(frame + 2);
+    const auto* fn = luaH_getstr(entry, functionKey);
+    const auto* mod = luaH_getstr(entry, modKey);
+    if (!ttisfunction(fn) || !ttistable(mod)) return false;
+    const auto* handles = luaH_getstr(hvalue(registry), handlesKey);
+    if (!ttistable(handles)) return false;
+    const auto* slot = luaH_get(hvalue(handles), mod);
+    if (!ttisfulluserdata(slot)) return false;
+    const auto* type = luaH_getstr(hvalue(registry), typeKey);
+    if (!ttistable(type) || uvalue(slot)->metatable != hvalue(type) ||
+        uvalue(slot)->len < sizeof(LuaRuntime::ModHandle)) return false;
+    // Look up every entry live, including after recursive dispatch. A missing
+    // field, legacy owner or __index always goes through the regular API.
+    *owner = static_cast<LuaRuntime::ModHandle*>(static_cast<void*>(getudatamem(uvalue(slot))))->ownerPacked;
+    auto* dest = state->top;
+    setobj2s(state, dest, fn);
+    setobj2s(state, dest + 1, mod);
+    for (int i = 3; i <= count; ++i) setobj2s(state, dest + i - 1, frame + i);
+    state->top += count;
+    return true;
 }
 bool ModObjectPersistenceNamespace(lua_State* state, int object,
                                    std::uint64_t* value) noexcept {

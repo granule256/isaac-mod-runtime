@@ -4496,10 +4496,12 @@ int InvokeObservedProtected(lua_State* state) {
     // argument sets need an additional stack-space check.
     if (count > LUA_MINSTACK - 4 && !lua_checkstack(state, count + 4))
         return luaL_error(state, "not enough memory preparing callback arguments");
-    lua_getfield(state,2,"Function");
-    lua_getfield(state,2,"Mod");
-    g_ErrorContextOwner=isaac::runtime::ModObjectOwner(state,-1);
-    for(int index=3;index<=count;++index)lua_pushvalue(state,index);
+    if (!isaac::runtime::PushNativeListener(state,count,&g_ErrorContextOwner)) {
+        lua_getfield(state,2,"Function");
+        lua_getfield(state,2,"Mod");
+        g_ErrorContextOwner=isaac::runtime::ModObjectOwner(state,-1);
+        for(int index=3;index<=count;++index)lua_pushvalue(state,index);
+    }
     lua_call(state,count-1,1);
     ValidateObservedExtensionReturn(state,g_ErrorContextCallbackId);return 1;
 }
