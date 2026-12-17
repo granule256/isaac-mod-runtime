@@ -82,6 +82,8 @@ setmetatable(custom,{__matchParams=expected,__index=function(_,key)
  if key==2 then return {Mod=m,Function=function()sequence=sequence..'X'end}end
 end})
 sequence='';Isaac.RunCallback(6);assert(sequence=='1X3')
+sequence='';native_run(6,0);assert(sequence=='1X3' and not watched(custom))
+setmetatable(custom,{__matchParams=expected})
 
 local entries=Isaac.GetCallbacks(13,true)
 local visits=''
@@ -110,7 +112,7 @@ nativeMeta.__matchParams=defaultMatch
 ipairs=function(t) return function() end,t,0 end
 assert(native_run(13,1)==nil)
 ipairs=originalIpairs
-for _,id in ipairs({0,30,44}) do
+for _,id in ipairs({0,6,30,31,32,44}) do
  local list=Isaac.GetCallbacks(id,true)
  for i=#list,1,-1 do list[i]=nil end
  local order=''
@@ -122,7 +124,7 @@ for _,id in ipairs({0,30,44}) do
  list[3]={Mod=m,Param=9,Function=function() order=order..'B';return false end}
  list[4]={Mod=m,Param=0,Function=function() error('did not stop') end}
  assert(native_run(id,0,42,nil,false)==false and order=='AB')
- assert(watched(list), 'dense-combat callback list was not cached')
+ assert(watched(list), 'combat callback list was not cached for '..id)
  list[1]=nil;list[2]=nil;list[3]=nil;list[4]=nil
  local actual, inside='',false
  list[1]={Mod=m,Param=-1,Function=function()
@@ -144,8 +146,8 @@ end
  lua_pushcfunction(L,Watched);lua_setglobal(L,"watched");
  const unsigned nativeBefore=nativeDefaultCalls;
  if(!run(L,checks))return 7;
- if(nativeDefaultCalls-nativeBefore!=12) {
-  std::fprintf(stderr,"expected three dense-combat events on native default runner, got %u native calls after setup",
+ if(nativeDefaultCalls-nativeBefore!=22) {
+  std::fprintf(stderr,"expected six combat events on native default runner, got %u native calls after setup",
                nativeDefaultCalls-nativeBefore);
   return 9;
  }

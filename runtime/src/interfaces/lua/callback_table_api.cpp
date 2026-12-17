@@ -142,7 +142,7 @@ using InputActionMatchCache = EffectMatchCache;
 using InputActionMatchCaches = std::array<InputActionMatchCache, 3>;
 InputActionMatchCaches g_InputMatches;
 constexpr std::size_t kCombatCacheWays = 4;
-std::array<EffectMatchCache, 3 * kCombatCacheWays> g_CombatMatches;
+std::array<EffectMatchCache, 6 * kCombatCacheWays> g_CombatMatches;
 const global_State* g_EffectMatchVm{};
 static_assert((1u << TM_EQ) < LUA_TABLE_INLINE4);
 
@@ -341,6 +341,9 @@ EffectMatchCache* NativeMatchSlot(lua_Integer event, lua_Integer filter) {
     case 0: return &g_CombatMatches[way]; // MC_NPC_UPDATE
     case 30: return &g_CombatMatches[kCombatCacheWays + way]; // MC_PRE_NPC_COLLISION
     case 44: return &g_CombatMatches[2 * kCombatCacheWays + way]; // MC_POST_PROJECTILE_UPDATE
+    case 6: return &g_CombatMatches[3 * kCombatCacheWays + way]; // MC_FAMILIAR_UPDATE
+    case 31: return &g_CombatMatches[4 * kCombatCacheWays + way]; // MC_POST_PLAYER_UPDATE
+    case 32: return &g_CombatMatches[5 * kCombatCacheWays + way]; // MC_POST_PLAYER_RENDER
     default: return nullptr;
     }
 }
@@ -372,13 +375,13 @@ int RunNativeDefaultCallbacks(lua_State* state) {
     const int minusOne = count + 1;
     lua_pushvalue(state, lua_upvalueindex(2));
     const int parameterKey = count + 2;
-    const bool wildcard = !lua_toboolean(state, 3) ||
-        lua_compare(state, 3, minusOne, LUA_OPEQ);
     const bool integerFilter = lua_isinteger(state, 3);
+    const auto filter = integerFilter ? lua_tointeger(state, 3) : 0;
+    const bool wildcard = integerFilter ? filter == -1 :
+        !lua_toboolean(state, 3) || lua_compare(state, 3, minusOne, LUA_OPEQ);
     const int entry = count + 3;
 
     if (lua_isinteger(state, 2) && integerFilter) {
-        const auto filter = lua_tointeger(state, 3);
         if (auto* cache = NativeMatchCacheFor(state, lua_tointeger(state, 2), filter, parameterKey)) {
             const auto epoch = cache->epoch;
             const auto* list = cache->table;

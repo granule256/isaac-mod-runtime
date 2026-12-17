@@ -52,8 +52,9 @@ local function MakeRunner(invoke, nextMatching, nativeDefault)
         local iterator, iteratorState, iteratorIndex = ipairs(callbacks)
         if iterator == standardIterator and iteratorState == callbacks and iteratorIndex == 0 then
           if nativeDefault and useDefault and
-              (callbackId == 1 or callbackId == 13 or callbackId == 0 or
-               callbackId == 30 or callbackId == 44) then
+              (callbackId == 44 or callbackId == 13 or callbackId == 0 or
+               callbackId == 1 or callbackId == 6 or callbackId == 30 or
+               callbackId == 31 or callbackId == 32) then
             return nativeDefault(callbacks, callbackId, param, ...)
           end
           if nextMatching and useDefault and param and param ~= -1 then
