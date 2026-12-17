@@ -114,6 +114,7 @@
 
 #include "lua_object_handles.hpp"
 #include "lua_runtime.hpp"
+#include "entity_init_hook.hpp"
 #include "native_room_events.hpp"
 #include "infrastructure/call/managed_update_snapshot.hpp"
 #include "lua_runtime_state.hpp"
@@ -3995,9 +3996,17 @@ int EntityTearChangeVariant(lua_State* state) {
         return 0;
     }
     using EntityTearChangeVariantFn = void (*)(std::uintptr_t, std::int32_t);
+    std::int32_t previous{};
+    const bool changed = ReadEngine(entity + kEntityVariantOffset, &previous) && previous != variant;
     InvalidateNativeEntityTypeQueries(entity);
     engine_call::AsFunction<EntityTearChangeVariantFn>(method)(entity, variant);
     InvalidateNativeEntityTypeQueries(entity);
+    // Switch changes the sprite without re-entering Tear::Init. Variant listeners
+    // must see the new tear before the caller resumes with its GetData table.
+    std::int32_t current{};
+    if (changed && ReadEngine(entity + kEntityVariantOffset, &current) && current == variant) {
+        LuaRuntime::DispatchNativeTearInit(entity);
+    }
     return 0;
 }
 

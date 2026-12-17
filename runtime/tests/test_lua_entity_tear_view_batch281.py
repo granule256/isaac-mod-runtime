@@ -195,7 +195,11 @@ class EntityTearViewBatch281Tests(unittest.TestCase):
         self.assertIn("int EntityTearIndex(lua_State* state) {", body)
         self.assertIn("kEntityTypeTear,", body)
         self.assertIn("EntityView::Tear);", body)
-        self.assertIn("luaL_testudata(state, index, kEntityTearMetatable)", body)
+        handles = body.split("EntityHandle* TryGetEntityHandle(", 1)[1].split("\n}", 1)[0]
+        self.assertIn("kEntityTearMetatable", handles.split("};", 1)[0])
+        change = body.split("int EntityTearChangeVariant(lua_State* state) {", 1)[1].split("\n}", 1)[0]
+        self.assertLess(change.index("(method)(entity, variant)"),
+                        change.index("LuaRuntime::DispatchNativeTearInit(entity)"))
 
     def test_catalog_and_binding_rows_exist(self):
         catalog = CATALOG.read_text(encoding="utf-8")
