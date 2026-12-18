@@ -1,10 +1,8 @@
 #include "infrastructure/persistence/sd_storage.hpp"
 #include "infrastructure/persistence/sdk_image.hpp"
 #include "module_finder.hpp"
-#include "lib.hpp"
 #include "lib/nx/nx.h"
 
-#include <atomic>
 #include <cstdio>
 #include <cstring>
 
@@ -14,11 +12,6 @@ SdStorageState g_SdStorageState{};
 
 namespace {
 SdFileApi g_api{};
-std::atomic<bool> g_sdMods{false};
-using OpenDirectoryFn = std::uint32_t (*)(std::uint64_t*, const char*, int);
-using CreateFileFn = std::uint32_t (*)(const char*, std::int64_t);
-OpenDirectoryFn g_openDirectory{};
-CreateFileFn g_createFile{};
 
 bool Memory(std::uintptr_t address, std::size_t size, MemoryInfo* out = nullptr) noexcept {
     MemoryInfo info{}; u32 page{};
@@ -74,110 +67,6 @@ bool Owner(void*) noexcept {
     u64 thread{};
     return R_SUCCEEDED(svcGetThreadId(&thread, CUR_THREAD_HANDLE)) &&
         thread == g_SdStorageState.ownerThread;
-}
-
-const char* ModPath(const char* path, char* translated) noexcept {
-    constexpr char prefix[] = "rom:/isaac_mods";
-    if (!g_sdMods.load(std::memory_order_acquire) || !path ||
-        std::strncmp(path, prefix, sizeof(prefix) - 1) ||
-        (path[sizeof(prefix) - 1] != '/' && path[sizeof(prefix) - 1] != '\0')) return path;
-    const auto n = std::strlen(path);
-    // The SDK enforces the same path capacity; never truncate a request into a
-    // different existing file. Returning nullptr produces an explicit failure.
-    if (n > 700) return nullptr;
-    std::memcpy(translated, "isaacsd:/", 9);
-    std::size_t used = 9;
-    for (std::size_t start = 5; start < n;) {
-        std::size_t end = start;
-        while (end < n && path[end] != '/') ++end;
-        const auto length = end - start;
-        if (length == 2 && path[start] == '.' && path[start + 1] == '.') {
-            if (used == 9) return path;
-            while (used > 9 && translated[used - 1] != '/') --used;
-            if (used > 9) --used;
-        } else if (length && !(length == 1 && path[start] == '.')) {
-            if (used != 9) translated[used++] = '/';
-            std::memcpy(translated + used, path + start, length); used += length;
-        }
-        start = end + 1;
-    }
-    translated[used] = '\0';
-    // Classify the normalised path, so ../ cannot change filesystem ownership.
-    if (std::strncmp(translated + 9, "isaac_mods", 10) ||
-        (translated[19] != '/' && translated[19] != '\0')) return path;
-    if (n && path[n - 1] == '/') { translated[used++] = '/'; translated[used] = '\0'; }
-    return translated;
-}
-
-std::uint32_t OpenModFile(std::uint64_t* handle, const char* path, int mode) noexcept {
-    char translated[768]; path = ModPath(path, translated);
-    return path ? g_api.open(handle, path, mode) : 0x2ee802;
-}
-std::uint32_t OpenModDirectory(std::uint64_t* handle, const char* path, int mode) noexcept {
-    char translated[768]; path = ModPath(path, translated);
-    return path ? g_openDirectory(handle, path, mode) : 0x2ee802;
-}
-std::uint32_t CreateModFile(const char* path, std::int64_t size) noexcept {
-    char translated[768]; path = ModPath(path, translated);
-    return path ? g_createFile(path, size) : 0x2ee802;
-}
-std::uint32_t DeleteModFile(const char* path) noexcept {
-    char translated[768]; path = ModPath(path, translated);
-    return path ? g_api.remove(path) : 0x2ee802;
-}
-
-bool PatchSlot(std::uintptr_t slot, std::uintptr_t expected, std::uintptr_t target) noexcept {
-    MemoryInfo info{};
-    if (!Memory(slot, 8, &info) ||
-        __atomic_load_n(reinterpret_cast<const std::uintptr_t*>(slot), __ATOMIC_ACQUIRE) != expected) return false;
-    if (info.perm & Perm_W) {
-        __atomic_store_n(reinterpret_cast<std::uintptr_t*>(slot), target, __ATOMIC_RELEASE);
-    } else {
-        exl::util::RwPages pages(slot, 8);
-        __atomic_store_n(reinterpret_cast<std::uintptr_t*>(pages.GetRw()), target, __ATOMIC_RELEASE);
-        pages.Flush();
-    }
-    return __atomic_load_n(reinterpret_cast<const std::uintptr_t*>(slot), __ATOMIC_ACQUIRE) == target;
-}
-
-Status InstallModPaths(const TargetModule& module, const SdkImage& sdk) noexcept {
-    std::uintptr_t slots[4]{}, targets[4]{};
-    if (!Import(module, kFilesysOpenFileThunkOffset, kFilesysOpenFileThunkExpectedBytes, &slots[0], &targets[0]) ||
-        !Import(module, kFilesysOpenDirectoryThunkOffset, kFilesysOpenDirectoryThunkExpectedBytes, &slots[1], &targets[1]) ||
-        !Import(module, kFilesysCreateFileThunkOffset, kFilesysCreateFileThunkExpectedBytes, &slots[2], &targets[2]) ||
-        !Import(module, kFilesysDeleteFileThunkOffset, kFilesysDeleteFileThunkExpectedBytes, &slots[3], &targets[3]))
-        return Status{StatusCode::Unsupported};
-    const char* const names[]{"_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci",
-        "_ZN2nn2fs13OpenDirectoryEPNS0_15DirectoryHandleEPKci", "_ZN2nn2fs10CreateFileEPKcl", "_ZN2nn2fs10DeleteFileEPKc"};
-    // The supported NRO's PLT0. Unused CreateFile/DeleteFile imports still point
-    // here at Game::Init. Verify it, but call only the independent SDK export.
-    constexpr std::uintptr_t kResolverOffset = 0x66faa0;
-    constexpr unsigned char kResolverBytes[]{0xf0,0x7b,0xbf,0xa9,0x70,0x21,0x00,0xd0,
-                                            0x11,0x62,0x46,0xf9,0x10,0x02,0x33,0x91};
-    const auto resolver = module.base + kResolverOffset;
-    const bool resolverVerified = module.Contains(resolver, sizeof(kResolverBytes)) &&
-        Memory(resolver, sizeof(kResolverBytes)) &&
-        std::memcmp(reinterpret_cast<const void*>(resolver), kResolverBytes, sizeof(kResolverBytes)) == 0;
-    std::uintptr_t functions[4]{};
-    for (unsigned i = 0; i < 4; ++i) {
-        functions[i] = sdk.FindFunction(names[i]);
-        if (!SdkImage::ImportTargetAllowed(targets[i], functions[i], resolverVerified ? resolver : 0))
-            return Status{StatusCode::Rejected};
-    }
-    g_openDirectory = reinterpret_cast<OpenDirectoryFn>(functions[1]);
-    g_createFile = reinterpret_cast<CreateFileFn>(functions[2]);
-    const std::uintptr_t callbacks[]{reinterpret_cast<std::uintptr_t>(&OpenModFile),
-        reinterpret_cast<std::uintptr_t>(&OpenModDirectory), reinterpret_cast<std::uintptr_t>(&CreateModFile),
-        reinterpret_cast<std::uintptr_t>(&DeleteModFile)};
-    unsigned done = 0;
-    for (; done < 4; ++done) if (!PatchSlot(slots[done], targets[done], callbacks[done])) break;
-    if (done != 4) {
-        for (unsigned i = 0; i < done; ++i) (void)PatchSlot(slots[i], callbacks[i], targets[i]);
-        return Status{StatusCode::IoFailure};
-    }
-    g_sdMods.store(true, std::memory_order_release);
-    g_SdStorageState.modsOnSd = 1;
-    return Status::Ok();
 }
 }
 
@@ -270,15 +159,8 @@ Status InitializeSdStorage(SdSaveFileAdapter& port) noexcept {
         if (rc || entryType != 0) return fail(StatusCode::IoFailure, rc);
     }
     result = port.Configure(g_api, root, Owner, nullptr);
-    if (!result.ok()) return result;
-    g_SdStorageState.stage = 4;
-    std::int32_t modsType{}; rc = type(&modsType, "isaacsd:/isaac_mods/mods");
-    if (rc != 0x202 && (rc || modsType != 0)) return fail(StatusCode::IoFailure, rc);
-    if (!rc) {
-        result = InstallModPaths(*module, sdk);
-        if (!result.ok()) return fail(result.code());
-    }
-    g_SdStorageState.stage = 5; result = Status::Ok(); return result;
+    if (result.ok()) g_SdStorageState.stage = 5;
+    return result;
 }
 
 } // namespace isaac::runtime

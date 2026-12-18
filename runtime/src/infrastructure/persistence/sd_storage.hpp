@@ -14,7 +14,7 @@ namespace isaac::runtime {
 
 struct SdStorageState {
     std::uint64_t magic{0x31524f5453445341ULL};
-    std::uint32_t version{1}, stage{}, result{}, modsOnSd{};
+    std::uint32_t version{1}, stage{}, result{}, reserved{};
     std::uint64_t sdkBase{}, ownerThread{};
 };
 extern SdStorageState g_SdStorageState;
