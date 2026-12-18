@@ -299,6 +299,7 @@ int main(int argc, char** argv) {
             " mod:AddCallback(ModCallbacks.MC_PRE_GET_COLLECTIBLE,function()"
             " local rooms=Game():GetLevel():GetRooms()"
             " print('SIZE='..tostring(rooms.Size))"
+            " assert(rooms:__len()==#rooms and #rooms==rooms.Size)"
             " for i=0,rooms.Size-1 do"
             "   local ok, room = pcall(function() return rooms:Get(i) end)"
             "   if not ok then print('GETERR'..i..'='..tostring(room))"

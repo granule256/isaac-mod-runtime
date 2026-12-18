@@ -3135,7 +3135,7 @@ int RoomDescriptorListGet(lua_State* state) {
     return PushRoomDescriptor(state, descriptor, level);
 }
 
-// `RoomDescriptorList` 的**方法**表（`Size` 是字段、走 `__index`；这里只有 `Get`）。
+// `RoomDescriptorList` 的方法表（`Size` 是字段、走 `__index`）。
 // 这一族没有 catalog id（它是 `Level:GetRooms()` 的返回值，不是 Mod 直接调用的 API），
 // 所以不能用 `AttachOwnerMethods` 那套"id → handler"的绑定方式，直接按名字挂。
 struct NamedHandler {
@@ -4884,6 +4884,7 @@ std::size_t AttachRoomDescriptorListMethods(lua_State* state) noexcept {
     if(!registered)return 0;
     static constexpr NamedHandler kMethods[] = {
         {"Get", &RoomDescriptorListGet},
+        {"__len", &RoomDescriptorListLen},
     };
     std::size_t attached = 0;
     for (const NamedHandler& method : kMethods) {
