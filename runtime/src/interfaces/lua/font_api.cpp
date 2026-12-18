@@ -4,6 +4,7 @@
 #include "interfaces/lua/runtime_perf.hpp"
 #include "interfaces/lua/api_sequence_probe.hpp"
 #include "interfaces/lua/font_api.hpp"
+#include "interfaces/lua/repentogon_environment.hpp"
 #include "interfaces/lua/font_width_cache.hpp"
 #include "interfaces/lua/color_api.hpp"
 
@@ -387,6 +388,9 @@ int FontLoad(lua_State* state) {
     const std::string_view normalized =
         NormalizeModResourcePath(lua_tostring(state, 2), normalizedStorage);
     const char* handedToEngine = normalized.empty() ? lua_tostring(state, 2) : normalized.data();
+    if (RepentogonEnvironmentActive() &&
+        std::string_view(handedToEngine) == "font/teammeatex/teammeatex12.fnt")
+        handedToEngine = "font/teammeatfontextended12.fnt";
     g_FontWidthCache.Invalidate(state, lua_touserdata(state, 1));
 #if EXL_DIAGNOSTIC_PROBES
     // 271-perf：把这次引擎 `Font::Load` 包成窗口 + 计时（回答"那 1 秒在谁的代码里"）。
@@ -741,7 +745,53 @@ int DrawStringVariant(lua_State* state, const char* apiName, bool scaled, bool u
     return 0;
 }
 
+constexpr char kFontSettings[] = "IsaacRuntime.FontRenderSettings";
+struct FontSettings { int alignment{}, wrap{}; float lineHeight{1}; };
+FontSettings* Settings(lua_State* state) {
+    return static_cast<FontSettings*>(luaL_checkudata(state, 1, kFontSettings));
+}
 int FontDrawString(lua_State* state) {
+    if (lua_gettop(state) == 8) {
+        const auto* settings = static_cast<const FontSettings*>(luaL_testudata(state, 8, kFontSettings));
+        if (!settings) return luaL_argerror(state, 8, "FontRenderSettings expected");
+        void* font{};
+        if (const int e = ResolveFont(state, "Font:DrawString", &font)) return e;
+        if (const int e = RequireLoadedFont(state, font, "Font:DrawString")) return e;
+        const auto draw = LuaRuntime::FontDrawStringScaledUTF8Thunk();
+        const auto width = LuaRuntime::FontGetStringWidthUTF8Thunk();
+        const auto height = LuaRuntime::FontGetLineHeightThunk();
+        if (!draw || !width || !height) return luaL_error(state, "Font drawing unavailable");
+        std::string_view text = luaL_checkstring(state, 2);
+        const float x = luaL_checknumber(state, 3);
+        float y = luaL_checknumber(state, 4);
+        const float sx = luaL_checknumber(state, 5), sy = luaL_checknumber(state, 6);
+        auto* color = RequireColorArgument(state, 7);
+        const auto advance = height(font) * sy * settings->lineHeight;
+        std::string line;
+        const auto flush = [&]() {
+            const float shift = settings->alignment ? width(font, line.c_str()) * sx * settings->alignment / 2 : 0;
+            draw(font, line.c_str(), x-shift, y, sx, sy, color, 0, false);
+            line.clear();
+            y += advance;
+        };
+        while (!text.empty()) {
+            const auto split = text.find_first_of(" \n");
+            const auto word = text.substr(0, split);
+            const auto previous = line.size();
+            line.append(word);
+            if (settings->wrap && previous && width(font, line.c_str()) * sx > settings->wrap) {
+                line.resize(previous);
+                flush();
+                line.append(word);
+            }
+            if (split == text.npos) break;
+            if (text[split] == '\n') flush();
+            else line += ' ';
+            text.remove_prefix(split+1);
+        }
+        if (!line.empty()) flush();
+        return 0;
+    }
     return DrawStringVariant(state, "Font:DrawString", false, false);
 }
 
@@ -926,12 +976,46 @@ bool MeasureTextWithDefaultFont(lua_State* state, const char* text, std::size_t 
     return true;
 }
 
+void RegisterFontRenderSettings(lua_State* state) {
+    luaL_newmetatable(state, kFontSettings);
+    lua_pushvalue(state, -1); lua_setfield(state, -2, "__index");
+    lua_pushcfunction(state, [](lua_State* s) {
+        const auto value = luaL_checkinteger(s, 2);
+        if (value < 0 || value > 2) return luaL_argerror(s, 2, "unsupported alignment");
+        Settings(s)->alignment = static_cast<int>(value);
+        return 0;
+    }); lua_setfield(state, -2, "SetAlignment");
+    lua_pushcfunction(state, [](lua_State* s) {
+        const auto value = luaL_checkinteger(s, 2);
+        if (value < 0 || value > INT32_MAX) return luaL_argerror(s, 2, "invalid wrap width");
+        Settings(s)->wrap = static_cast<int>(value);
+        return 0;
+    }); lua_setfield(state, -2, "EnableAutoWrap");
+    lua_pushcfunction(state, [](lua_State* s) {
+        Settings(s)->lineHeight = static_cast<float>(luaL_checknumber(s, 2));
+        return 0;
+    }); lua_setfield(state, -2, "SetLineHeightModifier");
+    lua_pop(state, 1);
+    lua_pushcfunction(state, [](lua_State* s) {
+        auto* value = static_cast<FontSettings*>(lua_newuserdata(s, sizeof(FontSettings)));
+        *value = {};
+        luaL_setmetatable(s, kFontSettings);
+        return 1;
+    }); lua_setglobal(state, "FontRenderSettings");
+    lua_newtable(state);
+    lua_pushinteger(state, 0); lua_setfield(state, -2, "TOP_LEFT");
+    lua_pushinteger(state, 1); lua_setfield(state, -2, "TOP_CENTER");
+    lua_pushinteger(state, 2); lua_setfield(state, -2, "TOP_RIGHT");
+    lua_setglobal(state, "DrawStringAlignment");
+}
+
 int CreateFontHandle(lua_State* state) {
     // Lua5.3关闭时不再终结__gc新建的对象，必须在申请原生所有者之前拒绝。
     if (LuaRuntime::ClosingForModReload()) {
         return luaL_error(state, "Font cannot allocate native resources during mod reload shutdown");
     }
-    if (lua_gettop(state) != 0) {
+    const bool load = lua_gettop(state) == 1 && RepentogonEnvironmentActive() && lua_type(state, 1) == LUA_TSTRING;
+    if (!load && lua_gettop(state) != 0) {
         return luaL_error(state, "Font accepts no arguments");
     }
     const LuaRuntime::FontCtorFn ctor = LuaRuntime::FontCtorThunk();
@@ -946,6 +1030,11 @@ int CreateFontHandle(lua_State* state) {
     handle->font = font;
     luaL_getmetatable(state, kFontMetatable);
     lua_setmetatable(state, -2);
+    if (load) {
+        lua_insert(state, 1);
+        FontLoad(state);
+        lua_settop(state, 1);
+    }
     return 1;
 }
 

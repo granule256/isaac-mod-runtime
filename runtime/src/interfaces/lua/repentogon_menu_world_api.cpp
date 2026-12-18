@@ -1098,6 +1098,38 @@ bool RepentogonApplyCustomCompletionMarks(int playerType, std::uintptr_t sprite)
     return true;
 }
 
+static completion_marks::Marks ReadCustomMarks(lua_State* state, int player) {
+    RepentogonCompletionMarkStore transaction;
+    if (!transaction.Begin().ok()) luaL_error(state, "Completion marks storage unavailable (%d)",
+        static_cast<int>(transaction.status().code()));
+    completion_marks::Marks marks{};
+    const auto store = transaction.Store();
+    if (!store.read(store.context, player, marks) && transaction.status().code() != StatusCode::NotFound)
+        luaL_error(state, "Completion marks read failed (%d)", static_cast<int>(transaction.status().code()));
+    completion_marks::NormalizeGreed(marks);
+    return marks;
+}
+
+int RepentogonIsaacGetCompletionMarks(lua_State* state) {
+    RequireGameThread(state, "Isaac.GetCompletionMarks");
+    const auto player = CompletionPlayer(state);
+    constexpr const char* names[] = {"MomsHeart", "Isaac", "Satan", "BossRush", "BlueBaby",
+        "Lamb", "MegaSatan", "UltraGreed", nullptr, "Hush", nullptr, "UltraGreedier",
+        "Delirium", "Mother", "Beast"};
+    auto marks = player > 40 ? ReadCustomMarks(state, player) : completion_marks::Marks{};
+    lua_createtable(state, 0, 14);
+    lua_pushinteger(state, player);
+    lua_setfield(state, -2, "PlayerType");
+    for (int i = 0; i < 15; ++i) {
+        if (!names[i]) continue;
+        // The PC table uses UltraGreed for both native difficulties, leaving Greedier at zero.
+        if (player <= 40 && i != 11) marks[i] = ReadNativeMark(state, i, player) & 3;
+        lua_pushinteger(state, marks[i]);
+        lua_setfield(state, -2, names[i]);
+    }
+    return 1;
+}
+
 int RepentogonIsaacGetCompletionMark(lua_State* state) {
     RequireGameThread(state, "Isaac.GetCompletionMark");
     const auto player = CompletionPlayer(state);
@@ -1105,17 +1137,7 @@ int RepentogonIsaacGetCompletionMark(lua_State* state) {
     if (mark < 0 || mark > 14 || mark == 8 || mark == 10)
         return luaL_error(state, "Unsupported CompletionType");
     if (player > 40) {
-        RepentogonCompletionMarkStore transaction;
-        if (!transaction.Begin().ok()) return luaL_error(state, "Completion marks storage unavailable (%d)",
-            static_cast<int>(transaction.status().code()));
-        completion_marks::Marks marks{};
-        const auto store = transaction.Store();
-        if (!store.read(store.context, player, marks)) {
-            if (transaction.status().code() != StatusCode::NotFound)
-                return luaL_error(state, "Completion marks read failed (%d)", static_cast<int>(transaction.status().code()));
-        }
-        completion_marks::NormalizeGreed(marks);
-        lua_pushinteger(state, marks[mark]); return 1;
+        lua_pushinteger(state, ReadCustomMarks(state, player)[mark]); return 1;
     }
     lua_pushinteger(state, static_cast<std::uint32_t>(ReadNativeMark(state, mark == 11 ? 7 : static_cast<int>(mark), player)) & 3U);
     return 1;

@@ -187,6 +187,7 @@ struct GameCursesProbe {
 // 所以传送到达时的门动画可能按引擎默认走。取证到偏移后应改成真写。
 // 同类未做：`Game.Challenge`（PC 非 const，我们仍是忽略写）。
 [[nodiscard]] int IgnoredObjectFieldWrite(lua_State* state);
+int GameChallengeSetter(lua_State* state);
 
 // 引擎自己的 `RandomU32()`（无参、返回 `unsigned`）—— 实现仍在
 // `remaining_api.cpp`（只此一份），这里只是把声明提出来给跨 TU 的调用方用：

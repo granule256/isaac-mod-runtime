@@ -5,6 +5,12 @@ extern "C" {
 }
 
 namespace isaac::runtime {
+int RepentogonLayerGetWrapS(lua_State*);
+int RepentogonLayerSetWrapS(lua_State*);
+int RepentogonLayerGetWrapT(lua_State*);
+int RepentogonLayerSetWrapT(lua_State*);
+int RepentogonIsaacGetCursorSprite(lua_State* state);
+int RepentogonIsCollectibleCostumeVisible(lua_State* state);
 namespace xml_data {struct XmlChildGroup;}
 void ApplyRepentogonXmlLayerTints(lua_State*, int spriteIndex, const xml_data::XmlChildGroup&);
 

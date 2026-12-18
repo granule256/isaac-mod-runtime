@@ -647,6 +647,7 @@ constexpr RepentogonApiBinding kApis[] = {
     MakeApi(0x0E031036, "SourceQuad", "ConvertToPixelSpace", SourceQuadConvert<true>),
     MakeApi(0x0E031037, "SourceQuad", "ConvertToUVSpace", SourceQuadConvert<false>),
     MakeApi(0x0E031040, "Renderer", "LoadImage", RepentogonRendererLoadImage),
+    MakeApi(0x0E031043, "Renderer", "CreateImage", RepentogonRendererCreateImage),
     MakeApi(0x0E031041, "Image", "GetWidth", RepentogonImageGetWidth),
     MakeApi(0x0E031042, "Image", "GetHeight", RepentogonImageGetHeight),
 };

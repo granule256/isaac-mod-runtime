@@ -17,6 +17,10 @@ static bool ImageLoad(const char* path,RepentogonImageReference* out) {
  if(std::strcmp(path,"gfx/sample.png"))return false;
  ++imageRefs;*out={0x1234,0x5678,0,0};return true;
 }
+static bool ImageCreate(unsigned w,unsigned h,const char* key,RepentogonImageReference* out) {
+ assert(w==64&&h==32&&std::strcmp(key,"owned.procedural")==0);
+ ++imageRefs;*out={0x1234,0x5678,0,0};return true;
+}
 static bool ImageDimension(const RepentogonImageReference& ref,bool height,int* value)noexcept {
  assert(ref.pointer==0x1234&&ref.control==0x5678);++imageDimensions;*value=height?32:64;return true;
 }
@@ -28,7 +32,7 @@ static int ImageStats(lua_State* state){
 }
 static int ClearImageProvider(lua_State*){SetRepentogonImageNativePort(nullptr);return 0;}
 static void Extensions(lua_State* state) noexcept {
- const RepentogonImageNativePort imagePort{ImageReady,ImageLoad,ImageDimension,ImageRelease};
+ const RepentogonImageNativePort imagePort{ImageReady,ImageLoad,ImageDimension,ImageRelease,ImageCreate};
  SetRepentogonImageNativePort(&imagePort);
  lua_pushcfunction(state,ImageStats);lua_setglobal(state,"_imageStats");
  lua_pushcfunction(state,ClearImageProvider);lua_setglobal(state,"_clearImageProvider");''',1)
@@ -59,17 +63,22 @@ static void Extensions(lua_State* state) noexcept {
  meta.__gc(image);meta.__gc(image)
  assert(not pcall(image.GetWidth,image))
  local refs,releases=_imageStats();assert(refs==0 and releases==1)
+ local created=Renderer.CreateImage(64,32,"owned")
+ assert(created:GetWidth()==64 and created:GetHeight()==32)
+ meta.__gc(created);meta.__gc(created)
+ assert(not pcall(Renderer.CreateImage,-1,32,"invalid"))
+ assert(not pcall(Renderer.CreateImage,4096,4096,"too large"))
  local retained=Renderer.LoadImage('gfx/sample.png')
  _clearImageProvider()
  assert(retained:GetWidth()==64)
  getmetatable(retained).__gc(retained)
- refs,releases=_imageStats();assert(refs==0 and releases==2)
+ refs,releases=_imageStats();assert(refs==0 and releases==3)
  assert(not pcall(Renderer.LoadImage,'gfx/sample.png'))
  )lua";
  }else if(mode=="off"||mode=="none"){
         script+=''',1)
         source=source.replace('if(mode=="catalog"){\n            assert(',r'''if(mode=="source_quad_image"){
- assert(imageRefs==0&&imageReleases==2);
+ assert(imageRefs==0&&imageReleases==3);
  }else if(mode=="catalog"){
             assert(''',1)
         with tempfile.TemporaryDirectory() as folder:

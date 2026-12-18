@@ -47,8 +47,54 @@ struct Items {
 };
 struct Player {
     std::array<Items, 2> kinds;
+    std::array<std::vector<std::int32_t>, 2> blocked;
 };
 inline std::unordered_map<std::uintptr_t, Player> g_Players;
+// Reworks belong to the VM. Blocks belong to a single player and run.
+inline std::array<bool, 733> g_ReworkedCollectibles{};
+inline std::array<bool, 190> g_ReworkedTrinkets{};
+inline std::array<std::array<bool, 733>, 2> g_BlockCandidates{};
+inline bool g_ReworksSealed{};
+inline void BeginReworks() noexcept {
+    g_ReworkedCollectibles.fill(false);
+    g_ReworkedTrinkets.fill(false);
+    g_ReworksSealed = false;
+}
+inline bool Reworked(bool trinket, int id) noexcept {
+    if (id <= 0) return false;
+    const auto i = static_cast<std::size_t>(id);
+    return trinket ? i < g_ReworkedTrinkets.size() && g_ReworkedTrinkets[i]
+                   : i < g_ReworkedCollectibles.size() && g_ReworkedCollectibles[i];
+}
+inline bool Blocked(std::uintptr_t player, bool trinket, int id) noexcept {
+    if (trinket) id &= 0x7fff;
+    if (static_cast<unsigned>(id) < g_BlockCandidates[trinket].size() &&
+        !g_BlockCandidates[trinket][id]) return false;
+    if (g_Players.empty()) return false;
+    const auto it = g_Players.find(player);
+    if (it == g_Players.end()) return false;
+    const auto& list = it->second.blocked[trinket];
+    return std::find(list.begin(), list.end(), id) != list.end();
+}
+inline void SetBlocked(std::uintptr_t player, bool trinket, int id, bool block) {
+    if (trinket) id &= 0x7fff;
+    if (block && static_cast<unsigned>(id) < g_BlockCandidates[trinket].size())
+        g_BlockCandidates[trinket][id] = true;
+    auto& list = g_Players[player].blocked[trinket];
+    const auto it = std::find(list.begin(), list.end(), id);
+    if (block && it == list.end()) list.push_back(id);
+    else if (!block && it != list.end()) list.erase(it);
+}
+// Unlike collectible GOT hooks, both trinket entry hooks also see Lua calls.
+struct TrinketQuery {
+    std::uintptr_t player{};
+    int id{};
+};
+inline TrinketQuery g_LuaTrinketQuery{};
+inline bool HiddenFromEngine(std::uintptr_t player, bool trinket, int id, bool ignore) noexcept {
+    const bool lua = trinket && player == g_LuaTrinketQuery.player && id == g_LuaTrinketQuery.id;
+    return (!lua && Reworked(trinket, id)) || (!ignore && Blocked(player, trinket, id));
+}
 inline std::int32_t Sanitize(std::int32_t item, bool trinket) noexcept {
     return trinket ? item & 0xffff : item;
 }
@@ -148,6 +194,27 @@ inline std::int32_t Remove(std::uintptr_t player, bool trinket, std::int32_t ite
     const auto removed = event.amount;
     Notify(port, std::move(event));
     return removed;
+}
+inline void ClearGroup(std::uintptr_t player, const std::string& key, const Port& port) {
+    for (bool trinket : {false, true}) {
+        std::map<int,int> removed;
+        {
+            const auto owner = g_Players.find(player);
+            if (owner == g_Players.end()) return;
+            auto& items = owner->second.kinds[trinket];
+            const auto group = items.groups.find(key);
+            if (group == items.groups.end()) continue;
+            removed.insert(group->second.totals.begin(), group->second.totals.end());
+            items.groups.erase(group);
+            for (const auto& [id, count] : removed) Subtract(items, id, count);
+        }
+        // Native reevaluation and listeners can mutate or remove the owner.
+        if (port.changed) for (const auto& [id, count] : removed)
+            port.changed(player, trinket, id, count, false, false, false, false);
+        if (port.evaluate) port.evaluate(player);
+        for (const auto& [id, count] : removed)
+            Notify(port, {trinket ? 1057U : 1056U, player, id, count, -1, false, trinket, false, key});
+    }
 }
 inline std::int32_t SetCount(std::uintptr_t player, bool trinket, std::int32_t item,
                              std::int32_t desired, const std::string& key,
@@ -263,6 +330,6 @@ inline std::int32_t EffectiveTrinketMultiplier(std::uintptr_t player, std::int32
     return static_cast<std::int32_t>(std::min<std::int64_t>(native + extra, INT32_MAX));
 }
 inline void ResetPlayer(std::uintptr_t player) noexcept { g_Players.erase(player); }
-inline void Reset() noexcept { g_Players.clear(); }
+inline void Reset() noexcept { g_Players.clear(); g_BlockCandidates = {}; }
 
 }  // namespace isaac::runtime::innate_collectibles

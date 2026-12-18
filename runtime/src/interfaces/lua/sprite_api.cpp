@@ -1,5 +1,6 @@
 #include "interfaces/lua/repentogon_callbacks.hpp"
 #include "interfaces/lua/repentogon_environment.hpp"
+#include "interfaces/lua/repentogon_runtime_api.hpp"
 #include "interfaces/lua/api700_grid.hpp"
 #include "interfaces/lua/api600_bindings.hpp"
 #include "interfaces/lua/api200_bindings.hpp"
@@ -1614,21 +1615,27 @@ int SpriteGetDefaultAnimation(lua_State* state) {
 }
 
 // `Sprite:Stop()` —— PC 契约 `Sprite.md:406`，语料 1 处。
-// 引擎入口 `ANM2::Stop()` @ `private:kSpriteStopOffset`（无参）。同族的 overlay 停下是另一个入口
-// （`ANM2::StopOverlay()` @ `0xABA8`，本批不收 —— 它不在待办清单里）。
+// The Switch Stop entry only stops the main animation. REPENTOGON also
+// stops the overlay by default, unless the caller explicitly passes false.
 int SpriteStop(lua_State* state) {
     void* sprite = nullptr;
     if (const int error = ResolveSprite(state, "Sprite:Stop", &sprite); error != 0) {
         return error;
     }
-    if (lua_gettop(state) != 1) {
+    const bool extended = RepentogonEnvironmentActive();
+    if (!extended && lua_gettop(state) != 1) {
         return luaL_error(state, "Sprite:Stop accepts no arguments");
     }
+    if (extended && !lua_isnoneornil(state, 2)) luaL_checktype(state, 2, LUA_TBOOLEAN);
     const LuaRuntime::SpriteStopFn method = LuaRuntime::SpriteStopThunk();
     if (method == 0) {
         return luaL_error(state, "Sprite:Stop native binding is unavailable");
     }
     method(sprite);
+    if (extended && (lua_isnoneornil(state, 2) || lua_toboolean(state, 2))) {
+        lua_settop(state, 1);
+        return RepentogonSpriteStopOverlay(state);
+    }
     return 0;
 }
 

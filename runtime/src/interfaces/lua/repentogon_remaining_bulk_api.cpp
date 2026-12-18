@@ -240,6 +240,11 @@ int RepentogonEntityPlayerGetEdenDamage(lua_State* state) {
     return 1;
 }
 
+int RepentogonEntityPlayerGetD8RangeModifier(lua_State* state) {
+    // EvaluateItems multiplies by this field at 0x284B78 before writing TearRange.
+    lua_pushnumber(state, Read<float>(state, Player(state), 0x1dbc, "EntityPlayer D8 range modifier"));
+    return 1;
+}
 int RepentogonEntityPlayerGetD8DamageModifier(lua_State* state) {
     const auto player = Player(state);
     RequireNoArgs(state, "EntityPlayer:GetD8DamageModifier");
@@ -299,6 +304,48 @@ int RepentogonItemPoolGetNumItemPools(lua_State* state) {
 int RepentogonItemPoolGetCollectiblesFromPool(lua_State* state) {
     const auto itemPool = ItemPool(state);
     PushItemPoolTable(state, itemPool);
+    return 1;
+}
+
+int RepentogonItemPoolHasCollectible(lua_State* state) {
+    const auto pool = ItemPool(state);
+    const auto id = luaL_checkinteger(state, 2);
+    const auto count = Read<std::size_t>(state, pool, kRemovedCollectibleBitsOffset + 8, "item count");
+    if (id < 0 || static_cast<std::size_t>(id) >= count) {
+        lua_pushboolean(state, false);
+        return 1;
+    }
+    const auto bits = Read<std::uintptr_t>(state, pool, kRemovedCollectibleBitsOffset, "removed items");
+    const auto capacity = Read<std::size_t>(state, pool, kRemovedCollectibleBitsOffset + 16, "item capacity");
+    const auto index = static_cast<std::size_t>(id)/64;
+    if (!bits || index >= capacity || count > INT32_MAX)
+        return luaL_error(state, "Invalid item pool");
+    const auto word = Read<std::uint64_t>(state, bits, index*8, "removed item word");
+    lua_pushboolean(state, !(word & (1ULL << (id%64))));
+    return 1;
+}
+
+int RepentogonPlayerGetHallowedGroundCountdown(lua_State* state) {
+    // Entity_Player::AddHallowedGroundCountdown at 0x2FD33C.
+    lua_pushinteger(state, Read<int>(state, Player(state), 9304, "Hallowed Ground countdown"));
+    return 1;
+}
+int RepentogonTearIsMultidimensionalTouched(lua_State* state) {
+    RequireThread(state);
+    luaL_checkudata(state, 1, LuaRuntime::kEntityTearMetatable);
+    const auto tear = EntityPointerArgument(state, 1);
+    if (!tear) return luaL_error(state, "Tear no longer available");
+    // Familiar::Update tests and sets this byte before making the copy.
+    lua_pushboolean(state, Read<std::uint8_t>(state, tear, 1128, "tear copy flag"));
+    return 1;
+}
+int RepentogonGameGetDebugFlags(lua_State* state) {
+    RequireThread(state);
+    luaL_checkudata(state, 1, LuaRuntime::kGameMetatable);
+    const auto owner = Read<std::uintptr_t>(state, LuaRuntime::GameOwnerSlot(), 0, "game owner");
+    const auto game = Read<std::uintptr_t>(state, owner, 0, "game");
+    if (!game) return luaL_error(state, "Game is unavailable");
+    lua_pushinteger(state, Read<std::uint32_t>(state, game, 0x26fa48, "debug flags"));
     return 1;
 }
 

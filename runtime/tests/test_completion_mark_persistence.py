@@ -160,6 +160,12 @@ def completion_driver():
         'static const char* PlayerName(', '[[maybe_unused]] static const char* PlayerName(')
     driver=driver.replace('assert(Isaac.GetCompletionMark(42,0)==0)',
                           'assert(Isaac.GetCompletionMark(42,0)==2)')
+    driver = driver.replace("@completionPltGuard@", test_support.guard_initializer(
+        "repentogon_menu_world_api.cpp", "edad8b07087c7faa7d40a8374813605f221f7733ae38a36c3527bfc4104ce96d"))
+    driver = driver.replace("@completionEntryGuard@", test_support.guard_initializer(
+        "repentogon_menu_world_api.cpp", "64c3c6a19430256b6356d89b323ee703936c2f54545432356c007845a446945b"))
+    driver = driver.replace("@nameGuard@", test_support.guard_initializer(
+        "repentogon_menu_world_api.cpp", "825ce8098a96fd240475c33ce4af5930a3a3887bfe456ee83e1464027786b791"))
     return driver
 
 
@@ -170,12 +176,6 @@ class CompletionMarkPersistenceTests(unittest.TestCase):
         driver=completion_driver()
         # Reset before the final scene teardown while a real game/owner is live.
         driver=driver.replace('    Put<std::uintptr_t>(menuSlot, 0, 0);',ROUNDTRIP+'\n    Put<std::uintptr_t>(menuSlot, 0, 0);',1)
-        driver = driver.replace("@completionPltGuard@", test_support.guard_initializer(
-            "repentogon_menu_world_api.cpp", "edad8b07087c7faa7d40a8374813605f221f7733ae38a36c3527bfc4104ce96d"))
-        driver = driver.replace("@completionEntryGuard@", test_support.guard_initializer(
-            "repentogon_menu_world_api.cpp", "64c3c6a19430256b6356d89b323ee703936c2f54545432356c007845a446945b"))
-        driver = driver.replace("@nameGuard@", test_support.guard_initializer(
-            "repentogon_menu_world_api.cpp", "825ce8098a96fd240475c33ce4af5930a3a3887bfe456ee83e1464027786b791"))
         with tempfile.TemporaryDirectory(prefix='completion-persistence-') as directory:
             binary=test_support.build_lua_harness(source_root=fixture.SOURCE,workdir=Path(directory),harness_source=driver)
             result=subprocess.run([str(binary)],capture_output=True,text=True)

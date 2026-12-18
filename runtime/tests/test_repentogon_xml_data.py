@@ -258,13 +258,26 @@ int main() {
     const char* giantMod = "<giantbook><entry name='Seduce'/></giantbook>";
     assert(IngestXmlDataFile(static_cast<XmlDataFileKind>(27), "BaseGame", false, giantbooks, std::strlen(giantbooks)));
     assert(IngestXmlDataFile(static_cast<XmlDataFileKind>(27), "ModA", true, giantMod, std::strlen(giantMod)));
+    const char colors[] = "<bosscolors><boss id='9'><color/><color name='A'/></boss></bosscolors>";
+    const char more[] = "<bosscolors><boss id='9'><color name='B'/></boss>"
+                        "<boss id='9' variant='1'><color name='C'/></boss></bosscolors>";
+    assert(IngestXmlDataFile(XmlDataFileKind::BossColors, "BaseGame", false, colors, sizeof(colors)-1));
+    assert(IngestXmlDataFile(XmlDataFileKind::BossColors, "ModA", true, more, sizeof(more)-1));
     auto* state = luaL_newstate();
     luaL_requiref(state, "_G", luaopen_base, 1);
     lua_pop(state, 1);
     assert(isaac::runtime::RegisterRepentogonXmlDataApi(state) == 0);
     lua_pushcfunction(state, isaac::runtime::RepentogonIsaacGetGiantBookIdByName);
     lua_setglobal(state, "GetGiantBookIdByName");
+    lua_pushcfunction(state, isaac::runtime::RepentogonIsaacGetBackdropIdByName);
+    lua_setglobal(state, "GetBackdropIdByName");
+    lua_pushcfunction(state, isaac::runtime::RepentogonIsaacGetBossColorIdxByName);
+    lua_setglobal(state, "GetBossColorIdxByName");
     const char script[] = R"lua(
+        assert(GetBackdropIdByName('Dross')==45 and GetBackdropIdByName('dross')==-1)
+        assert(GetBossColorIdxByName('A')==1 and GetBossColorIdxByName('B')==2)
+        assert(GetBossColorIdxByName('C')==0 and GetBossColorIdxByName('c')==-1)
+        assert(not pcall(GetBackdropIdByName, {}) and not pcall(GetBossColorIdxByName, nil))
         assert(GetGiantBookIdByName('Seduce')==47 and GetGiantBookIdByName('seduce')==-1)
         assert(not pcall(GetGiantBookIdByName, {}))
         assert(XMLNode.ENTITY == 1 and XMLNode.CHALLENGE == 9 and XMLNode.BACKDROP == 25)

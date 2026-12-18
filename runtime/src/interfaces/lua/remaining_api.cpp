@@ -4784,6 +4784,15 @@ bool TryWriteGameMutableScalar(lua_State* state) noexcept {
 }
 }  // namespace
 
+int GameChallengeSetter(lua_State* state) {
+    luaL_checkudata(state, 1, LuaRuntime::kGameMetatable);
+    luaL_checkinteger(state, 2);
+    lua_pushliteral(state, "Challenge");
+    lua_insert(state, 2);
+    if (!TryWriteGameMutableScalar(state)) return luaL_error(state, "Game challenge is not writable");
+    return 0;
+}
+
 int IgnoredObjectFieldWrite(lua_State* state) {
     const char* key=lua_tostring(state,2);
     const char* owner=luaL_testudata(state,1,LuaRuntime::kGameMetatable)?"Game":luaL_testudata(state,1,LuaRuntime::kLevelMetatable)?"Level":nullptr;
@@ -4811,6 +4820,20 @@ int IgnoredObjectFieldWrite(lua_State* state) {
     if(owner&&IsApi600WorldField(owner,key)){std::uintptr_t p{};if(ResolveCurrentLevel(&p)&&TryWriteApi600WorldField(state,p,owner,key))return 0;}
     // Only Game owns these writable scalars; Level and read-only fields retain
     // their existing behavior. Challenge shares the getter's proven native slot.
+    if (owner && std::strcmp(owner, "Game") == 0 && key && std::strcmp(key, "Challenge") == 0 &&
+        lua_getmetatable(state, 1)) {
+        lua_getfield(state, -1, "__propset");
+        if (lua_istable(state, -1)) {
+            lua_getfield(state, -1, "Challenge");
+            if (lua_isfunction(state, -1)) {
+                lua_pushvalue(state, 1);
+                lua_pushvalue(state, 3);
+                lua_call(state, 2, 0);
+                return 0;
+            }
+        }
+        lua_settop(state, 3);
+    }
     if (owner != nullptr && std::strcmp(owner, "Game") == 0 && TryWriteGameMutableScalar(state)) {
         return 0;
     }

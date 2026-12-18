@@ -355,7 +355,17 @@ void DispatchUsePill(std::uintptr_t player, std::int32_t pillEffect, std::int32_
 // `MC_PRE_PICKUP_COLLISION`（38）。返回 true = 不要跑原函数
 // （PC 的三态里 `true` 与 `false` 都不执行内部代码、只有 `nil` 才照常执行，所以这里合成一个
 // "非 nil 即拦"。`PickupVariant` 是 PC 给这条回调的可选实参类型 ⇒ `filter` 传掉落物的变体）。
-enum class CollisionOverride : std::int8_t { Continue = -1, Collide = 0, Ignore = 1 };
+enum class CollisionOverride : std::int8_t {
+    Continue = -1, Collide = 0, Ignore = 1, CollideAfterEffects, IgnoreAfterEffects
+};
+constexpr bool SkipCollisionEffects(CollisionOverride value) noexcept {
+    return value == CollisionOverride::Collide || value == CollisionOverride::Ignore;
+}
+constexpr std::uint64_t FinishCollision(CollisionOverride value, std::uint64_t native) noexcept {
+    if (value == CollisionOverride::CollideAfterEffects) return 0;
+    if (value == CollisionOverride::IgnoreAfterEffects) return 1;
+    return native;
+}
 [[nodiscard]] CollisionOverride DispatchPreEntityCollision(std::uint32_t callbackId,
     std::uintptr_t entity, std::uintptr_t collider, bool low,
     std::optional<std::int32_t> filter = std::nullopt);
@@ -520,6 +530,9 @@ namespace LuaRuntime {
 bool IsOnGameThread() noexcept;
 void ObserveGameThread() noexcept;
 bool CanDispatchGetCard() noexcept;
+bool CardConditionAllows(lua_State* state, std::uintptr_t card) noexcept;
+void PushCardCondition(lua_State* state, std::uintptr_t card);
+void SetCardCondition(lua_State* state, std::uintptr_t card, int index);
 std::uint32_t DispatchGetCard(void*,std::uint32_t,bool,bool,bool);
 }
 

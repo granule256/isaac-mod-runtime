@@ -48,6 +48,7 @@ int RepentogonPauseMenuGetStatsSprite(lua_State* state);
 int RepentogonPauseMenuGetMyStuffSprite(lua_State* state);
 int RepentogonPauseMenuGetCompletionMarksSprite(lua_State* state);
 int RepentogonIsaacGetCompletionMark(lua_State* state);
+int RepentogonIsaacGetCompletionMarks(lua_State* state);
 int RepentogonIsaacSetCompletionMarks(lua_State* state);
 int RepentogonIsaacSetCompletionMark(lua_State* state);
 int RepentogonIsaacFillCompletionMarks(lua_State* state);

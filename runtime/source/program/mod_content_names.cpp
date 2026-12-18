@@ -16,10 +16,10 @@
 namespace isaac::runtime {
 namespace {
 
-// 容量。都取到"远超任何真实模组"的量（取小了的后果是静默的，宁可多留）。
-constexpr std::uint32_t kMaxNameBytes = 16384;
-constexpr std::uint32_t kMaxEntries = 1024;         // 全部族共享的条目表
-constexpr std::uint32_t kMaxEntriesPerFile = 512;   // 一份 xml 最多解析这么多条
+// A single items.xml can contain nearly 900 entries before cards and other mods.
+constexpr std::uint32_t kMaxNameBytes = 32768;
+constexpr std::uint32_t kMaxEntries = 2048;
+constexpr std::uint32_t kMaxEntriesPerFile = 1024;
 constexpr std::uint32_t kMaxModKeys = 96;           // = 引擎模组上限 32 的三倍
 constexpr std::size_t kMaxModKeyLength = 128;
 
@@ -33,6 +33,8 @@ struct Entry {
 char g_NamePool[kMaxNameBytes] = {};
 std::uint32_t g_NameUsed = 0;
 Entry g_Entries[kMaxEntries] = {};
+// Serial load-time scratch, kept off the game thread's stack.
+ModContentName g_FileEntries[kMaxEntriesPerFile] = {};
 std::uint32_t g_EntryCount = 0;
 char g_ModKeys[kMaxModKeys][kMaxModKeyLength] = {};
 std::uint8_t g_ModKeyFiles[kMaxModKeys] = {};
@@ -456,7 +458,7 @@ std::uint32_t Ingest(ModContentFileKind file, const char* modKey, const char* xm
     ++g_ModKeyCount;
     ++g_Stats.fedFiles;
 
-    ModContentName names[kMaxEntriesPerFile];
+    auto& names = g_FileEntries;
     bool malformed = false;
     std::uint32_t skipCount = 0;
     std::uint32_t overflow = 0;

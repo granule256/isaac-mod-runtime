@@ -135,6 +135,7 @@ struct FieldValues {
 
 void WriteFields(std::vector<unsigned char>& block, const FieldValues& values) {
     WriteAt<std::uint32_t>(block, kEntityPlayerBoneHeartsOffset, values.bone);
+    WriteAt<std::uint32_t>(block, 0x16C8, 0x199u);
     WriteAt<std::uint32_t>(block, kEntityPlayerEternalHeartsOffset, values.eternal);
     WriteAt<std::uint8_t>(block, kEntityPlayerGoldenKeyFlagOffset, values.golden);
     WriteAt<std::uint32_t>(block, kEntityPlayerRedHeartContainersOffset, values.red);
@@ -204,6 +205,7 @@ int main(int argc, char** argv) {
         " print('B287 fn=' .. type(p.GetBoneHearts) .. ',' .. type(p.GetEternalHearts)"
         "   .. ',' .. type(p.HasGoldenKey))"
         " print('B287 bone=' .. tostring(p:GetBoneHearts()))"
+        " print('B287 blackmask=' .. tostring(p:GetBlackHearts()))"
         " print('B287 eternal=' .. tostring(p:GetEternalHearts()))"
         " print('B287 golden=' .. tostring(p:HasGoldenKey()))"
         " print('B287 eff=' .. tostring(p:GetEffectiveMaxHearts()))"
@@ -259,6 +261,9 @@ class EntityPlayerHeartsBatch287Tests(unittest.TestCase):
         return result.stdout + result.stderr
 
     # ---------------------------------------------------------------- 行为（宿主）
+
+    def test_black_hearts_preserve_position_bits(self):
+        self.assertIn("B287 blackmask=409", self.run_scenario("fields"))
 
     def test_values_are_read_from_the_receivers_own_object(self):
         """★ 写进去什么就读回什么，而且是**接收者自己那个对象**的格子。

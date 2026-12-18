@@ -474,6 +474,8 @@ struct CategoryState {
 
 struct Store {
     CategoryState categories[8];
+    std::unordered_map<EntityKey, int, EntityKeyHash> colorCounts;
+    std::unordered_map<std::string, int> colorIndices;
 };
 
 Store* g_store = nullptr;
@@ -512,6 +514,8 @@ XmlNodeType NodeTypeFor(XmlDataFileKind kind) noexcept {
             return XmlNodeType::Challenge;
         case XmlDataFileKind::Backdrops:
             return XmlNodeType::Backdrop;
+        case XmlDataFileKind::BossColors:
+            return XmlNodeType::BossColor;
         case XmlDataFileKind::GiantBooks:
             return XmlNodeType::GiantBook;
         case XmlDataFileKind::Achievements:
@@ -534,6 +538,8 @@ const char* ExpectedRoot(XmlNodeType type) noexcept {
             return "challenges";
         case XmlNodeType::Backdrop:
             return "backdrops";
+        case XmlNodeType::BossColor:
+            return "bosscolors";
         case XmlNodeType::GiantBook:
             return "giantbook";
         case XmlNodeType::Achievement:
@@ -773,6 +779,23 @@ bool AddRecord(XmlDataFileKind kind, XmlRecord record, bool isContent,
         ApplySource(&record, sourceId);
         TranslateEntityName(&record, translator);
         AddEntity(&g_store->categories[CategoryIndex(type)], std::move(record), isContent);
+    } else if (type == XmlNodeType::BossColor) {
+        const auto* id = FindAttribute(record, "id");
+        const auto* variant = FindAttribute(record, "variant");
+        if (!id) return false;
+        // Indices are local to a boss variant. Content appends to existing colors.
+        auto& next = g_store->colorCounts[{ParseInteger(id->value),
+                                           variant ? ParseInteger(variant->value) : 0, 0}];
+        for (const auto& group : record.children) {
+            if (group.tag != "color") continue;
+            for (const auto& color : group.entries) {
+                for (const auto& attr : color.attributes) {
+                    if (attr.name == "name" && !attr.value.empty())
+                        g_store->colorIndices[attr.value] = next;
+                }
+                ++next;
+            }
+        }
     } else if (type == XmlNodeType::Challenge || type == XmlNodeType::Backdrop ||
                type == XmlNodeType::GiantBook || type == XmlNodeType::Achievement ||
                type == XmlNodeType::Player || type == XmlNodeType::CraftingRecipe) {
@@ -812,7 +835,8 @@ bool AddRecord(XmlDataFileKind kind, XmlRecord record, bool isContent,
             }
         }
         const int id = AddChallengeOrBackdrop(&category, std::move(record), isContent, type);
-        if (type == XmlNodeType::GiantBook || type == XmlNodeType::Achievement) {
+        if (type == XmlNodeType::GiantBook || type == XmlNodeType::Achievement ||
+            type == XmlNodeType::Backdrop) {
             const auto* name = category.records[category.byId.find(id)->second].FindAttribute("name");
             if (name) category.byName[name->value] = id;
         }
@@ -993,6 +1017,19 @@ const XmlRecord* FindEntryById(XmlNodeType type, int id) noexcept {
     const CategoryState& category = g_store->categories[index];
     const auto found = category.byId.find(id);
     return found == category.byId.end() ? nullptr : &category.records[found->second];
+}
+
+int FindBossColorIndex(const char* name) noexcept {
+    if (!g_store || !name) return -1;
+    const auto found = g_store->colorIndices.find(name);
+    return found == g_store->colorIndices.end() ? -1 : found->second;
+}
+
+const XmlRecord* FindBackdropByName(const char* name) noexcept {
+    if (!g_store || !name || !*name) return nullptr;
+    const auto& names = g_store->categories[CategoryIndex(XmlNodeType::Backdrop)].byName;
+    const auto found = names.find(name);
+    return found == names.end() ? nullptr : FindEntryById(XmlNodeType::Backdrop, found->second);
 }
 
 const XmlRecord* FindGiantBookByName(const char* name) noexcept {

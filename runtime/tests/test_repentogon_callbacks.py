@@ -1279,6 +1279,20 @@ assert(Isaac.RunCallbackWithParam(1003,5)==nil and count==2)
     def test_pre_render_runner_accumulates_offsets(self):
         self._run_policy_driver(POLICY_DRIVER)
 
+    def test_iterator_filters_then_applies_destination_return_policy(self):
+        self._run_policy_driver(POLICY_DRIVER.replace('local inside=false', '''
+local it=Isaac.GetCallbackIterator(1080,7)
+local accumulated=Isaac.RunCallbackOverIterator(1080,it,{},V(10,20))
+assert(accumulated.X==11 and accumulated.Y==27 and it()==nil)
+local count=0
+Isaac.AddPriorityCallback(m,"custom",0,function() count=count+1 end)
+Isaac.AddPriorityCallback(m,"custom",1,function() error("wrong parameter") end,8)
+Isaac.AddPriorityCallback(m,"custom",2,function() return false end,7)
+Isaac.AddPriorityCallback(m,"custom",3,function() error("after false") end,7)
+assert(Isaac.RunCallbackOverIterator(1,Isaac.GetCallbackIterator("custom",7))==false)
+assert(count==1 and Isaac.GetCallbackIterator("absent",1)()==nil)
+local inside=false'''))
+
     def test_pre_add_collectible_chains_overrides_and_cancels(self):
         script = """
 local itemMod={}; local p={}; local cancel=false;local calls=0

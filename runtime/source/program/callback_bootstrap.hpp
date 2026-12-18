@@ -178,11 +178,15 @@ local function ApplyBombOverride(ret, combined, pos, damage, radius, tears, flag
     if combined then for k,v in pairs(ret) do combined[k]=v end else combined=ret end
     return combined,pos,damage,radius,tears,flags,mult
 end
-local function MakeExtensionRunner(invoke, nextMatching)
+local function NextExternal(iterator)
+    local entry = iterator()
+    return entry, entry
+end
+local function MakeExtensionRunner(invoke, nextMatching, external)
     return function(callbackId,param,...)
         local callbacks=Callbacks[callbackId]
-        if not callbacks then return end
-        if callbackId>=1054 and callbackId<=1057 then
+        if not external and not callbacks then return end
+        if not external and callbackId>=1054 and callbackId<=1057 then
             local player,item,key=...
             local index,entry=1,callbacks[1]
             while entry do
@@ -279,9 +283,14 @@ local function MakeExtensionRunner(invoke, nextMatching)
         if activeCharge then chargeSlot,chargePlayer,chargeValue=... end
         local offset
         if render then offset=select(2,...) end
-        local match=getmetatable(callbacks).__matchParams or defaultCallbackMeta.__matchParams
+        local match=external and originalDefaultMatch or getmetatable(callbacks).__matchParams or defaultCallbackMeta.__matchParams
         local default=match==originalDefaultMatch
-        local iterator,state,initial=ipairs(callbacks)
+        local iterator,state,initial
+        if external then
+            iterator,state,param=NextExternal,param,nil
+        else
+            iterator,state,initial=ipairs(callbacks)
+        end
         local standard=iterator==standardIterator and state==callbacks and initial==0
         if standard then
             local index,entry=1,callbacks[1]
@@ -632,6 +641,48 @@ rawset(Isaac, "GetCallbacks", function(callbackId, createIfMissing)
 end)
 
 local RunCallback = _RunCallback
+
+if extendedPolicy then
+    local function emptyIterator() end
+    local runExternal=MakeExtensionRunner(invoke,nil,true)
+    rawset(Isaac,"GetCallbackIterator",function(id,param)
+        local list=Callbacks[id]
+        if not list then return emptyIterator end
+        if normalizeItemConfigFilter and type(param)=="userdata" then
+            param=normalizeItemConfigFilter(id,param)
+        end
+        local index,previous=1,nil
+        return function()
+            if previous and list[index-1]~=previous then
+                -- Resume at the shifted successor when a listener removes itself.
+                if list[index-2]==previous then index=index-1
+                else
+                    for i=1,#list do
+                        if list[i]==previous then index=i+1;break end
+                    end
+                    if list[index-1]~=previous then index=index-1 end
+                end
+            end
+            previous=nil
+            while list[index] do
+                local entry=list[index]
+                index=index+1
+                local p=entry.Param
+                if p==nil or p==-1 or param==-1 or p==param then
+                    previous=entry
+                    return entry
+                end
+            end
+        end
+    end)
+    rawset(Isaac,"RunCallbackOverIterator",function(id,iterator,...)
+        if IsExtensionList(id) then return runExternal(id,iterator,...) end
+        for entry in iterator do
+            local result=invoke(id,entry,...)
+            if result~=nil then return result end
+        end
+    end)
+end
 
 rawset(Isaac, "RunCallbackWithParam", RunCallback)
 rawset(Isaac, "RunCallback", function(callbackID, ...) return RunCallback(callbackID, nil, ...) end)

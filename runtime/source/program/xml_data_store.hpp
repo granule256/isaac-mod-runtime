@@ -64,6 +64,7 @@ enum class XmlDataFileKind : std::uint8_t {
     Players = 2,
     Challenges = 9,
     Backdrops = 25,
+    BossColors = 31,
     Achievements = 26,
     GiantBooks = 27,
     ItemPools = 10,
@@ -144,6 +145,8 @@ void ResetXmlDataStore() noexcept;
                                                       bool strict) noexcept;
 [[nodiscard]] const XmlRecord* FindEntryById(XmlNodeType type, int id) noexcept;
 [[nodiscard]] const XmlRecord* FindGiantBookByName(const char* name) noexcept;
+[[nodiscard]] const XmlRecord* FindBackdropByName(const char* name) noexcept;
+[[nodiscard]] int FindBossColorIndex(const char* name) noexcept;
 [[nodiscard]] const XmlRecord* FindAchievementByName(const char* name) noexcept;
 [[nodiscard]] const XmlRecord* FindItemPoolByName(const char* name) noexcept;
 [[nodiscard]] int FindBaseItemPoolIdByName(const char* name, std::size_t length) noexcept;

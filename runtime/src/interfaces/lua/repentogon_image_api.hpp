@@ -13,6 +13,7 @@ struct RepentogonImageNativePort {
     bool (*load)(const char*,RepentogonImageReference*){};
     bool (*dimension)(const RepentogonImageReference&,bool,int*) noexcept{};
     void (*release)(RepentogonImageReference&) noexcept{};
+    bool (*create)(unsigned,unsigned,const char*,RepentogonImageReference*){};
 };
 inline RepentogonImageNativePort g_RepentogonImageNativePort{};
 inline void SetRepentogonImageNativePort(const RepentogonImageNativePort* port) noexcept {
@@ -20,6 +21,7 @@ inline void SetRepentogonImageNativePort(const RepentogonImageNativePort* port) 
 }
 void RegisterRepentogonImageApi(lua_State*);
 int RepentogonRendererLoadImage(lua_State*);
+int RepentogonRendererCreateImage(lua_State*);
 int RepentogonImageGetWidth(lua_State*);
 int RepentogonImageGetHeight(lua_State*);
 void RequireRepentogonImage(lua_State*,int);

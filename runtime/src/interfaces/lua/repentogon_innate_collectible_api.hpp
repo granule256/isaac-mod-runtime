@@ -4,6 +4,15 @@
 struct lua_State;
 
 namespace isaac::runtime {
+int RepentogonClearInnateItemGroup(lua_State*);
+int RepentogonIsaacReworkCollectible(lua_State*);
+int RepentogonEntityPlayerBlockCollectible(lua_State*);
+int RepentogonEntityPlayerUnblockCollectible(lua_State*);
+int RepentogonEntityPlayerIsCollectibleBlocked(lua_State*);
+int RepentogonIsaacReworkTrinket(lua_State*);
+int RepentogonEntityPlayerBlockTrinket(lua_State*);
+int RepentogonEntityPlayerUnblockTrinket(lua_State*);
+int RepentogonEntityPlayerIsTrinketBlocked(lua_State*);
 int RepentogonEntityPlayerAddInnateCollectible(lua_State*);
 int RepentogonEntityPlayerAddInnateTrinket(lua_State*);
 int RepentogonEntityPlayerRemoveInnateCollectible(lua_State*);

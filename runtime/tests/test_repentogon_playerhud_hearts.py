@@ -14,6 +14,7 @@ DRIVER = r'''
 #include "interfaces/lua/repentogon_playerhud_hearts_api.hpp"
 #include "interfaces/lua/field_api.hpp"
 #include "interfaces/lua/isaac_api.hpp"
+#include "interfaces/lua/sprite_api.hpp"
 #include "lua_object_handles.hpp"
 #include "lua_runtime.hpp"
 #include "runtime_constants.hpp"
@@ -26,7 +27,7 @@ extern "C" {
 #include <cstring>
 
 namespace {
-alignas(16) unsigned char game[kGameHudObjectOffset + 8 * 0x908]{};
+alignas(16) unsigned char game[kGameHudObjectOffset + 0xC4B78 + 0x158]{};
 alignas(16) unsigned char player[kEntityPlayerIndexOffset + 8]{};
 std::uintptr_t gameAddress = reinterpret_cast<std::uintptr_t>(game);
 std::uintptr_t gameSlot = reinterpret_cast<std::uintptr_t>(&gameAddress);
@@ -60,12 +61,18 @@ std::uintptr_t isaac::runtime::ResolveEngineReceiver(lua_State*, FieldReceipt re
     return reinterpret_cast<std::uintptr_t>(player);
 }
 
+int isaac::runtime::PushEngineConfigSpriteHandle(lua_State* state, void* sprite) {
+    assert(sprite == game + kGameHudObjectOffset + 0xC4B78);
+    lua_pushlightuserdata(state, sprite);
+    return 1;
+}
 int main() {
     auto* state = luaL_newstate();
     assert(state);
     MakeReceiver(state, LuaRuntime::kHudMetatable, "hud");
     MakeReceiver(state, LuaRuntime::kEntityPlayerMetatable, "player");
     isaac::runtime::RegisterRepentogonPlayerHudHearts(state);
+    assert(luaL_dostring(state, "hud:GetHeartsSprite()") == LUA_OK);
 
     std::uint32_t slot = 2;
     std::memcpy(player + kEntityPlayerIndexOffset, &slot, sizeof(slot));

@@ -1674,7 +1674,7 @@ constexpr LuaApiDescriptor kDefaultApis[] = {
      ThreadAffinity::ManagedCallback, ApiMaturity::Experimental},
     // 0x0057~0x005A `EntityPlayer` 的四个引擎方法 —— 真实现（2026-09-19 ）。
     // 底座与偏移：`SetShootingCooldown` @ `0x2FB994`、`AnimateHappy` @ `0x2F6CA8`、
-    // `AnimateSad` @ `0x2F6D2C`、`GetBlackHearts` → 引擎侧符号 `GetNumBlackHearts` @ `0x27FF84`
+    // `AnimateSad` @ `0x2F6D2C`；`GetBlackHearts` 读取玩家的黑心位掩码。
     // （见 `runtime_constants.hpp` 的段，每条带入口指纹）。
     //
     // 为什么这一批是这四个：真机把错误推进到 `scripts/control.lua:38` 的
@@ -1686,9 +1686,6 @@ constexpr LuaApiDescriptor kDefaultApis[] = {
     {MakeId(ApiDomain::Isaac, 1, 0x0057), ApiDomain::Isaac, "EntityPlayer", "SetShootingCooldown",
      kV1, 0, ThreadAffinity::ManagedCallback, ApiMaturity::Experimental},
     // 0x0058 / 0x0059 / 0x005A：`AnimateHappy()`、`AnimateSad()`、`GetBlackHearts()`。
-    // 三个都走**引擎方法数据行**（`engine_method_api.hpp`）——每个 API 只花 16 字节只读数据、
-    // 0 字节代码；这正是"以后加 API 不再撞代码段预算"的落点（050 就是被预算逼着砍掉它们的）。
-    // `GetBlackHearts` 的引擎符号叫 `GetNumBlackHearts`（同族 `GetNumCoins` 那种命名）。
     {MakeId(ApiDomain::Isaac, 1, 0x0058), ApiDomain::Isaac, "EntityPlayer", "AnimateHappy", kV1, 0,
      ThreadAffinity::ManagedCallback, ApiMaturity::Experimental},
     {MakeId(ApiDomain::Isaac, 1, 0x0059), ApiDomain::Isaac, "EntityPlayer", "AnimateSad", kV1, 0,

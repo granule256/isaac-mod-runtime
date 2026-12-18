@@ -3,6 +3,7 @@
 #include "infrastructure/memory/engine_field_access.hpp"
 #include "interfaces/lua/field_api.hpp"
 #include "interfaces/lua/isaac_api.hpp"
+#include "interfaces/lua/sprite_api.hpp"
 #include "lua_object_handles.hpp"
 #include "lua_runtime.hpp"
 #include "runtime_constants.hpp"
@@ -61,6 +62,15 @@ std::uintptr_t CurrentHud(lua_State* state) {
         luaL_error(state, "HUD is unavailable");
     }
     return game + kGameHudObjectOffset;
+}
+
+int GetHeartsSprite(lua_State* state) {
+    luaL_checkudata(state, 1, LuaRuntime::kHudMetatable);
+    // HUD initialization at 0x3A8FEC loads gfx/ui/ui_hearts.anm2 into this inline ANM2.
+    constexpr std::uintptr_t offset = 0xC4B78;
+    const auto hud = CurrentHud(state);
+    if (hud > UINTPTR_MAX - offset) return luaL_error(state, "HUD sprite is unavailable");
+    return PushEngineConfigSpriteHandle(state, engine_memory::AsObject(hud + offset));
 }
 
 int GetPlayerHud(lua_State* state) {
@@ -180,6 +190,7 @@ void RegisterRepentogonPlayerHudHearts(lua_State* state) {
     RegisterClass(state, kPlayerHud, hudMethods);
     RegisterClass(state, kPlayerHudHeart, heartMethods);
     AttachMethod(state, LuaRuntime::kHudMetatable, "GetPlayerHUD", GetPlayerHud);
+    AttachMethod(state, LuaRuntime::kHudMetatable, "GetHeartsSprite", GetHeartsSprite);
     AttachMethod(state, LuaRuntime::kEntityPlayerMetatable, "GetPlayerIndex", GetPlayerIndex);
 }
 

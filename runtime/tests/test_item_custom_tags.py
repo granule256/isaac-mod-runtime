@@ -20,6 +20,14 @@ int main(){
  tags=Find(ptr(nullItem));assert(tags&&tags->size()==2&&(*tags)[0]=="a"&&(*tags)[1]=="revive_effect");
  Put(other,0,1);Put(other,4,1);assert(!Find(ptr(other)));
  Put(other,4,910);Put(other,0xf0,std::uintptr_t{0x5678});
+ assert(Set(ptr(other),"revive chancerevive")&&g_Store->chanceRevives.size()==1);
+ assert(ChangeTag(ptr(other),"hiddenrevive",true)&&g_Store->chanceRevives.empty());
+ assert(ChangeTag(ptr(other),"hiddenrevive",true)&&Find(ptr(other))->size()==3);
+ assert(ChangeTag(ptr(other),"hiddenrevive",false)&&g_Store->chanceRevives.size()==1);
+ assert(ChangeTag(ptr(other),"Mixed Case",true)&&Find(ptr(other))->front()=="Mixed Case");
+ assert(Set(ptr(other),"revive chancerevive hiddenrevive")&&g_Store->chanceRevives.empty());
+ assert(Set(ptr(other),"reviveeffect chancerevive")&&g_Store->chanceRevives.begin()->second);
+ assert(Set(ptr(other),"")&&g_Store->chanceRevives.empty());
  const char name[]="customtags",value[]="Actual FinalID";Put(node,0x40,ptr(attr));Put(attr,0,ptr(const_cast<char*>(name)));Put(attr,8,ptr(const_cast<char*>(value)));Put(attr,0x10,std::size_t{10});
  assert(CaptureNode(ptr(other),ptr(node)));tags=Find(ptr(other));assert(tags&&tags->size()==2&&(*tags)[0]=="actual"&&(*tags)[1]=="finalid");
  Put(other,0xf0,std::uintptr_t{0x9999});assert(!Find(ptr(other)));Put(other,0xf0,std::uintptr_t{0x5678});

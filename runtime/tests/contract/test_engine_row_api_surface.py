@@ -64,7 +64,6 @@ DATA_ROW_SURFACE: dict[str, str] = {
     "EntityPlayer:AnimateSad": "Void0",
     "EntityPlayer:CanPickRedHearts": "Bool0",
     "EntityPlayer:EvaluateItems": "Void0",
-    "EntityPlayer:GetBlackHearts": "Int0",
     "EntityPlayer:GetCard": "Int1",
     "EntityPlayer:GetExtraLives": "Int0",
     "EntityPlayer:GetGlyphOfBalanceDrop": "Ref2U32Pair",

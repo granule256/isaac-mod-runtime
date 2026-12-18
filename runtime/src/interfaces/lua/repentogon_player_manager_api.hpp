@@ -7,6 +7,7 @@ extern "C" {
 }
 
 namespace isaac::runtime {
+int RepentogonPlayerManagerGetEsauJrState(lua_State* state);
 int RepentogonPlayerManagerGetPlayers(lua_State* state);
 int RepentogonPlayerManagerFirstCollectibleOwner(lua_State* state);
 int RepentogonPlayerManagerFirstTrinketOwner(lua_State* state);

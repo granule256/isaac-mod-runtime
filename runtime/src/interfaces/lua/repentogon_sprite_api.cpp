@@ -3,6 +3,8 @@
 #include "infrastructure/call/engine_call_access.hpp"
 #include "infrastructure/memory/engine_field_access.hpp"
 #include "interfaces/lua/class_metadata.hpp"
+#include "interfaces/lua/field_api.hpp"
+#include "interfaces/lua/isaac_api.hpp"
 #include "interfaces/lua/api100_strings.hpp"
 #include "program/xml_data_store.hpp"
 #include "interfaces/lua/color_api.hpp"
@@ -12,6 +14,7 @@
 #include "interfaces/lua/vector_api.hpp"
 #include "lua_object_handles.hpp"
 #include "lua_runtime.hpp"
+#include "lua_runtime_state.hpp"
 #include "runtime_constants.hpp"
 
 #include <array>
@@ -1231,6 +1234,35 @@ int RepentogonSpriteGetOverlayLayerFrameData(lua_State* state) {
     return PushLayerFrameDataView(state, sprite, kAnim2OverlayStateOffset);
 }
 
+int RepentogonIsCollectibleCostumeVisible(lua_State* state) {
+    RequireGameThread(state);
+#if defined(__SWITCH__)
+    const auto player = ResolveEngineReceiver(state, FieldReceipt::EntityPlayer, 1);
+    if (!player) return luaL_error(state, "EntityPlayer is unavailable");
+    const int id = static_cast<int>(luaL_checkinteger(state, 2));
+    const auto sprite = player + kEntitySpriteOffset;
+    const int count = ReadOrError<int>(state, sprite + kAnim2LayerCountOffset, "Sprite layer count");
+    lua_Integer layer{};
+    if (lua_type(state, 3) == LUA_TSTRING) {
+        const auto name = luaL_checkstring(state, 3);
+        const auto ptr = engine_memory::AddressOf(GetLayerNameNative(state, engine_memory::AsObject(sprite), name));
+        const auto base = ReadOrError<std::uintptr_t>(state, sprite + kAnim2LayerStatesOffset, "Sprite layers");
+        if (!base || ptr < base || (ptr-base)%kLayerStateReadableSize)
+            return luaL_error(state, "Invalid layer name %s", name);
+        layer = (ptr-base)/kLayerStateReadableSize;
+    } else layer = luaL_checkinteger(state, 3);
+    if (layer < 0 || layer >= count) return luaL_argerror(state, 3, "invalid layer ID");
+    constexpr std::array<std::uint8_t,16> guard{
+        0xfd,0x7b,0xbe,0xa9,0xf4,0x4f,0x01,0xa9,0xfd,0x03,0x00,0x91,0xc8,0x40,0x00,0xf0};
+    using Visible = bool(*)(const void*, int, int);
+    const auto visible = NativeEntry<Visible>(state, 0x291d10, guard, "EntityPlayer:IsCollectibleCostumeVisible");
+    lua_pushboolean(state, visible(engine_memory::AsObject(player), id, static_cast<int>(layer)));
+    return 1;
+#else
+    return luaL_error(state, "Costume visibility requires the native player");
+#endif
+}
+
 int RepentogonSpriteGetLayer(lua_State* state) {
     RequireGameThread(state);
     void* sprite = ResolveSpriteAt(state, 1, "Sprite:GetLayer");
@@ -1621,6 +1653,21 @@ int RepentogonAnimationLayerIsVisible(lua_State* state) {
     return 1;
 }
 
+// LayerState::Reset copies the two default texture wrap modes at 0x73E8.
+static int LayerWrap(lua_State* state, std::uintptr_t offset, bool write) {
+    RequireGameThread(state);
+    const auto field = engine_memory::AddressOf(ResolveLayerStateView(state, 1)) + offset;
+    if (write) {
+        WriteOrError(state, field, static_cast<int>(luaL_checkinteger(state, 2)), "layer wrap mode");
+        return 0;
+    }
+    lua_pushinteger(state, ReadOrError<int>(state, field, "layer wrap mode"));
+    return 1;
+}
+int RepentogonLayerGetWrapS(lua_State* s) { return LayerWrap(s, 0x30, false); }
+int RepentogonLayerSetWrapS(lua_State* s) { return LayerWrap(s, 0x30, true); }
+int RepentogonLayerGetWrapT(lua_State* s) { return LayerWrap(s, 0x34, false); }
+int RepentogonLayerSetWrapT(lua_State* s) { return LayerWrap(s, 0x34, true); }
 int RepentogonLayerStateGetPos(lua_State* state) {
     RequireGameThread(state);
     void* layer = ResolveLayerStateView(state, 1);
@@ -1732,6 +1779,21 @@ int RepentogonLayerStateGetSpritesheetPath(lua_State* state) {
     return 1;
 }
 
+int RepentogonIsaacGetCursorSprite(lua_State* state) {
+    // Switch lacks the PC manager cursor. Share one native Sprite for this VM
+    // so layer changes and animation state survive subsequent queries.
+    static char cursorKey;
+    if (lua_rawgetp(state, LUA_REGISTRYINDEX, &cursorKey) != LUA_TNIL) return 1;
+    lua_settop(state, 0);
+    lua_pushliteral(state, "gfx/ui/cursor.anm2");
+    if (CreateSpriteHandle(state) != 2 || !lua_toboolean(state, -1))
+        return luaL_error(state, "Cursor sprite could not be loaded");
+    lua_pop(state, 1); // Sprite(path) returns the handle followed by the load status.
+    lua_pushvalue(state, -1);
+    lua_rawsetp(state, LUA_REGISTRYINDEX, &cursorKey);
+    return 1;
+}
+
 int RepentogonLayerStateGetDefaultSpritesheetPath(lua_State* state) {
     RequireGameThread(state);
     void* layer = ResolveLayerStateView(state, 1);
@@ -1810,6 +1872,124 @@ int RepentogonBlendModeGetFlag4(lua_State* state) {
     return BlendFlag(state, kBlendModeFlag4Offset);
 }
 
+#if defined(__SWITCH__)
+namespace {
+constexpr char kBeam[] = "IsaacRuntime.Beam";
+struct BeamPoint {
+    LuaRuntime::VectorHandle pos;
+    float coordinate, width;
+    EngineColorMod color;
+};
+struct Beam {
+    alignas(8) std::byte sprite[kSpriteObjectSize];
+    alignas(8) std::byte renderer[40];
+    void (*destroySprite)(void*);
+    void (*destroyRenderer)(void*);
+    BeamPoint* points;
+    std::size_t count, capacity;
+    int layer;
+    bool overlay, flag;
+};
+Beam* CheckBeam(lua_State* state) {
+    RequireGameThread(state);
+    auto* beam = static_cast<Beam*>(luaL_checkudata(state, 1, kBeam));
+    if (!beam->destroySprite) luaL_error(state, "Beam has been released");
+    return beam;
+}
+int CollectBeam(lua_State* state) {
+    auto* beam = static_cast<Beam*>(luaL_checkudata(state, 1, kBeam));
+    if (beam->destroyRenderer) beam->destroyRenderer(beam->renderer);
+    if (beam->destroySprite) beam->destroySprite(beam->sprite);
+    beam->destroyRenderer = nullptr;
+    beam->destroySprite = nullptr;
+    return 0;
+}
+int CreateBeam(lua_State* state) {
+    RequireGameThread(state);
+    auto* sprite = ResolveSpriteAt(state, 1, "Beam");
+    luaL_checktype(state, 3, LUA_TBOOLEAN);
+    luaL_checktype(state, 4, LUA_TBOOLEAN);
+    const auto source = engine_memory::AddressOf(sprite);
+    const int count = ReadOrError<int>(state, source + kAnim2LayerCountOffset, "layer count");
+    lua_Integer layer{};
+    if (lua_type(state, 2) == LUA_TSTRING) {
+        auto* found = GetLayerNameNative(state, sprite, lua_tostring(state, 2));
+        const auto base = ReadOrError<std::uintptr_t>(state, source + kAnim2LayerStatesOffset, "layers");
+        const auto ptr = engine_memory::AddressOf(found);
+        if (!base || ptr < base || (ptr-base)%kLayerStateReadableSize)
+            return luaL_argerror(state, 2, "unknown beam layer");
+        layer = (ptr-base)/kLayerStateReadableSize;
+    } else layer = luaL_checkinteger(state, 2);
+    if (layer < 0 || layer >= count) return luaL_argerror(state, 2, "invalid beam layer");
+    const auto copy = NativeEntry<void(*)(void*,const void*)>(state,0x6778,
+        {0xfd,0x7b,0xbb,0xa9,0xfa,0x67,0x01,0xa9,0xfd,0x03,0x00,0x91,0xf8,0x5f,0x02,0xa9},"Beam sprite copy");
+    const auto destroy = LuaRuntime::SpriteDestructorThunk();
+    if (!destroy) return luaL_error(state, "Beam sprite unavailable");
+    auto* b = static_cast<Beam*>(lua_newuserdata(state, sizeof(Beam)));
+    *b = {};
+    luaL_setmetatable(state, kBeam);
+    b->layer = static_cast<int>(layer);
+    b->overlay = lua_toboolean(state, 3);
+    b->flag = lua_toboolean(state, 4);
+    copy(b->sprite, sprite);
+    b->destroySprite = destroy;
+    const auto target = engine_memory::AddressOf(GetLayerIntNative(state, b->sprite, b->layer));
+    if (!target) return luaL_error(state, "Beam layer unavailable");
+    WriteOrError(state,target+0x30,0,"beam horizontal wrap");
+    WriteOrError(state,target+0x34,1,"beam vertical wrap");
+    return 1;
+}
+int BeamAdd(lua_State* state) {
+    auto* b = CheckBeam(state);
+    BeamPoint p{*RequireVectorArgument(state,2),static_cast<float>(luaL_optnumber(state,3,0)),
+        static_cast<float>(luaL_optnumber(state,4,1)),DefaultEngineColorMod()};
+    if (!lua_isnoneornil(state,5)) p.color = EngineColorModFromHandle(*RequireColorArgument(state,5));
+    if (b->count == b->capacity) {
+        if (b->capacity >= 65536) return luaL_error(state, "Beam point budget exceeded");
+        const auto capacity = b->capacity ? b->capacity*2 : 8;
+        auto* points = static_cast<BeamPoint*>(lua_newuserdata(state, capacity*sizeof(BeamPoint)));
+        if (b->count) std::memcpy(points,b->points,b->count*sizeof(BeamPoint));
+        lua_setuservalue(state,1);
+        b->points = points;
+        b->capacity = capacity;
+    }
+    b->points[b->count++] = p;
+    return 0;
+}
+int BeamRender(lua_State* state) {
+    auto* b = CheckBeam(state);
+    const bool clear = lua_isnoneornil(state,2) || lua_toboolean(state,2);
+    if (b->count < 2) {
+        if (clear) b->count = 0;
+        return luaL_error(state,"Beam requires at least two points");
+    }
+    // The renderer allocates its vertex buffer only on the first real draw.
+    if (!b->destroyRenderer) {
+        const auto ctor = NativeEntry<void(*)(void*)>(state,0x2cf18,
+            {0xfd,0x7b,0xbe,0xa9,0xf4,0x4f,0x01,0xa9,0xfd,0x03,0x00,0x91,0x14,0x00,0x91,0x52},"Beam ctor");
+        const auto dtor = NativeEntry<void(*)(void*)>(state,0x2cf54,
+            {0xe8,0x03,0x00,0xaa,0x00,0x08,0x40,0xf9,0x60,0x00,0x00,0xb4,0x00,0x0d,0x00,0xf9},"Beam dtor");
+        ctor(b->renderer);
+        b->destroyRenderer = dtor;
+    }
+    const auto begin = NativeEntry<void(*)(void*,const void*,int,bool,bool)>(state,0x2cf6c,
+        {0x68,0x00,0x00,0x12,0x08,0x30,0x00,0x39,0x08,0x08,0x40,0xf9,0x89,0x00,0x00,0x12},"Beam begin");
+    const auto add = NativeEntry<void(*)(void*,const LuaRuntime::VectorHandle*,float,float,const EngineColorMod*)>(
+        state,0x2d090,{0xff,0x03,0x03,0xd1,0xfd,0x7b,0x06,0xa9,0xfd,0x83,0x01,0x91,0xfb,0x3b,0x00,0xf9},"Beam add");
+    const auto end = NativeEntry<void(*)(void*)>(state,0x2d2e4,
+        {0xff,0xc3,0x07,0xd1,0xec,0xb3,0x00,0xfd,0xeb,0x2b,0x17,0x6d,0xe9,0x23,0x18,0x6d},"Beam end");
+    begin(b->renderer,b->sprite,b->layer,b->overlay,b->flag);
+    for (std::size_t i=0; i<b->count; ++i) {
+        const auto& p = b->points[i];
+        add(b->renderer,&p.pos,p.width,p.coordinate,&p.color);
+    }
+    end(b->renderer);
+    if (clear) b->count = 0;
+    return 0;
+}
+}
+#endif
+
 int RegisterRepentogonSpriteViews(lua_State* state) {
     if (state == nullptr) {
         return 0;
@@ -1821,6 +2001,16 @@ int RegisterRepentogonSpriteViews(lua_State* state) {
     RegisterMethodClass(state, "NullFrame", kNullFrameMetatable, "NullFrame");
     RegisterMethodClass(state, "LayerState", kLayerStateMetatable, "LayerState");
     RegisterBlendMode(state);
+#if defined(__SWITCH__)
+    luaL_newmetatable(state,kBeam);
+    lua_pushcfunction(state,CollectBeam); lua_setfield(state,-2,"__gc");
+    lua_newtable(state);
+    lua_pushcfunction(state,BeamAdd); lua_setfield(state,-2,"Add");
+    lua_pushcfunction(state,BeamRender); lua_setfield(state,-2,"Render");
+    lua_setfield(state,-2,"__index");
+    lua_pop(state,1);
+    lua_pushcfunction(state,CreateBeam); lua_setglobal(state,"Beam");
+#endif
 
     PromoteSpriteClassTable(state);
     static_cast<void>(AttachMethodsToMetatable(

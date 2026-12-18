@@ -10,6 +10,7 @@ extern "C" {
 }
 
 namespace isaac::runtime {
+void RegisterFontRenderSettings(lua_State* state);
 
 // The `Font` family (`KAGE::Graphics::Font`, PC Lua's `Font` type).
 //

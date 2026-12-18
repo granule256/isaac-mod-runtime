@@ -44,6 +44,34 @@ static void Notify(const Notification& event) {
 }
 static const Port port{Changed,Evaluate,Notify};
 int main() {
+    Add(1, false, 20, 2, "room", -1, false, {});
+    Add(1, false, 20, 1, "floor", -1, false, {});
+    Add(1, true, 35, 1, "room", 30, false, {});
+    ClearGroup(1, "room", {});
+    assert(Count(1, 20)==1 && TrinketCount(1,35)==0);
+    Reset();
+    BeginReworks();
+    g_ReworkedTrinkets[156] = true;
+    g_ReworkedCollectibles[501] = true;
+    assert(HiddenFromEngine(1,false,501,true));
+    assert(HiddenFromEngine(1,true,156,false));
+    g_LuaTrinketQuery = {1,156};
+    assert(!HiddenFromEngine(1,true,156,false));
+    SetBlocked(1,true,156|0x8000,true);
+    SetBlocked(1,true,156,true);
+    assert(HiddenFromEngine(1,true,156,false) && !Blocked(2,true,156));
+    assert(!HiddenFromEngine(1,true,156,true));
+    SetBlocked(1,true,156,false);
+    assert(!Blocked(1,true,156));
+    g_LuaTrinketQuery = {};
+    SetBlocked(1,false,733,true);
+    assert(Blocked(1,false,733) && !Blocked(1,true,733));
+    ResetPlayer(1);
+    assert(!Blocked(1,false,733) && Reworked(false,501));
+    Reset();
+    assert(Reworked(true,156));
+    BeginReworks();
+    assert(!Reworked(true,156) && !Reworked(false,501));
     Add(1,false,20,2,"a",-1,true,port);
     assert(Count(1,20)==2 && GroupCount(1,false,20,"a")==2);
     assert(events.size()==1 && events.back().id==1054 && events.back().amount==2);

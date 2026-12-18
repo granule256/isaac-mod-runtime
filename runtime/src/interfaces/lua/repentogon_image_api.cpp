@@ -52,6 +52,24 @@ int RepentogonImageGetWidth(lua_State* state) {
 int RepentogonImageGetHeight(lua_State* state) {
     lua_pushinteger(state,RepentogonImageDimension(state,1,true));return 1;
 }
+int RepentogonRendererCreateImage(lua_State* state) {
+    if(!LuaRuntime::IsOnGameThread())return luaL_error(state,"Renderer.CreateImage requires the game thread");
+    const auto width=luaL_checkinteger(state,1),height=luaL_checkinteger(state,2);
+    const auto* name=luaL_checkstring(state,3);
+    if(width<0||height<0||width>4096||height>4096||width*height>4194304)
+        return luaL_error(state,"Invalid image dimensions");
+    const auto port=g_RepentogonImageNativePort;
+    if(!port.ready||!port.create||!port.dimension||!port.release||!port.ready())
+        return luaL_error(state,"Renderer.CreateImage native support is unavailable");
+    const auto* key=lua_pushfstring(state,"%s.procedural",name);
+    auto* image=static_cast<Image*>(lua_newuserdata(state,sizeof(Image)));
+    *image={};image->port=port;luaL_setmetatable(state,kImageMeta);
+    if(!port.create(static_cast<unsigned>(width),static_cast<unsigned>(height),key,&image->reference)||
+       !image->reference.pointer) {
+        Close(*image);return luaL_error(state,"Unable to create Image");
+    }
+    return 1;
+}
 int RepentogonRendererLoadImage(lua_State* state) {
     if(!LuaRuntime::IsOnGameThread())return luaL_error(state,"Renderer.LoadImage requires the game thread");
     const auto* path=luaL_checkstring(state,1);
@@ -82,7 +100,10 @@ void RegisterRepentogonImageApi(lua_State* state) {
     Add(state,"__gc",Collect);lua_pop(state,1);
     lua_getglobal(state,"Renderer");
     if(!lua_istable(state,-1)){lua_pop(state,1);lua_newtable(state);}
-    if(AttachRepentogonOwnerMethods(state,"Renderer")==0)Add(state,"LoadImage",RepentogonRendererLoadImage);
+    if(AttachRepentogonOwnerMethods(state,"Renderer")==0) {
+        Add(state,"LoadImage",RepentogonRendererLoadImage);
+        Add(state,"CreateImage",RepentogonRendererCreateImage);
+    }
     lua_setglobal(state,"Renderer");
 }
 }

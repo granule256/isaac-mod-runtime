@@ -2002,6 +2002,10 @@ void RegisterGameApi(lua_State* state) {
     // 方法表作为闭包的上值 1 带进去，认不出的键原样落回它。
     lua_pushcclosure(state, isaac::runtime::GameIndex, 1);
     lua_setfield(state, -2, "__index");
+    lua_newtable(state);
+    lua_pushcfunction(state, isaac::runtime::GameChallengeSetter);
+    lua_setfield(state, -2, "Challenge");
+    lua_setfield(state, -2, "__propset");
     // 与 `Level` 同理（同一个实现）。2026-10-26（BUG-014）更正：此前这里只是
     // "**接受并忽略**"，注释举的例子（`Game().TimeCounter = Game().TimeCounter + addTime`）
     // 其实一直没生效 —— 真机 TimeMachine 的计时补偿就是这么丢的。现在 `TimeCounter` 已是
@@ -7562,6 +7566,28 @@ CollisionOverride DispatchPreEntityCollision(std::uint32_t callbackId, std::uint
     invoker.arguments.AddEntity(entity);
     invoker.arguments.AddEntity(collider);
     invoker.arguments.AddBoolean(low);
+    std::optional<CollisionOverride> tableResult;
+    if (isaac::runtime::g_ExtendedCallbackDelivery) {
+        invoker.extendedContext = &tableResult;
+        invoker.extendedReturn = [](lua_State* state, void* context) {
+            if (!lua_istable(state, -1)) return;
+            // A table terminates the listener chain, but only an explicit
+            // SkipCollisionEffects suppresses the native pickup/collision.
+            lua_pushliteral(state, "SkipCollisionEffects");
+            lua_rawget(state, -2);
+            const bool skip = lua_isboolean(state, -1) && lua_toboolean(state, -1);
+            lua_pop(state, 1);
+            lua_pushliteral(state, "Collide");
+            lua_rawget(state, -2);
+            const bool specified = lua_isboolean(state, -1);
+            const bool collide = !specified || lua_toboolean(state, -1);
+            lua_pop(state, 1);
+            auto& result = *static_cast<std::optional<CollisionOverride>*>(context);
+            if (skip) result = collide ? CollisionOverride::Collide : CollisionOverride::Ignore;
+            else if (!specified) result = CollisionOverride::Continue;
+            else result = collide ? CollisionOverride::CollideAfterEffects : CollisionOverride::IgnoreAfterEffects;
+        };
+    }
     isaac::runtime::CallbackDispatcher dispatcher{g_CallbackRegistry, invoker};
     const isaac::runtime::CallbackDispatchOutcome outcome =
         dispatcher.DispatchModifying(callbackId,
@@ -7569,6 +7595,7 @@ CollisionOverride DispatchPreEntityCollision(std::uint32_t callbackId, std::uint
                                      static_cast<std::int64_t>(filter));
     // PC 的三态里 `true`（忽略碰撞）与 `false`（算碰撞但不执行内部代码）**都不执行**内部代码，
     // 只有 `nil` 才照常执行 ⇒ 判据是"**非 nil**"而不是"真值"。
+    if (tableResult) return *tableResult;
     return !outcome.anyNonNil ? CollisionOverride::Continue :
            outcome.anyTruthy ? CollisionOverride::Ignore : CollisionOverride::Collide;
 }
@@ -7576,8 +7603,8 @@ CollisionOverride DispatchPreEntityCollision(std::uint32_t callbackId, std::uint
 // 历史布尔接口仅表示是否跳过原生内部代码；实际入口中继必须使用上面的三态。
 bool DispatchPrePickupCollision(std::uintptr_t pickup, std::uintptr_t collider, bool low,
                                 std::int32_t pickupVariant) {
-    return DispatchPreEntityCollision(isaac::runtime::kCallbackPrePickupCollision, pickup,
-        collider, low, pickupVariant) != CollisionOverride::Continue;
+    return SkipCollisionEffects(DispatchPreEntityCollision(
+        isaac::runtime::kCallbackPrePickupCollision, pickup, collider, low, pickupVariant));
 }
 
 static void DispatchProjectileNativeEvent(std::uint32_t id, std::uintptr_t projectile) {
@@ -8923,6 +8950,44 @@ void DispatchPostPickupSelection(std::uintptr_t pickup,std::uint32_t* variant,st
 }
 
 namespace LuaRuntime {
+// The registry owns the predicates; a VM reset cannot carry a Lua reference
+// into the next mod session. Lua queries and the native card pool share it.
+static char s_CardConditions;
+void PushCardCondition(lua_State* state, std::uintptr_t card) {
+    if (lua_rawgetp(state, LUA_REGISTRYINDEX, &s_CardConditions) == LUA_TNIL) return;
+    lua_rawgetp(state, -1, reinterpret_cast<const void*>(card));
+    lua_remove(state, -2);
+}
+void SetCardCondition(lua_State* state, std::uintptr_t card, int index) {
+    if (lua_rawgetp(state, LUA_REGISTRYINDEX, &s_CardConditions) == LUA_TNIL) {
+        lua_pop(state, 1);
+        if (!index) return;
+        lua_newtable(state);
+        lua_pushvalue(state, -1);
+        lua_rawsetp(state, LUA_REGISTRYINDEX, &s_CardConditions);
+    }
+    if (index) lua_pushvalue(state, index);
+    else lua_pushnil(state);
+    lua_rawsetp(state, -2, reinterpret_cast<const void*>(card));
+    lua_pop(state, 1);
+}
+bool CardConditionAllows(lua_State* state, std::uintptr_t card) noexcept {
+    if (!state) {
+        if (!IsOnGameThread() || !IsReady()) return true;
+        state = g_LuaState;
+    }
+    if (!state || !lua_checkstack(state, 3)) return false;
+    const int top = lua_gettop(state);
+    PushCardCondition(state, card);
+    bool available = true;
+    if (lua_isfunction(state, -1)) {
+        if (lua_pcall(state, 0, 1, 0) != LUA_OK) ReportCallbackError(state);
+        else available = lua_isboolean(state, -1) && lua_toboolean(state, -1);
+    }
+    lua_settop(state, top);
+    return available;
+}
+
 bool CanDispatchGetCard() noexcept {
     return IsOnGameThread() && IsReady() && g_LuaState!=nullptr &&
         isaac::runtime::BuiltinCallbackEnabled(isaac::runtime::kCallbackGetCard);

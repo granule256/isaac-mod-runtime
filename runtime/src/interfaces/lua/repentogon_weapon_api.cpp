@@ -26,7 +26,8 @@ struct WeaponHandle {
 }
 
 struct WeaponCallbackAccess {
-    static int GetCharge(lua_State* state) {
+    template<class T, std::uintptr_t Offset>
+    static int Get(lua_State* state) {
         const auto* handle = static_cast<const WeaponHandle*>(
             luaL_checkudata(state, 1, kMetatable));
         if (!LuaRuntime::IsOnGameThread())
@@ -38,15 +39,16 @@ struct WeaponCallbackAccess {
             return luaL_error(state, "Weapon is no longer available");
         std::uintptr_t owner{};
         int type{};
-        float charge{};
+        T value{};
         const auto read = engine_memory::EngineMemoryReadable;
         if (!engine_memory::ReadField(scope->weapon, kOwnerOffset, &owner, read) ||
             owner != scope->owner ||
             !engine_memory::ReadField(scope->weapon, kTypeOffset, &type, read) ||
             type != scope->type ||
-            !engine_memory::ReadField(scope->weapon, kChargeOffset, &charge, read))
+            !engine_memory::ReadField(scope->weapon, Offset, &value, read))
             return luaL_error(state, "Weapon is no longer available");
-        lua_pushnumber(state, charge);
+        if constexpr (Offset == kTypeOffset || Offset == 0x3c) lua_pushinteger(state, value);
+        else lua_pushnumber(state, value);
         return 1;
     }
 };
@@ -76,8 +78,14 @@ void RegisterRepentogonWeaponApi(lua_State* state) {
     if (luaL_newmetatable(state, kMetatable)) {
         lua_pushvalue(state, -1);
         lua_setfield(state, -2, "__index");
-        lua_pushcfunction(state, &WeaponCallbackAccess::GetCharge);
+        lua_pushcfunction(state, (&WeaponCallbackAccess::Get<float,kChargeOffset>));
         lua_setfield(state, -2, "GetCharge");
+        lua_pushcfunction(state, (&WeaponCallbackAccess::Get<int,kTypeOffset>));
+        lua_setfield(state, -2, "GetWeaponType");
+        lua_pushcfunction(state, (&WeaponCallbackAccess::Get<std::uint32_t,0x3c>));
+        lua_setfield(state, -2, "GetModifiers");
+        lua_pushcfunction(state, (&WeaponCallbackAccess::Get<float,0x1c>));
+        lua_setfield(state, -2, "GetMaxFireDelay");
         lua_pushliteral(state, "Weapon");
         lua_setfield(state, -2, "__name");
     }

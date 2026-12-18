@@ -465,13 +465,6 @@ inline constexpr std::uint32_t kEntityPlayerAnimateHappyEntryWord = 0xA9BD7BFDU;
 inline constexpr std::uintptr_t kEntityPlayerAnimateSadOffset = 0x2F6D2C;
 inline constexpr std::uint32_t kEntityPlayerAnimateSadEntryWord = 0xA9BD7BFDU;
 
-// `Entity_Player::GetNumBlackHearts()`（const，`0x27FF84`）。
-// PC 的 Lua 名字是 `EntityPlayer:GetBlackHearts()`，而引擎里的符号叫 `GetNumBlackHearts`
-// （同族 `GetNumCoins`/`GetNumKeys` 都是这个名字形状）。GoodTrip 在传送前的体力判断里连调两次
-// （`scripts/trip.lua:111`/`116`）⇒ 缺它同样是"方法不存在"，整条回调被打断。
-inline constexpr uintptr_t kEntityPlayerGetNumBlackHeartsOffset = 0x27FF84;
-inline constexpr std::uint32_t kEntityPlayerGetNumBlackHeartsEntryWord = 0xB956C40AU;
-
 // `Game::ChangeRoom(int, int)`（`0x353FE0`）。GoodTrip 的传送主路径（`scripts/trip.lua:150` 起
 // 共 6 处）就是 `Game():ChangeRoom(目标格, -1)`；第二参 `-1` 表示"按当前维度"。
 inline constexpr uintptr_t kGameChangeRoomOffset = 0x353FE0;
@@ -968,6 +961,8 @@ inline constexpr uintptr_t kEntityPlayerBloodChargeOffset = 0x247C;
 inline constexpr uintptr_t kEntityPlayerControllerIndexOffset = 0x19EC;    // u32
 inline constexpr uintptr_t kEntityPlayerRedHeartContainersOffset = 0x16B8;  // u32（半心单位）
 inline constexpr uintptr_t kEntityPlayerSoulHeartsOffset = 0x16C4;          // u32（半心单位）
+// IsBlackHeart at 0x27FEA0 tests bit (halfHeartIndex - 1) / 2 in this word.
+inline constexpr uintptr_t kEntityPlayerBlackHeartMaskOffset = 0x16C8;
 inline constexpr uintptr_t kEntityPlayerBoneHeartsOffset = 0x2450;          // u32
 inline constexpr uintptr_t kEntityPlayerBrokenHeartsOffset = 0x2470;        // u32
 inline constexpr std::uint64_t kEntityPlayerBoneHeartlessTypeMask = 0x11883021410ULL;

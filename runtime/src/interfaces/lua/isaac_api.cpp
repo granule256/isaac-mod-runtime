@@ -3157,6 +3157,17 @@ int IndexEntity(lua_State* state, EntityView view) {
     }
     const bool checkedReceiver = handle != nullptr;
     if (!checkedReceiver) {
+        // Class wrappers can ask the original index for a method before any player exists.
+        if (lua_istable(state, 1) && lua_type(state, 2) == LUA_TSTRING) {
+            luaL_getmetatable(state, metatable);
+            const bool classLookup = lua_rawequal(state, 1, -1);
+            lua_pop(state, 1);
+            if (classLookup) {
+                lua_pushvalue(state, 2);
+                lua_rawget(state, 1);
+                return 1;
+            }
+        }
         handle = view == EntityView::Base
             ? CheckEntityHandle(state, 1)
             : static_cast<EntityHandle*>(luaL_checkudata(state, 1, metatable));
@@ -4527,7 +4538,8 @@ int EntityPlayerHasCollectible(lua_State* state) {
         lua_pushboolean(state, 0);
         return 1;
     }
-    const bool collected = CallEntityPlayerHasCollectible(
+    const bool collected = (ignoreModifiers || !innate_collectibles::Blocked(entity, false, requested)) &&
+        CallEntityPlayerHasCollectible(
         method, entity, static_cast<std::uint32_t>(requested), ignoreModifiers);
     lua_pushboolean(state, collected ? 1 : 0);
     return 1;
@@ -5261,6 +5273,10 @@ int EntityPlayerGetCollectibleNum(lua_State* state) {
         PushZero(state);
         return 1;
     }
+    if (!lua_toboolean(state, 3) && innate_collectibles::Blocked(entity, false, collectibleId)) {
+        PushZero(state);
+        return 1;
+    }
     lua_pushinteger(state, ReadPlayerCollectibleCount(
         entity, static_cast<std::uint32_t>(collectibleId), lua_toboolean(state, 3)));
     return 1;
@@ -5300,7 +5316,10 @@ int EntityPlayerGetTrinketMultiplier(lua_State* state) {
     const double floats[8] = {};
     std::uint64_t result = 0;
     double floatResult = 0;
+    const auto prior = innate_collectibles::g_LuaTrinketQuery;
+    innate_collectibles::g_LuaTrinketQuery = {entity, static_cast<int>(trinketId)};
     EngineCallTrampoline(method, integers, floats, &result, &floatResult);
+    innate_collectibles::g_LuaTrinketQuery = prior;
     lua_pushinteger(state, static_cast<std::int32_t>(result));
     return 1;
 }
@@ -5960,7 +5979,10 @@ int EntityPlayerHasTrinket(lua_State* state) {
     double floats[8] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
     std::uint64_t integerResult = 0;
     double floatResult = 0.0;
+    const auto prior = innate_collectibles::g_LuaTrinketQuery;
+    innate_collectibles::g_LuaTrinketQuery = {entity, static_cast<int>(trinketId)};
     EngineCallTrampoline(method, integers, floats, &integerResult, &floatResult);
+    innate_collectibles::g_LuaTrinketQuery = prior;
     lua_pushboolean(state, integerResult != 0 ? 1 : 0);
     return 1;
 }
@@ -7070,7 +7092,8 @@ int ItemConfigItemIsAvailable(lua_State* state) {
     // 不再用一个 `kind` 整数在两条签名之间选（那个写法静态核不到 ABI，见 `CallItemIsAvailable` 上方注释）。
     if (handle->beginOffset == kItemConfigCardBeginOffset) {
         const std::uintptr_t method = CardIsAvailableMethod();
-        lua_pushboolean(state, method != 0 && CallCardIsAvailable(method, entry) ? 1 : 0);
+        lua_pushboolean(state, method != 0 && CallCardIsAvailable(method, entry) &&
+            (!RepentogonEnvironmentActive() || LuaRuntime::CardConditionAllows(state, entry)));
         return 1;
     }
     if (handle->beginOffset == kItemConfigPillEffectBeginOffset) {
@@ -8763,6 +8786,9 @@ constexpr FieldApiRow kFieldApis[] = {
      FieldReceipt::EntityPlayer, 1},
     // `EntityPlayer:GetSoulHearts()`：`+0x16C4`，半心为单位（PC 文档：1 单位 = 半颗心）。
     {0x0E010021, kEntityPlayerSoulHeartsOffset, 0, FieldKind::U32, FieldMissing::Zero,
+     FieldReceipt::EntityPlayer, 0xFF},
+    // GetBlackHearts returns the occupied positions, not their population count.
+    {0x0E01005A, kEntityPlayerBlackHeartMaskOffset, 0, FieldKind::U32, FieldMissing::Zero,
      FieldReceipt::EntityPlayer, 0xFF},
     // `EntityPlayer:GetBrokenHearts()`：`+0x2470`。PC 文档明确它**不**翻倍。
     {0x0E010022, kEntityPlayerBrokenHeartsOffset, 0, FieldKind::U32, FieldMissing::Zero,
@@ -11105,7 +11131,7 @@ int EntityPlayerCheckFamiliar(lua_State* state) {
     // 第 5 个（可选）`FamiliarSubType`：PC 缺省 `-1`（不是 0 —— 引擎拿符号位分支，
     // 见 `runtime_constants.hpp` 段 ⇒ 省略时必须真的是 -1）。
     lua_Integer subType = -1;
-    if (top >= 6) {
+    if (top >= 6 && !lua_isnil(state, 6)) {
         if (!isaac::runtime::IsIntegerArgument(state, 6)) {
             return luaL_error(state, "EntityPlayer:CheckFamiliar expects an integer sub type");
         }
@@ -12888,9 +12914,6 @@ constexpr EngineMethodRow kEntityPlayerEngineRows[] = {
      FieldReceipt::EntityPlayer, EngineCallShape::Void0, 0, 0xFF},
     {0x0E010059, kEntityPlayerAnimateSadOffset, kEntityPlayerAnimateSadEntryWord,
      FieldReceipt::EntityPlayer, EngineCallShape::Void0, 0, 0xFF},
-    // 0x005A `GetBlackHearts()`（PC 名字）→ 引擎符号 `GetNumBlackHearts()`（const）
-    {0x0E01005A, kEntityPlayerGetNumBlackHeartsOffset, kEntityPlayerGetNumBlackHeartsEntryWord,
-     FieldReceipt::EntityPlayer, EngineCallShape::Int0, 0, 0xFF},
     // 0x005B `AddNullCostume(int NullId)`（，The Specialist for Good Items 的舞蹈段落要用）；
     // 引擎符号 `Entity_Player::AddNullCostume(ItemConfig::eNullItemID)` @ `0x291BBC`。
     // ABI 是 `void(this, i32)` ⇒ 复用 `Void1` 的寄存器形状；但起换成 `VoidNullId1`：
@@ -13057,8 +13080,8 @@ constexpr EngineMethodRow kEntityPlayerEngineRows[] = {
     {0x0E0100E8, kEntityPlayerDischargeActiveItemOffset, kEntityPlayerDischargeActiveItemEntryWord,
      FieldReceipt::EntityPlayer, EngineCallShape::VoidIntBoolOpt2, 2, 0xFF},
 };
-static_assert(RowCount(kEntityPlayerEngineRows) == 35,
-              "行数与 id 段（0x0056~0x005C + 批次 177 的 0x0030/0x0031/0x0040/0x004B/0x004C "
+static_assert(RowCount(kEntityPlayerEngineRows) == 34,
+              "行数与 id 段（0x0056~0x0059、0x005B~0x005C + 批次 177 的 0x0030/0x0031/0x0040/0x004B/0x004C "
               "+ 批次 184 的 0x0042 + 批次 252 的 0x0084 + 批次 254 的 0x0085~0x0087 "
               "+ 批次 288 的 0x00C8 + 批次 335 的 0x00E7/0x00E8）要一起改");
 
@@ -13772,6 +13795,8 @@ void RegisterViewMetatables(lua_State* state) {
     lua_pushcfunction(state, TemporaryEffectsIndex);
     lua_setfield(state, -2, "__index");
     lua_pop(state, 1);
+    PublishNativeClass(state, "TemporaryEffects", kTemporaryEffectsMetatable);
+    innate_collectibles::BeginReworks();
 
     luaL_newmetatable(state, kTemporaryEffectMetatable);
     if(!RegisterNativeObjectIdentity(state,-1,TemporaryEffectIdentity))
@@ -14155,7 +14180,65 @@ void ReevaluateInitialFlight(std::uintptr_t player) noexcept {
         EvaluateInnate(player);
 }
 
+namespace {
+int ReworkItem(lua_State* state, bool trinket) {
+    using namespace innate_collectibles;
+    const auto id = luaL_checkinteger(state, 1);
+    const auto limit = trinket ? g_ReworkedTrinkets.size() : g_ReworkedCollectibles.size();
+    if (id <= 0 || static_cast<std::size_t>(id) >= limit)
+        return luaL_argerror(state, 1, trinket ? "invalid TrinketType" : "invalid CollectibleType");
+    if (!g_ReworksSealed) {
+        if (trinket) g_ReworkedTrinkets[id] = true;
+        else if (id != 619) g_ReworkedCollectibles[id] = true; // Birthright is per character.
+    }
+    return 0;
+}
+enum class BlockAction { Query, Block, Unblock };
+int ItemBlock(lua_State* state, bool trinket, BlockAction action) {
+    const auto player = InnatePlayer(state);
+    const int id = static_cast<int>(luaL_checkinteger(state, 2)) & (trinket ? 0x7fff : -1);
+    const bool blocked = innate_collectibles::Blocked(player, trinket, id);
+    if (action == BlockAction::Query) {
+        lua_pushboolean(state, blocked);
+        return 1;
+    }
+    const auto item = InnateItem(id, trinket);
+    if (!item || !id) return luaL_argerror(state, 2, "invalid item id");
+    const bool block = action == BlockAction::Block;
+    if (block == blocked) return 0;
+    if (!block) innate_collectibles::SetBlocked(player, trinket, id, false);
+    // A reworked item is already hidden from native effects, even when unblocked.
+    const bool owned = !innate_collectibles::Reworked(trinket, id) &&
+        (trinket ? HasInnateTrinketCostume(player, id)
+                 : ReadPlayerCollectibleCount(player, id, false) > 0);
+    if (block) innate_collectibles::SetBlocked(player, trinket, id, true);
+    if (!owned) return 0;
+    std::uint32_t flags{}, pending{};
+    if (ReadEngine(item + kItemConfigItemCacheFlagsOffset, &flags) &&
+        ReadEntityPlayerCacheFlags(player, &pending)) {
+        static_cast<void>(engine_memory::WriteField(player, kEntityPlayerCacheFlagsOffset,
+            pending | flags, engine_memory::EngineMemoryWritable));
+        static_cast<void>(custom_cache::TriggerItemCustomCacheForPlayer(player,
+            trinket ? custom_cache::ItemKind::Trinket : custom_cache::ItemKind::Collectible, id, false));
+        EvaluateInnate(player);
+    }
+    return 0;
+}
+} // namespace
 void SetInnateTriggerPort(InnateTriggerPort port) noexcept { g_InnateTriggerPort = port; }
+int RepentogonIsaacReworkCollectible(lua_State* state) { return ReworkItem(state, false); }
+int RepentogonEntityPlayerBlockCollectible(lua_State* state) { return ItemBlock(state, false, BlockAction::Block); }
+int RepentogonEntityPlayerUnblockCollectible(lua_State* state) { return ItemBlock(state, false, BlockAction::Unblock); }
+int RepentogonEntityPlayerIsCollectibleBlocked(lua_State* state) { return ItemBlock(state, false, BlockAction::Query); }
+int RepentogonIsaacReworkTrinket(lua_State* state) { return ReworkItem(state, true); }
+int RepentogonEntityPlayerBlockTrinket(lua_State* state) { return ItemBlock(state, true, BlockAction::Block); }
+int RepentogonEntityPlayerUnblockTrinket(lua_State* state) { return ItemBlock(state, true, BlockAction::Unblock); }
+int RepentogonEntityPlayerIsTrinketBlocked(lua_State* state) { return ItemBlock(state, true, BlockAction::Query); }
+int RepentogonClearInnateItemGroup(lua_State* state) {
+    const auto player = InnatePlayer(state);
+    innate_collectibles::ClearGroup(player, luaL_checkstring(state, 2), kInnatePort);
+    return 0;
+}
 int RepentogonEntityPlayerAddInnateCollectible(lua_State* state) { return AddInnate(state, false); }
 int RepentogonEntityPlayerAddInnateTrinket(lua_State* state) { return AddInnate(state, true); }
 int RepentogonEntityPlayerRemoveInnateCollectible(lua_State* state) { return RemoveInnate(state, false); }
@@ -14301,6 +14384,127 @@ int Api500PushConfigString(lua_State*state,std::uintptr_t address) {
     return 1;
 }
 
+int RepentogonEntityToDelirium(lua_State* state) {
+    const auto entity = ValidatedEntity(CheckEntityHandle(state, 1));
+    std::uint32_t type{}, variant{}, bossType{}, bossVariant{};
+    // ai_delirium at 0x1840F0 stores the transformed type and variant together.
+    if (IsNpcFamilyEntity(entity) && ReadEngine(entity + kEntityTypeOffset, &type) &&
+        (type == 412 || (ReadEngine(entity + kEntityVariantOffset, &variant) &&
+            ReadEngine(entity + 3064, &bossType) && ReadEngine(entity + 3068, &bossVariant) &&
+            type == bossType && variant == bossVariant))) {
+        PushEntityHandle(state, entity, kEntityNPCMetatable);
+    } else lua_pushnil(state);
+    return 1;
+}
+int RepentogonPlayerCheckFamiliarEx(lua_State* state) {
+    const auto player = InnatePlayer(state);
+    const int variant = static_cast<int>(luaL_checkinteger(state, 2));
+    const auto count = luaL_checkinteger(state, 3);
+    const int subtype = static_cast<int>(luaL_optinteger(state, 6, -1));
+    static_cast<void>(EntityPlayerCheckFamiliar(state));
+    lua_newtable(state);
+    if (count <= 0) return 1;
+    const auto room = ResolveRoom();
+    if (!room || !EntityListFingerprintMatches(room + kRoomEntityListOffset)) return 1;
+    lua_Integer found = 0;
+    ForEachEntityInTable<false>(room + kRoomEntityListOffset, kLiveEntityTable, [&](std::uintptr_t entity) {
+        std::uint32_t type{};
+        std::int32_t value{};
+        std::uintptr_t owner{};
+        if (found >= count || !ReadEngine(entity + kEntityTypeOffset, &type) || type != kEntityTypeFamiliar ||
+            !ReadEngine(entity + kEntityVariantOffset, &value) || value != variant ||
+            (subtype >= 0 && (!ReadEngine(entity + kEntitySubTypeOffset, &value) || value != subtype)) ||
+            !ReadEngine(entity + kEntityFamiliarPlayerOffset, &owner)) return;
+        if (owner != player && (!ReadEngine(entity + kEntityFamiliarPlayerOffset + 8, &owner) || owner != player)) return;
+        PushEntityHandle(state, entity, kEntityFamiliarMetatable);
+        lua_rawseti(state, -2, ++found);
+    });
+    return 1;
+}
+int RepentogonEntityPlayerGetActiveItemSlot(lua_State* state) {
+    const auto player = InnatePlayer(state);
+    const auto id = luaL_checkinteger(state, 2);
+    for (int slot = 0; slot < static_cast<int>(kEntityPlayerMaximumActiveSlots); ++slot) {
+        std::int32_t value{};
+        if (ReadEngine(player + kEntityPlayerActiveItemOffset + slot*kEntityPlayerActiveItemStride, &value)
+            && value == id) {
+            lua_pushinteger(state, slot);
+            return 1;
+        }
+    }
+    lua_pushinteger(state, -1);
+    return 1;
+}
+int RepentogonPlayerManagerGetEsauJrState(lua_State* state) {
+    const auto slot = luaL_optinteger(state, 1, 0);
+    if (slot < 0 || slot >= 4) return luaL_argerror(state, 1, "invalid Esau Jr slot");
+    std::uintptr_t owner{}, game{}, player{};
+    if (!LuaRuntime::IsOnGameThread() || !ReadEngine(LuaRuntime::GameOwnerSlot(), &owner) ||
+        !owner || !ReadEngine(owner, &game) || !game ||
+        !ReadEngine(game + kGamePlayerManagerOffset + 0xc8 + slot * sizeof(player), &player))
+        return luaL_error(state, "Esau Jr player state is unavailable");
+    if (!player) lua_pushnil(state);
+    else if (!IsEntityPlayer(player)) return luaL_error(state, "Invalid Esau Jr player");
+    else PushEntityCallbackArgument(state, player);
+    return 1;
+}
+static std::uintptr_t CheckedCard(lua_State* state) {
+    const auto* handle = CheckItemConfigItemHandle(state, 1);
+    const auto card = ValidatedItemReference(handle);
+    if (!card || handle->beginOffset != kItemConfigCardBeginOffset)
+        luaL_argerror(state, 1, "live card config expected");
+    return card;
+}
+int RepentogonCardSetCondition(lua_State* state) {
+    luaL_checktype(state, 2, LUA_TFUNCTION);
+    LuaRuntime::SetCardCondition(state, CheckedCard(state), 2);
+    return 0;
+}
+int RepentogonCardClearCondition(lua_State* state) {
+    LuaRuntime::SetCardCondition(state, CheckedCard(state), 0);
+    return 0;
+}
+int RepentogonCardGetCondition(lua_State* state) {
+    LuaRuntime::PushCardCondition(state, CheckedCard(state));
+    return 1;
+}
+int RepentogonPlayerHasChanceRevive(lua_State* state) {
+    const auto player = InnatePlayer(state);
+    const auto owns = [player](bool trinket, int id) {
+        if (innate_collectibles::HiddenFromEngine(player, trinket, id, false)) return false;
+        return trinket ? HasInnateTrinketCostume(player, id)
+                       : ReadPlayerCollectibleCount(player, id, false) > 0;
+    };
+    bool found = owns(false, 212);
+    if (!found && item_custom_tags::g_Store) {
+        for (const auto& [key, effect] : item_custom_tags::g_Store->chanceRevives) {
+            if (!effect) {
+                found = owns(key.first == 2, key.second);
+            } else {
+                ItemVectorView effects{};
+                const auto target = item_custom_tags::g_Store->entries.find(key)->second.item;
+                if (ReadTemporaryEffectVector(player, &effects)) {
+                    for (auto p = effects.begin; p < effects.end; p += kTemporaryEffectsElementStride) {
+                        std::uintptr_t item{};
+                        if (ReadEngine(p, &item) && item == target) { found = true; break; }
+                    }
+                }
+            }
+            if (found) break;
+        }
+    }
+    lua_pushboolean(state, found);
+    return 1;
+}
+static int ChangeItemTag(lua_State* state, bool add) {
+    const auto item = ItemConfigPointerArgument(state, 1);
+    const auto* tag = luaL_checkstring(state, 2);
+    if (!item_custom_tags::Ready() || !item_custom_tags::ChangeTag(item, tag, add))
+        return luaL_error(state, "ItemConfig custom tag metadata is unavailable");
+    return 0;
+}
+int RepentogonItemAddTag(lua_State* state) { return ChangeItemTag(state, true); }
+int RepentogonItemRemoveTag(lua_State* state) { return ChangeItemTag(state, false); }
 int RepentogonItemConfigItemGetCustomTags(lua_State* state) {
     CheckItemConfigItemHandle(state,1);
     const auto item=ItemConfigPointerArgument(state,1);

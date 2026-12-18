@@ -7,6 +7,7 @@ struct lua_State;
 namespace isaac::runtime {
 
 int RepentogonRoomConfigGetRoomByStageTypeAndVariant(lua_State* state);
+int RepentogonRoomConfigGetRandomRoom(lua_State* state);
 int RegisterRepentogonRoomConfigApi(lua_State* state);
 
 #if !defined(__SWITCH__)

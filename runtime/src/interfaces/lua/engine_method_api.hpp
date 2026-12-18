@@ -22,7 +22,7 @@ enum class EngineCallShape : std::uint8_t {
     Void0 = 0,   // `void (*)(this)`——例如 `EntityPlayer:AnimateHappy()`
     Void1 = 1,   // `void (*)(this, i32)`——例如 `EntityPlayer:AddCoins(int)`
     Void2 = 2,   // `void (*)(this, i32, i32)`——例如 `Game:ChangeRoom(int, int)`
-    Int0 = 3,    // `i32 (*)(this)`——例如 `EntityPlayer:GetBlackHearts()`
+    Int0 = 3,    // `i32 (*)(this)`
     VoidFloat1 = 4,               // `void (*)(this, float)`——`RoomConfig_Spawn:PickEntry` 一类
     VoidIntIntIntHandleInt = 5,   // `void (*)(this, i32, i32, i32, EntityPlayer*, i32)`
     Bool0 = 6,                    // `bool (*)(this)`——例如 `Entity:IsFlying()`（无参、返回布尔）

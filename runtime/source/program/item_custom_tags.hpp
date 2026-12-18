@@ -14,7 +14,11 @@ namespace isaac::runtime::item_custom_tags {
 struct Identity {std::int32_t type{},id{};std::uintptr_t owner{};};
 struct Entry {std::uintptr_t item{},owner{};std::vector<std::string> tags;};
 using Key=std::pair<std::int32_t,std::int32_t>;
-using Store=std::map<Key,Entry>;
+struct Store {
+    std::map<Key,Entry> entries;
+    // Build the small HUD lookup at load time, not every render callback.
+    std::multimap<Key,bool> chanceRevives;
+};
 inline Store* g_Store{};
 inline bool g_BaseReady{},g_Failed{};
 inline Key Category(const Identity& identity) noexcept {
@@ -31,6 +35,20 @@ inline bool BaseLoaded() noexcept {return g_BaseReady;}
 inline void Reset() noexcept {
     delete g_Store;g_Store=nullptr;g_BaseReady=false;g_Failed=false;
 }
+inline bool StoreTags(std::uintptr_t item,const Identity& identity,std::vector<std::string> tags) {
+    const auto key=Category(identity);
+    if(g_Store)g_Store->chanceRevives.erase(key);
+    if(tags.empty()) {if(g_Store)g_Store->entries.erase(key);return true;}
+    if(!g_Store)g_Store=new(std::nothrow) Store;
+    if(!g_Store)return false;
+    const auto has=[&](std::string_view tag){return std::binary_search(tags.begin(),tags.end(),tag);};
+    if(has("chancerevive")&&!has("hiddenrevive")) {
+        if(has("revive"))g_Store->chanceRevives.emplace(key,false);
+        if(has("reviveeffect")||has("revive_effect"))g_Store->chanceRevives.emplace(key,true);
+    }
+    g_Store->entries[key]={item,identity.owner,std::move(tags)};
+    return true;
+}
 inline bool Set(std::uintptr_t item,std::string_view text) {
     Identity identity;
     if(!ReadIdentity(item,identity))return false;
@@ -45,20 +63,26 @@ inline bool Set(std::uintptr_t item,std::string_view text) {
         if(end==std::string_view::npos)break;
         start=end+1;
     }
-    const auto key=Category(identity);
-    if(tags.empty()) {if(g_Store)g_Store->erase(key);return true;}
     std::sort(tags.begin(),tags.end());tags.erase(std::unique(tags.begin(),tags.end()),tags.end());
-    if(!g_Store)g_Store=new(std::nothrow) Store;
-    if(!g_Store)return false;
-    (*g_Store)[key]={item,identity.owner,std::move(tags)};
-    return true;
+    return StoreTags(item,identity,std::move(tags));
 }
 inline const std::vector<std::string>* Find(std::uintptr_t item) noexcept {
     Identity identity;
     if(!g_Store||!ReadIdentity(item,identity))return nullptr;
-    const auto found=g_Store->find(Category(identity));
-    if(found==g_Store->end()||found->second.item!=item||found->second.owner!=identity.owner)return nullptr;
+    const auto found=g_Store->entries.find(Category(identity));
+    if(found==g_Store->entries.end()||found->second.item!=item||found->second.owner!=identity.owner)return nullptr;
     return &found->second.tags;
+}
+inline bool ChangeTag(std::uintptr_t item,std::string_view tag,bool add) {
+    Identity identity;
+    if(!ReadIdentity(item,identity))return false;
+    const auto* current=Find(item);
+    if((current&&std::binary_search(current->begin(),current->end(),tag))==add)return true;
+    auto tags=current?*current:std::vector<std::string>{};
+    const auto pos=std::lower_bound(tags.begin(),tags.end(),tag);
+    if(add)tags.emplace(pos,tag);
+    else tags.erase(pos);
+    return StoreTags(item,identity,std::move(tags));
 }
 inline bool CaptureNode(std::uintptr_t item,std::uintptr_t node) {
     const auto read=engine_memory::EngineMemoryReadable;
