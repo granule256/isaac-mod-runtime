@@ -17,7 +17,7 @@ class GamePatch:
 PATCHES = (
     GamePatch('loop-time-carry', 'isaac-repentance-loop-time-carry',
               loop_time_carry.MODULE_ID, loop_time_carry.build_loop_time_carry_patch,
-              (loop_time_carry.RECORD,)),
+              loop_time_carry.RECORDS),
 )
 
 

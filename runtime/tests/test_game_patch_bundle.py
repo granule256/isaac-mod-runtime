@@ -33,9 +33,9 @@ class GamePatchBundleTests(unittest.TestCase):
             blobs = build.verified_bundle_files(root)
             ips = [raw for path, raw in blobs.items() if path.suffix == '.ips']
             self.assertEqual(len(ips), 1)
-            self.assertEqual(len(ips[0]), 17)
+            self.assertEqual(len(ips[0]), 26)
             self.assertEqual(hashlib.sha256(ips[0]).hexdigest(),
-                             '5a9ea6865f08af590ef35a0e1a75dc867c00665aa2d8e4d081fdc84ff25ad79a')
+                             '60c8915abe53524820613827b4e9005cf4419bebafbdaa476564b11e4eb809b4')
             self.assertFalse((root / 'atmosphere/contents').exists(), 'SDK dependencies leaked in')
             self.assertTrue(all(path.suffix in ('.ips', '.json') for path in blobs))
 
