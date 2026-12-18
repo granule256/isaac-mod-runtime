@@ -67,7 +67,7 @@ int TryPushExtendedEntityField(lua_State*L,std::uintptr_t,const char*name){
 #define TryPushApi600EntityField Probe
 #define TryPushApi600ExtraEntityField Probe
 #define TryPushApi600PlayerField Probe
-bool PushEntityField(lua_State*L,std::uintptr_t,const char*k,bool){++probes;if(readable&&(!std::strcmp(k,"HitPoints")||!std::strcmp(k,"ControllerIndex")||!std::strcmp(k,"FrameCount")||!std::strcmp(k,"Size")||!std::strcmp(k,"Position")||!std::strcmp(k,"Velocity")||!std::strcmp(k,"Type")||!std::strcmp(k,"Variant")||!std::strcmp(k,"SubType"))){lua_pushinteger(L,fieldValue);return true;}return false;}
+bool PushEntityField(lua_State*L,std::uintptr_t,const char*k,bool){++probes;if(readable&&(!std::strcmp(k,"HitPoints")||!std::strcmp(k,"ControllerIndex")||!std::strcmp(k,"FrameCount")||!std::strcmp(k,"InitSeed")||!std::strcmp(k,"Size")||!std::strcmp(k,"Position")||!std::strcmp(k,"Velocity")||!std::strcmp(k,"Type")||!std::strcmp(k,"Variant")||!std::strcmp(k,"SubType"))){lua_pushinteger(L,fieldValue);return true;}return false;}
 bool PushEntityPickupField(lua_State*,std::uintptr_t,const char*){++probes;return false;}
 bool PushEntityProjectileField(lua_State*,std::uintptr_t,const char*){++probes;return false;}
 bool PushEntityNpcField(lua_State*,std::uintptr_t,const char*){++probes;return false;}
@@ -80,8 +80,14 @@ int EntityIndex(lua_State*);
 int main(){auto*L=luaL_newstate();luaL_requiref(L,"_G",luaopen_base,1);lua_pop(L,1);
  for(const char*n:{"Entity","Player"}){luaL_newmetatable(L,n);lua_pushcfunction(L,!std::strcmp(n,"Entity")?EntityIndex:PlayerIndex);lua_setfield(L,-2,"__index");lua_newtable(L);lua_setfield(L,-2,"__methods");lua_setglobal(L,!std::strcmp(n,"Entity")?"base":"sub");}
  auto*h=static_cast<EntityHandle*>(lua_newuserdata(L,sizeof(EntityHandle)));h->valid=true;luaL_getmetatable(L,"Player");lua_setmetatable(L,-2);lua_setglobal(L,"p");
+ auto*b=static_cast<EntityHandle*>(lua_newuserdata(L,sizeof(EntityHandle)));b->valid=true;luaL_getmetatable(L,"Entity");lua_setmetatable(L,-2);lua_setglobal(L,"e");
  lua_pushcfunction(L,EntityToNpc);lua_setglobal(L,"productionToNPC");
  const char*script=R"lua(
+ for _,k in ipairs({'GetData','ToPlayer','IsVulnerableEnemy','IsActiveEnemy','IsFrame'})do
+  base.__methods[k]=function()return 10 end;assert(e[k](e)==10)
+  base.__methods[k]=false;assert(e[k]==false)
+  base.__methods[k]=nil;assert(e[k]==nil)
+ end
  for _,k in ipairs({'GetActiveItem','GetCollectibleRNG','GetName','GetMainTwin','GetCollectibleNum','AreControlsEnabled','IsSubPlayer','IsCoopGhost','HasCurseMistEffect','GetPlayerType','GetData','ToPlayer','GetEffects','HasCollectible','GetSprite','IsDead','HasTrinket','ToNPC','ToPickup','ToEffect','ToFamiliar','ToTear','ToLaser','ToProjectile','ToBomb','ToKnife'})do
   base.__methods[k]=function()return 10 end
   assert(p[k](p)==10)
@@ -100,6 +106,8 @@ int main(){auto*L=luaL_newstate();luaL_requiref(L,"_G",luaopen_base,1);lua_pop(L
  h->valid=false;probes=0;if(luaL_loadstring(L,"assert(p.HitPoints==nil);assert(p.GetData==99 and p.ToNPC==99)")||lua_pcall(L,0,0,0)||probes)return 5;
  lua_getglobal(L,"base");lua_pushcfunction(L,EntityIndex);lua_setfield(L,-2,"__index");lua_pop(L,1);
  h->valid=true;probes=0;
+ if(luaL_dostring(L,"assert(e.FrameCount==8 and e.InitSeed==8)")||probes!=2)return 40;
+ probes=0;
  if(luaL_dostring(L,"base.__methods.Type=123;assert(p.Type==8 and p.Variant==8 and p.SubType==8)"))return 6;
  if(probes!=3){std::fprintf(stderr,"identity fields entered %d probes instead of 3",probes);return 7;}
  probes=0;
@@ -157,6 +165,12 @@ int main(){auto*L=luaL_newstate();luaL_requiref(L,"_G",luaopen_base,1);lua_pop(L
  )lua";
  if(luaL_dostring(L,fallback))return 17;
  if(methodTableCalls!=1)return 22;
+ if(luaL_dostring(L,R"lua(
+ local hits=0
+ setmetatable(base.__methods,{__index=function(_,k) hits=hits+1;return k=='IsFrame' and 456 or nil end})
+ assert(e.IsFrame==456 and e.IsActiveEnemy==nil and hits==2)
+ setmetatable(base.__methods,nil)
+ )lua"))return 41;
  g_EntityStringFieldReads=0;g_LastEntityStringFieldHead=0;
  if(luaL_dostring(L,"assert(p.GetData==123)"))return 18;
 #if EXL_DIAGNOSTIC_PROBES

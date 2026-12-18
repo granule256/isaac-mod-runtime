@@ -16,13 +16,17 @@ extern "C" {
 #include "lua.h"
 #include "lauxlib.h"
 #include "lobject.h"
+#include "lstate.h"
+#include "lgc.h"
 }
 #include <cassert>
+#include <cstring>
 #include <cstdio>
 #include <cstdlib>
 #include <set>
 using LuaRuntime::EntityHandle;
 using LuaRuntime::kEntityMetatable;
+using LuaRuntime::kEntityPlayerMetatable;
 namespace engine_memory = isaac::runtime::engine_memory;
 '''
 
@@ -82,8 +86,8 @@ int main() {
         assert(lua_gettop(state) == top + 1);
         lua_pop(state, 1);
     }
-    if (mainReads != 0 || pointerReads != 64) {
-        std::fprintf(stderr, "warm lookup: main-thread reads=%u, map/key reads=%u; expected 0/64\n", mainReads, pointerReads);
+    if (mainReads != 0 || pointerReads != 0) {
+        std::fprintf(stderr, "warm lookup: main-thread reads=%u, map/key reads=%u; expected 0/0\n", mainReads, pointerReads);
         return 1;
     }
     isaac::runtime::ResetEntityLifetimeState();
@@ -114,12 +118,13 @@ int main() {
     def test_room_query_presizes_fresh_arrays_without_caching_entities(self):
         source = (ROOT / "runtime/src/interfaces/lua/isaac_api.cpp").read_text()
         start = source.index("constexpr std::size_t kMaximumQueryResults")
-        constants = source[start:source.index("// 批次 428", start)]
+        constants = source[start:source.index("constexpr std::size_t kQueryDedupSlots", start)]
         body = constants + r'''
 std::set<std::uintptr_t> seen;
 unsigned count = 128;
 bool available = true;
-constexpr int kLiveEntityTable = 0, kEffectEntityTable = 1;
+bool IsEntityPlayer(std::uintptr_t) { return false; }
+constexpr int kLiveEntityTable = 0;
 void ResetQueryDedup() { seen.clear(); }
 bool QueryRecordUnique(std::uintptr_t p) { return seen.insert(p).second; }
 std::uintptr_t ResolveRoom() { return available ? 1 : 0; }
@@ -167,7 +172,11 @@ int main() {
     lua_pushnil(L); lua_rawseti(L, -2, 1); query(L, 1);
     lua_rawgeti(L, -1, 1);
     auto* h = static_cast<EntityHandle*>(lua_touserdata(L, -1));
-    assert(h && h->entity == engine_memory::AsObject(0x10000)); lua_pop(L, 1);
+    assert(h && h->entity == engine_memory::AsObject(0x10000));
+    assert(lua_getuservalue(L, -1) == LUA_TUSERDATA && lua_touserdata(L, -1) == h->lifetime);
+    lua_pop(L, 1);
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    assert(h->lifetime->alive); lua_pop(L, 1);
     query(L, 4096); query(L, 0);
     assert(static_cast<const Table*>(lua_topointer(L, -1))->sizearray <= 512);
     available = false; query(L, 0); query(L, 0);

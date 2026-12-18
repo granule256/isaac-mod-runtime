@@ -1687,15 +1687,19 @@ void PushEntityHandle(lua_State* state, std::uintptr_t entity, const char* metat
     if (std::strcmp(metatable, kEntityPlayerMetatable) == 0 &&
         token->payloadKind != LuaRuntime::EntityLifetimePayload::PlayerController && IsEntityPlayer(entity))
         isaac::runtime::CaptureEntityPlayerController(token);
-    const int tokenIndex = lua_gettop(state);
     auto* handle = static_cast<EntityHandle*>(lua_newuserdata(state, sizeof(EntityHandle)));
     handle->entity = engine_memory::AsObject(entity);
     handle->lifetime = token;
-    lua_pushvalue(state, tokenIndex);
-    lua_setuservalue(state, -2);
+    // Take stack addresses only after allocation. Anchor the token on the
+    // handle before replacing its stack slot, with the lua_setuservalue barrier.
+    auto* object = state->top - 1;
+    auto* lifetime = object - 1;
+    setuservalue(state, uvalue(object), lifetime);
+    luaC_barrier(state, gcvalue(object), lifetime);
+    setobj2s(state, lifetime, object);
+    --state->top;
     luaL_getmetatable(state, metatable);
     lua_setmetatable(state, -2);
-    lua_remove(state, tokenIndex);
 }
 
 // 前置声明：通用 `Entity` 判据定义在下面的"房间实体容器与查询"段（`ValidatedEntity` 要用它）。
@@ -1830,7 +1834,7 @@ EntityHandle* TryGetEntityHandle(lua_State* state, int index) noexcept {
             const auto* value = luaH_getstr(hvalue(registry), key);
             return ttistable(value) && hvalue(value) == object->metatable;
         };
-        if (matches(keys[0]) || matches(keys[1]))
+        if (matches(keys[0]) || matches(keys[1]) || matches(keys[2]))
             return static_cast<EntityHandle*>(static_cast<void*>(getudatamem(object)));
     } else {
         handle = static_cast<EntityHandle*>(luaL_testudata(state, index, metatables[0]));
@@ -3101,10 +3105,11 @@ int IndexEntity(lua_State* state, EntityView view) {
     EntityHandle* handle = nullptr;
     const auto* registry = &G(state)->l_registry;
     const auto* receiver = state->ci->func + 1;
-    if ((view == EntityView::Player || view == EntityView::Tear) &&
-        receiver < state->top && ttisfulluserdata(receiver) && ttistable(registry)) {
+    if ((view == EntityView::Player || view == EntityView::Tear || view == EntityView::Base) &&
+        receiver < state->top && ttisfulluserdata(receiver) && ttistable(registry) &&
+        (view != EntityView::Base || !hvalue(registry)->metatable)) {
         auto* object = uvalue(receiver);
-        auto* key = EntityLookupKeys(state)[view == EntityView::Player ? 0 : 1];
+        auto* key = EntityLookupKeys(state)[view == EntityView::Player ? 0 : view == EntityView::Tear ? 1 : 2];
         const auto* type = luaH_getstr(hvalue(registry), key);
         if (ttistable(type) && object->metatable == hvalue(type))
             handle = static_cast<EntityHandle*>(static_cast<void*>(getudatamem(object)));
@@ -3182,6 +3187,9 @@ int IndexEntity(lua_State* state, EntityView view) {
                               matchesMethodKey("HasTrinket") ||
                               matchesMethodKey("HasCurseMistEffect"))) ||
         (field[0] == 'I' && (matchesMethodKey("IsDead") ||
+                              matchesMethodKey("IsVulnerableEnemy") ||
+                              matchesMethodKey("IsActiveEnemy") ||
+                              matchesMethodKey("IsFrame") ||
                               matchesMethodKey("IsSubPlayer") ||
                               matchesMethodKey("IsCoopGhost"))) ||
         (field[0] == 'A' && matchesMethodKey("AreControlsEnabled"));
@@ -3205,7 +3213,8 @@ int IndexEntity(lua_State* state, EntityView view) {
         // 三个身份字段无子类覆盖；复用原读取和计数，省去扩展字段的逐组探测。
         if (((field[0] == 'T' && std::strcmp(field, "Type") == 0) ||
              (field[0] == 'V' && std::strcmp(field, "Variant") == 0) ||
-             (field[0] == 'S' && std::strcmp(field, "SubType") == 0)) &&
+             (field[0] == 'S' && std::strcmp(field, "SubType") == 0) ||
+             (view == EntityView::Base && (matchesMethodKey("FrameCount") || matchesMethodKey("InitSeed")))) &&
             PushEntityField(state, entity, field, view == EntityView::Player)) return 1;
         // These fields have no subtype override. Keep fresh vectors and
         // frame counts; parent and spawner still require the extended binding.
@@ -3281,7 +3290,7 @@ int IndexEntity(lua_State* state, EntityView view) {
             return ttisnil(value) && table->metatable ? nullptr : value;
         };
         const auto* value = lookup(uvalue(state->ci->func + 1)->metatable);
-        if (value && ttisnil(value)) {
+        if (view != EntityView::Base && value && ttisnil(value)) {
             const auto* base = luaH_getstr(hvalue(registry), keys[2]);
             value = nullptr;
             if (ttistable(base)) {
