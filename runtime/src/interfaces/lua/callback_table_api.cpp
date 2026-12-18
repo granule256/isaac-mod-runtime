@@ -142,7 +142,7 @@ using InputActionMatchCache = EffectMatchCache;
 using InputActionMatchCaches = std::array<InputActionMatchCache, 3>;
 InputActionMatchCaches g_InputMatches;
 constexpr std::size_t kCombatCacheWays = 4;
-std::array<EffectMatchCache, 6 * kCombatCacheWays> g_CombatMatches;
+std::array<EffectMatchCache, 8 * kCombatCacheWays> g_CombatMatches;
 const global_State* g_EffectMatchVm{};
 static_assert((1u << TM_EQ) < LUA_TABLE_INLINE4);
 
@@ -335,6 +335,11 @@ int RunNativeDefaultCallbacksFrom(lua_State* state, int count, int minusOne,
 EffectMatchCache* NativeMatchSlot(lua_Integer event, lua_Integer filter) {
     if (event == 13)
         return filter >= 0 && filter <= 2 ? &g_InputMatches[static_cast<std::size_t>(filter)] : nullptr;
+    if (event == 55 || event == 56) {
+        // Share the live effect list and invalidation epoch with NextMatchingCallback.
+        const auto way = static_cast<lua_Unsigned>(filter) & (kEffectCacheWays - 1);
+        return &g_EffectMatches[(event - 54) * kEffectCacheWays + way];
+    }
     const auto way = static_cast<lua_Unsigned>(filter) & (kCombatCacheWays - 1);
     switch (event) {
     case 0: return &g_CombatMatches[way]; // MC_NPC_UPDATE
@@ -343,6 +348,8 @@ EffectMatchCache* NativeMatchSlot(lua_Integer event, lua_Integer filter) {
     case 6: return &g_CombatMatches[3 * kCombatCacheWays + way]; // MC_FAMILIAR_UPDATE
     case 31: return &g_CombatMatches[4 * kCombatCacheWays + way]; // MC_POST_PLAYER_UPDATE
     case 32: return &g_CombatMatches[5 * kCombatCacheWays + way]; // MC_POST_PLAYER_RENDER
+    case 40: return &g_CombatMatches[6 * kCombatCacheWays + way]; // MC_POST_TEAR_UPDATE
+    case 41: return &g_CombatMatches[7 * kCombatCacheWays + way]; // MC_POST_TEAR_RENDER
     default: return nullptr;
     }
 }

@@ -112,7 +112,7 @@ nativeMeta.__matchParams=defaultMatch
 ipairs=function(t) return function() end,t,0 end
 assert(native_run(13,1)==nil)
 ipairs=originalIpairs
-for _,id in ipairs({0,6,30,31,32,44}) do
+for _,id in ipairs({0,6,30,31,32,40,41,44,55,56}) do
  local list=Isaac.GetCallbacks(id,true)
  for i=#list,1,-1 do list[i]=nil end
  local order=''
@@ -146,8 +146,8 @@ end
  lua_pushcfunction(L,Watched);lua_setglobal(L,"watched");
  const unsigned nativeBefore=nativeDefaultCalls;
  if(!run(L,checks))return 7;
- if(nativeDefaultCalls-nativeBefore!=22) {
-  std::fprintf(stderr,"expected six combat events on native default runner, got %u native calls after setup",
+ if(nativeDefaultCalls-nativeBefore!=34) {
+  std::fprintf(stderr,"expected ten combat events on native default runner, got %u native calls after setup",
                nativeDefaultCalls-nativeBefore);
   return 9;
  }
