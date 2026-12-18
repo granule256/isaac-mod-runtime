@@ -55,7 +55,8 @@ local function MakeRunner(invoke, nextMatching, nativeDefault)
               (callbackId == 44 or callbackId == 13 or callbackId == 0 or
                callbackId == 1 or callbackId == 6 or callbackId == 30 or
                callbackId == 31 or callbackId == 32 or callbackId == 40 or
-               callbackId == 41 or callbackId == 55 or callbackId == 56) then
+               callbackId == 41 or callbackId == 55 or callbackId == 56 or
+               callbackId == 67 or callbackId == 24) then
             return nativeDefault(callbacks, callbackId, param, ...)
           end
           if nextMatching and useDefault and param and param ~= -1 then
@@ -210,6 +211,42 @@ local function MakeExtensionRunner(invoke, nextMatching, external)
             end
             return
         end
+        local render=callbackId>=1080 and callbackId<=1089
+        local offset
+        if render then offset=select(2,...) end
+        local match=external and originalDefaultMatch or getmetatable(callbacks).__matchParams or defaultCallbackMeta.__matchParams
+        local default=match==originalDefaultMatch
+        local iterator,state,initial
+        if external then
+            iterator,state,param=NextExternal,param,nil
+        else
+            iterator,state,initial=ipairs(callbacks)
+        end
+        local standard=iterator==standardIterator and state==callbacks and initial==0
+        -- Native pre-render events need only an offset and a live successor.
+        -- Prefetch before invoking, but recheck Param after a listener mutates it.
+        if render and standard and default and nextMatching and param and param~=-1 then
+            local index,entry=1,callbacks[1]
+            while entry do
+                local p=entry.Param
+                if not p or p==-1 or p==param then
+                    -- Keep the generic runner's observable __index read on proxy lists.
+                    local _=callbacks[index+1]
+                    local nextIndex,following=nextMatching(callbacks,index,param)
+                    local version=mutations[callbackId] or 0
+                    local result
+                    result,offset=InvokeRender(invoke,callbackId,entry,offset,...)
+                    if result==false then return false end
+                    if (mutations[callbackId] or 0)~=version then
+                        nextIndex,following=ResumeAfterMutation(callbacks,following)
+                    end
+                    index,entry=nextIndex,following
+                else
+                    index,entry=nextMatching(callbacks,index,param)
+                end
+            end
+            return offset
+        end
         local noReturn=callbackId==1018 or callbackId==1128 or callbackId==1003 or callbackId==1275 or callbackId==1276 or callbackId==1278
         local statusApply=callbackId==1465
         local statusId,statusEntity,statusSource,statusDuration,statusExtra1,statusExtra2,statusExtra3,statusCombined
@@ -234,7 +271,6 @@ local function MakeExtensionRunner(invoke, nextMatching, external)
         local portrait=callbackId==1331
         local portraitType,portraitSprite,portraitPos,portraitScale,portraitColor
         if portrait then portraitType,portraitSprite,portraitPos,portraitScale,portraitColor=... end
-        local render=callbackId>=1080 and callbackId<=1089
         local waveRoom=callbackId==1058 or callbackId==1059
         local waveValue,waveSeed
         if waveRoom then waveValue,waveSeed=... end
@@ -281,17 +317,6 @@ local function MakeExtensionRunner(invoke, nextMatching, external)
         if death then deathPlayer=... end
         local chargeSlot,chargePlayer,chargeValue
         if activeCharge then chargeSlot,chargePlayer,chargeValue=... end
-        local offset
-        if render then offset=select(2,...) end
-        local match=external and originalDefaultMatch or getmetatable(callbacks).__matchParams or defaultCallbackMeta.__matchParams
-        local default=match==originalDefaultMatch
-        local iterator,state,initial
-        if external then
-            iterator,state,param=NextExternal,param,nil
-        else
-            iterator,state,initial=ipairs(callbacks)
-        end
-        local standard=iterator==standardIterator and state==callbacks and initial==0
         if standard then
             local index,entry=1,callbacks[1]
             while entry do

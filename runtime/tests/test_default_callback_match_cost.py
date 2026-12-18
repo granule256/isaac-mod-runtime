@@ -34,6 +34,7 @@ int Watched(lua_State* L) {
 int matchref=0,iteratorref=0;unsigned calls=0,iteratorCalls=0;
 void hook(lua_State*L,lua_Debug*ar){lua_getinfo(L,"f",ar);lua_rawgeti(L,LUA_REGISTRYINDEX,matchref);if(lua_rawequal(L,-1,-2))++calls;lua_pop(L,1);lua_rawgeti(L,LUA_REGISTRYINDEX,iteratorref);if(lua_rawequal(L,-1,-2))++iteratorCalls;lua_pop(L,2);}
 int noop(lua_State*){return 0;}
+int extension(lua_State*L){lua_pushboolean(L,lua_tointeger(L,1)==1087);return 1;}
 int invoke(lua_State*L){int n=lua_gettop(L);lua_getfield(L,2,"Function");lua_getfield(L,2,"Mod");for(int i=3;i<=n;++i)lua_pushvalue(L,i);lua_call(L,n-1,1);return 1;}
 int ownermatches(lua_State*L){lua_getfield(L,1,"id");lua_pushboolean(L,lua_tointeger(L,-1)==lua_tointeger(L,2));return 1;}
 bool run(lua_State*L,const char*s){if(luaL_dostring(L,s)){std::fprintf(stderr,"%s",lua_tostring(L,-1));return false;}return true;}
@@ -43,7 +44,7 @@ int main(){
  if(!run(L,"defaultIterator=ipairs({})"))return 1;lua_getglobal(L,"defaultIterator");iteratorref=luaL_ref(L,LUA_REGISTRYINDEX);
  const auto&s=isaac::runtime::kPcCallbackBootstrap;if(luaL_loadbuffer(L,s,sizeof(s)-1,"@pc/callbacks.lua"))return 2;
  lua_pushcfunction(L,invoke);lua_pushcfunction(L,noop);lua_pushcfunction(L,ownermatches);
- lua_pushcfunction(L,invoke);lua_pushnil(L);lua_pushnil(L);
+ lua_pushcfunction(L,invoke);lua_pushliteral(L,"Param");lua_pushcclosure(L,NextMatchingCallback,1);lua_pushcfunction(L,extension);
  lua_pushcfunction(L,invoke);lua_pushliteral(L,"Param");lua_pushcclosure(L,ObserveNativeDefault,2);
  if(lua_pcall(L,7,5,0))return 3;
  lua_setglobal(L,"native_run");lua_setglobal(L,"owner_run");lua_settop(L,0);
@@ -112,7 +113,7 @@ nativeMeta.__matchParams=defaultMatch
 ipairs=function(t) return function() end,t,0 end
 assert(native_run(13,1)==nil)
 ipairs=originalIpairs
-for _,id in ipairs({0,6,30,31,32,40,41,44,55,56}) do
+for _,id in ipairs({0,6,30,31,32,40,41,44,55,56,67}) do
  local list=Isaac.GetCallbacks(id,true)
  for i=#list,1,-1 do list[i]=nil end
  local order=''
@@ -141,13 +142,46 @@ for _,id in ipairs({0,6,30,31,32,40,41,44,55,56}) do
  assert(native_run(id,0)==nil)
  meta.__matchParams=defaultMatch
 end
+local removed=Isaac.GetCallbacks(67)
+local hits=0
+for i=1,390 do
+ removed[i]={Mod=m,Param=i%13==0 and 1000 or 9,Function=function()hits=hits+1 end}
+end
+assert(native_run(67,1000)==nil and hits==30 and watched(removed[390]))
+removed[390].Param=9
+assert(native_run(67,1000)==nil and hits==59)
+assert(native_run(67,9)==nil and hits==420) -- More matches than the cache holds.
+local spawn=Isaac.GetCallbacks(24,true)
+local replacement={9,0,0,123}
+spawn[1]={Mod=m,Function=function(_,t,v,s,p,vel,owner,seed)
+ assert(t==9 and v==1 and s==0 and p==42 and vel==43 and owner==nil and seed==123)
+ return replacement
+end}
+assert(native_run(24,nil,9,1,0,42,43,nil,123)==replacement)
+local render=Isaac.GetCallbacks(1087,true)
+local initial=setmetatable({X=1,Y=2},{__add=function(a,b)return {X=a.X+b.X,Y=a.Y+b.Y}end})
+local function stale()error('removed listener')end
+local seen=''
+render[1]={Mod=m,Param=9,Function=function()error('wrong variant')end}
+render[2]={Mod=m,Param=12,Function=function(_,entity,offset)
+ assert(entity==42 and offset==initial)
+ Isaac.RemoveCallback(m,1087,stale)
+ seen=seen..'A';return {X=3,Y=5}
+end}
+render[3]={Mod=m,Param=12,Function=stale}
+render[4]={Mod=m,Function=function(_,entity,offset)
+ assert(entity==42 and offset.X==4 and offset.Y==7)
+ seen=seen..'B';return false
+end}
+render[5]={Mod=m,Function=function()error('ignored cancellation')end}
+assert(native_run(1087,12,42,initial)==false and seen=='AB')
 )lua";
  g_EffectMatchVm=G(L);
  lua_pushcfunction(L,Watched);lua_setglobal(L,"watched");
  const unsigned nativeBefore=nativeDefaultCalls;
  if(!run(L,checks))return 7;
- if(nativeDefaultCalls-nativeBefore!=34) {
-  std::fprintf(stderr,"expected ten combat events on native default runner, got %u native calls after setup",
+ if(nativeDefaultCalls-nativeBefore!=41) {
+  std::fprintf(stderr,"expected 41 native calls after setup, got %u",
                nativeDefaultCalls-nativeBefore);
   return 9;
  }

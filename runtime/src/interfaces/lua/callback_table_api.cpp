@@ -127,11 +127,13 @@ int NextMatchingCallbackGeneric(lua_State* state) {
     }
 }
 struct EffectMatchCache {
-    static constexpr std::size_t kMaxListeners = 256;
+    // Long removal lists are sparse. Store only matches, not every inspected row.
+    static constexpr std::size_t kMaxMatches = 256;
+    static constexpr std::size_t kMaxScanned = 512;
     const Table* table{};
     unsigned long long epoch{};
     lua_Integer filter{};
-    std::array<std::uint16_t, kMaxListeners> matches{};
+    std::array<std::uint16_t, kMaxMatches> matches{};
     std::size_t count{};
     lua_Integer firstHole{};
 };
@@ -142,7 +144,7 @@ using InputActionMatchCache = EffectMatchCache;
 using InputActionMatchCaches = std::array<InputActionMatchCache, 3>;
 InputActionMatchCaches g_InputMatches;
 constexpr std::size_t kCombatCacheWays = 4;
-std::array<EffectMatchCache, 8 * kCombatCacheWays> g_CombatMatches;
+std::array<EffectMatchCache, 9 * kCombatCacheWays> g_CombatMatches;
 const global_State* g_EffectMatchVm{};
 static_assert((1u << TM_EQ) < LUA_TABLE_WATCHED);
 
@@ -164,7 +166,7 @@ bool BuildMatchCache(lua_State* state, Table* list, lua_Integer filter,
 
     cache.table = nullptr;
     cache.count = 0;
-    for (std::size_t i = 1; i <= EffectMatchCache::kMaxListeners + 1; ++i) {
+    for (std::size_t i = 1; i <= EffectMatchCache::kMaxScanned + 1; ++i) {
         const auto* entry = luaH_getint(list, static_cast<lua_Integer>(i));
         if (ttisnil(entry)) {
             WatchCallbackTable(state, list);
@@ -175,7 +177,7 @@ bool BuildMatchCache(lua_State* state, Table* list, lua_Integer filter,
             cache.firstHole = static_cast<lua_Integer>(i);
             return cache.epoch != std::numeric_limits<unsigned long long>::max();
         }
-        if (i > EffectMatchCache::kMaxListeners || !ttistable(entry) ||
+        if (i > EffectMatchCache::kMaxScanned || !ttistable(entry) ||
             hvalue(entry)->metatable) return false;
         auto* entryTable = hvalue(entry);
         const auto* parameter = luaH_getstr(entryTable, parameterKey);
@@ -184,6 +186,7 @@ bool BuildMatchCache(lua_State* state, Table* list, lua_Integer filter,
             ? (integer = ivalue(parameter), true)
             : ttisfloat(parameter) && luaV_tointeger(parameter, &integer, 0);
         if (l_isfalse(parameter) || (hasInteger && (integer == -1 || integer == filter))) {
+            if (cache.count == cache.matches.size()) return false;
             cache.matches[cache.count++] = static_cast<std::uint16_t>(i);
         }
         WatchCallbackTable(state, entryTable);
@@ -350,6 +353,7 @@ EffectMatchCache* NativeMatchSlot(lua_Integer event, lua_Integer filter) {
     case 32: return &g_CombatMatches[5 * kCombatCacheWays + way]; // MC_POST_PLAYER_RENDER
     case 40: return &g_CombatMatches[6 * kCombatCacheWays + way]; // MC_POST_TEAR_UPDATE
     case 41: return &g_CombatMatches[7 * kCombatCacheWays + way]; // MC_POST_TEAR_RENDER
+    case 67: return &g_CombatMatches[8 * kCombatCacheWays + way]; // MC_POST_ENTITY_REMOVE
     default: return nullptr;
     }
 }
