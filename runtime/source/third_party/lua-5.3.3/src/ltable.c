@@ -301,7 +301,7 @@ static int numusehash (const Table *t, unsigned int *nums, unsigned int *pna) {
 static void setarrayvector (lua_State *L, Table *t, unsigned int size) {
   unsigned int i;
   if (usesinline(t)) {
-    if (size > 4) {
+    if (size > t->inlinecap) {
       TValue *array = luaM_newvector(L, size, TValue);
       for (i = 0; i < t->sizearray; ++i)
         setobj2t(L, &array[i], &t->array[i]);
@@ -418,7 +418,8 @@ static Table *newtable (lua_State *L, size_t bytes) {
   GCObject *o = luaC_newobj(L, LUA_TTABLE, bytes);
   Table *t = gco2t(o);
   t->metatable = NULL;
-  t->flags = cast_byte(~LUA_TABLE_FLAGS);
+  t->flags = cast_byte(~LUA_TABLE_WATCHED);
+  t->inlinecap = 0;
   t->array = NULL;
   t->sizearray = 0;
   setnodevector(L, t, 0);
@@ -431,15 +432,17 @@ Table *luaH_new (lua_State *L) {
 }
 
 
-/* Keep short-lived four-element arrays in the table allocation. If the
+/* Keep short-lived vararg arrays in the table allocation. If the
 ** array grows, the original block stays intact until the table is freed. */
-Table *luaH_newarray4 (lua_State *L) {
-  int i;
-  Table *t = newtable(L, sizeof(Table) + 4 * sizeof(TValue));
-  t->flags |= LUA_TABLE_INLINE4;
+Table *luaH_newsmallarray (lua_State *L, unsigned int n) {
+  unsigned int i;
+  Table *t;
+  lua_assert(n > 0 && n <= 4);
+  t = newtable(L, sizeof(Table) + n * sizeof(TValue));
+  t->inlinecap = n;
   t->array = inlinearray(t);
-  t->sizearray = 4;
-  for (i = 0; i < 4; ++i)
+  t->sizearray = n;
+  for (i = 0; i < n; ++i)
     setnilvalue(&t->array[i]);
   return t;
 }

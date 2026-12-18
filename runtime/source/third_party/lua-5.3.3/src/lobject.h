@@ -499,7 +499,8 @@ typedef struct Node {
 typedef struct Table {
   CommonHeader;
   lu_byte flags;  /* 1<<p means tagmethod(p) is not present */
-  lu_byte lsizenode;  /* log2 of size of 'node' array */
+  lu_byte lsizenode : 5;  /* log2 of node count; MAXHBITS is 30 */
+  lu_byte inlinecap : 3;  /* original trailing array capacity, even after growth */
   unsigned int sizearray;  /* size of 'array' array */
   TValue *array;  /* array part */
   Node *node;

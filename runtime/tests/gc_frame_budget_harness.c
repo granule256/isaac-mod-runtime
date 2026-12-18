@@ -252,8 +252,27 @@ static int grow_array(lua_State *L) {
 static void test_varargs(void) {
   Alloc a={0};lua_State *L=newvm(&a);Table *t;
   CHECK(luaL_dostring(L,"local function pack(a,...) return {...} end "
+                      "return pack(0),pack(0,false),pack(0,{},nil),pack(0,2,nil,false)")==0);
+  CHECK(!usesinline(hvalue(L->top-4)));
+  for (int n=1;n<=3;n++) {
+    t=hvalue(L->top-4+n);
+    CHECK(usesinline(t) && t->sizearray==(unsigned)n);
+    CHECK(tablebytes(t)==sizeof(Table)+n*sizeof(TValue));
+    t->flags|=LUA_TABLE_WATCHED;
+    lua_pushinteger(L,17);lua_setfield(L,n+1,"field");
+    CHECK((t->flags & LUA_TABLE_WATCHED) && usesinline(t));
+    luaH_resizearray(L,t,n+1);
+    CHECK(!usesinline(t) && tablebytes(t)==sizeof(Table)+n*sizeof(TValue));
+    CHECK(ttisnil(&t->array[n]));
+    lua_gc(L,LUA_GCCOLLECT,0);
+  }
+  CHECK(lua_rawgeti(L,2,1)==LUA_TBOOLEAN && !lua_toboolean(L,-1));
+  CHECK(lua_rawgeti(L,3,1)==LUA_TTABLE);
+  CHECK(lua_rawgeti(L,4,3)==LUA_TBOOLEAN && !lua_toboolean(L,-1));
+  lua_settop(L,0);
+  CHECK(luaL_dostring(L,"local function pack(a,...) return {...} end "
                       "return pack(0,2,nil,false,{}),pack(0,1,2,3),pack(0,1,2,3,4,5)")==0);
-  CHECK(!usesinline(hvalue(L->top-1)) && !usesinline(hvalue(L->top-2)));
+  CHECK(!usesinline(hvalue(L->top-1)) && usesinline(hvalue(L->top-2)));
   lua_pop(L,2);t=hvalue(L->top-1);
   CHECK(usesinline(t) && t->sizearray==4);
   t->flags|=LUA_TABLE_WATCHED;

@@ -934,14 +934,15 @@ void luaV_execute (lua_State *L) {
         int b = GETARG_B(i);
         int c = GETARG_C(i);
         const Instruction *pc = nextpc;
-        /* Only pre-size a plain {...} with four actual arguments. Keep the
+        /* Only pre-size a plain {...} with one to four arguments. Keep the
         ** regular VARARG, SETLIST, stack checks and write barriers. */
-        int pack4 = b == 0 && c == 0 && !L->hookmask && cl->p->is_vararg &&
-          base - ci->func == cl->p->numparams + 5 &&
+        int extra = cast_int(base - ci->func) - cl->p->numparams - 1;
+        int small = b == 0 && c == 0 && !L->hookmask && cl->p->is_vararg &&
+          extra > 0 && extra <= 4 &&
           cl->p->code + cl->p->sizecode - pc >= 2 &&
           pc[0] == CREATE_ABC(OP_VARARG, GETARG_A(i) + 1, 0, 0) &&
           pc[1] == CREATE_ABC(OP_SETLIST, GETARG_A(i), 0, 1);
-        Table *t = pack4 ? luaH_newarray4(L) : luaH_new(L);
+        Table *t = small ? luaH_newsmallarray(L, extra) : luaH_new(L);
         sethvalue(L, ra, t);
         if (b != 0 || c != 0)
           luaH_resize(L, t, luaO_fb2int(b), luaO_fb2int(c));

@@ -144,7 +144,7 @@ InputActionMatchCaches g_InputMatches;
 constexpr std::size_t kCombatCacheWays = 4;
 std::array<EffectMatchCache, 8 * kCombatCacheWays> g_CombatMatches;
 const global_State* g_EffectMatchVm{};
-static_assert((1u << TM_EQ) < LUA_TABLE_INLINE4);
+static_assert((1u << TM_EQ) < LUA_TABLE_WATCHED);
 
 void WatchCallbackTable(lua_State* state, Table* table) {
     if ((table->flags & LUA_TABLE_WATCHED) == 0) {

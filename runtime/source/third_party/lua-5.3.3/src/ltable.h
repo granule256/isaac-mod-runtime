@@ -24,14 +24,11 @@
 */
 #define wgkey(n)		(&(n)->i_key.nk)
 
-/* Bits 0..TM_EQ cache missing metamethods. The two upper bits describe
-** the allocation and write tracking, independent of metamethod changes. */
-#define LUA_TABLE_INLINE4 0x40u
-#define LUA_TABLE_FLAGS (LUA_TABLE_WATCHED | LUA_TABLE_INLINE4)
-#define invalidateTMcache(t) ((t)->flags &= LUA_TABLE_FLAGS)
+/* Callback write tracking survives metamethod cache invalidation. */
+#define invalidateTMcache(t) ((t)->flags &= LUA_TABLE_WATCHED)
 #define inlinearray(t) ((TValue *)((t) + 1))
-#define usesinline(t) (((t)->flags & LUA_TABLE_INLINE4) && (t)->array == inlinearray(t))
-#define tablebytes(t) (sizeof(Table) + (((t)->flags & LUA_TABLE_INLINE4) ? 4 * sizeof(TValue) : 0))
+#define usesinline(t) ((t)->inlinecap && (t)->array == inlinearray(t))
+#define tablebytes(t) (sizeof(Table) + (t)->inlinecap * sizeof(TValue))
 
 
 /* returns the key, given the value of a table entry */
@@ -48,7 +45,7 @@ LUAI_FUNC const TValue *luaH_get (Table *t, const TValue *key);
 LUAI_FUNC TValue *luaH_newkey (lua_State *L, Table *t, const TValue *key);
 LUAI_FUNC TValue *luaH_set (lua_State *L, Table *t, const TValue *key);
 LUAI_FUNC Table *luaH_new (lua_State *L);
-LUAI_FUNC Table *luaH_newarray4 (lua_State *L);
+LUAI_FUNC Table *luaH_newsmallarray (lua_State *L, unsigned int n);
 LUAI_FUNC void luaH_resize (lua_State *L, Table *t, unsigned int nasize,
                                                     unsigned int nhsize);
 LUAI_FUNC void luaH_resizearray (lua_State *L, Table *t, unsigned int nasize);
