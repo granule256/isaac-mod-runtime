@@ -171,14 +171,27 @@ static void test_pressure(void) {
   CHECK(call(L,automatic)==LUA_OK);lua_gc_budgetinfo(L,&info);
   CHECK(info.pressure==1);CHECK(info.spent<=3*4+c.cost);
   closevm(L,&a);
+
+  /* The initial sweep estimate includes garbage still waiting to be freed. */
+  L=newvm(&a);lua_gc(L,LUA_GCCOLLECT,0);
+  CHECK(G(L)->GCestimate<32768);
+  garbage(L,3000);luaC_runtilstate(L,bitmask(GCSswpallgc));
+  CHECK(G(L)->GCestimate>=32768);
+  budget(L,&c,3,32768);luaE_setdebt(G(L),100000);
+  CHECK(call(L,automatic)==LUA_OK);lua_gc_budgetinfo(L,&info);
+  CHECK(info.pressure==1 && info.spent>3 && info.spent<=3*4+c.cost);
+  CHECK(G(L)->gcbudget.framePeakHeap>=32768 && G(L)->gcbudget.emergencies==0);
+  closevm(L,&a);
 }
 static int allocate(lua_State *L) {lua_newuserdata(L,1024);return 1;}
 static void test_oom(void) {
   Alloc a={0};Clock c={0,10};lua_State *L=newvm(&a);size_t old;
   garbage(L,5000);budget(L,&c,1,0);CHECK(call(L,automatic)==LUA_OK);lua_gc(L,LUA_GCSTOP,0);old=a.live;
   a.fail=1;lua_pushcfunction(L,allocate);CHECK(lua_pcall(L,0,1,0)==LUA_OK);
+  CHECK(G(L)->gcbudget.emergencies==1 && G(L)->gcbudget.lastEmergencyHeap==old);
   CHECK(a.failed==1);CHECK(a.live<old);CHECK(lua_isuserdata(L,-1));lua_pop(L,1);
   a.fail=2;CHECK(call(L,allocate)==LUA_ERRMEM);lua_pop(L,1);CHECK(a.failed==3);CHECK(!G(L)->gcrunning);
+  CHECK(G(L)->gcbudget.emergencies==2);
   closevm(L,&a);
 }
 static void test_isolation(void) {

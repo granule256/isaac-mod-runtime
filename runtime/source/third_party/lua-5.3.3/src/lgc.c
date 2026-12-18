@@ -1107,6 +1107,7 @@ static lu_mem singlestep (lua_State *L, int paced) {
         return (n * GCFINALIZECOST);
       }
       else {  /* emergency mode or no more finalizers */
+        g->gcbudget.lastLiveBytes = g->GCestimate;
         g->gcstate = GCSpause;  /* finish collection */
         return 0;
       }
@@ -1232,6 +1233,8 @@ LUA_API void lua_gc_beginframe (lua_State *L, uint64_t serial) {
   b->hasframe = 1;
   b->info.frame = serial;
   b->info.spent = 0;
+  if (gettotalbytes(G(L)) > b->framePeakHeap)
+    b->framePeakHeap = gettotalbytes(G(L));
   ++b->info.frames;
 }
 
@@ -1263,12 +1266,12 @@ void luaC_autostep (lua_State *L, int continuation) {
     ++b->info.deferred;
     return;
   }
-  /* Pressure is transient growth beyond a bounded live set. Once the live
-  ** estimate itself exceeds highwater, absolute heap size no longer grants
-  ** extra throughput or every slice would remain on the 4x budget path. */
+  /* Atomic resets GCestimate to the entire unswept heap. Compare against
+  ** the last completed cycle so pending garbage cannot cancel pressure.
+  ** A retained live set above highwater still gets the normal budget. */
   pressure = b->info.highwater &&
              gettotalbytes(g) >= b->info.highwater &&
-             g->GCestimate < b->info.highwater;
+             b->lastLiveBytes < b->info.highwater;
   /* Pressure can increase throughput, but must not turn an incremental slice
   ** into an entire cycle. */
   limit = pressure ? (b->info.budget > UINT64_MAX / 4
@@ -1290,8 +1293,7 @@ void luaC_autostep (lua_State *L, int continuation) {
     ++b->info.steps;
     elapsed = b->clock(b->context) - started;
     if (g->gcstate == GCSpause) break;
-    if (pressure && (gettotalbytes(g) < b->info.highwater ||
-                     g->GCestimate >= b->info.highwater)) {
+    if (pressure && gettotalbytes(g) < b->info.highwater) {
       pressure = 0;
       limit = b->info.budget;
     }
@@ -1332,7 +1334,11 @@ LUA_API void lua_gc_advance (lua_State *L) {
 void luaC_fullgc (lua_State *L, int isemergency) {
   global_State *g = G(L);
   lua_assert(g->gckind == KGC_NORMAL);
-  if (isemergency) g->gckind = KGC_EMERGENCY;  /* set flag */
+  if (isemergency) {
+    ++g->gcbudget.emergencies;
+    g->gcbudget.lastEmergencyHeap = gettotalbytes(g);
+    g->gckind = KGC_EMERGENCY;
+  }
   if (keepinvariant(g)) {  /* black objects? */
     entersweep(L); /* sweep everything to turn them back to white */
   }

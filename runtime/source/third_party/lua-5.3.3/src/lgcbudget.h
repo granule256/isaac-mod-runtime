@@ -39,6 +39,10 @@ typedef struct lua_GCBudget {
   int automaticpause;
   int minimumpause;
   size_t maxthreshold;
+  size_t lastLiveBytes;  /* last completed sweep, not its initial total */
+  uint64_t emergencies;
+  size_t lastEmergencyHeap;
+  size_t framePeakHeap;
 } lua_GCBudget;
 
 #endif
