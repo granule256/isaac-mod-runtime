@@ -154,6 +154,7 @@ typedef struct global_State {
   lua_GCBudget gcbudget;  /* appended: existing field offsets stay unchanged */
   unsigned long long isaacTableEpoch;
   TString *isaacListenerKeys[4];  /* field names only, never listener values */
+  TString *isaacEntityKeys[4];  /* registry and method keys, not live tables */
 } global_State;
 
 

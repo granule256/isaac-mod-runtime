@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 class EntityHandleLookupCostTests(unittest.TestCase):
     def test_identity_checks_remain_live_without_linear_npc_probing(self):
         source = (ROOT / 'runtime/src/interfaces/lua/isaac_api.cpp').read_text()
-        body = function(source, 'EntityHandle* TryGetEntityHandle(')
+        body = function(source, 'TString** EntityLookupKeys(') + '\n' + function(source, 'EntityHandle* TryGetEntityHandle(')
         header = (ROOT / 'runtime/source/lua_object_handles.hpp').read_text()
         names = list(dict.fromkeys(re.findall(r'kEntity\w*Metatable', body)))
         constants = '\n'.join(re.search(
@@ -30,6 +30,9 @@ extern "C" {
 #include "lua.h"
 #include "lauxlib.h"
 #include "lualib.h"
+#include "lstate.h"
+#include "lstring.h"
+#include "ltable.h"
 }
 struct EntityHandle {void* entity;void* lifetime;};
 unsigned probes{};
@@ -96,7 +99,8 @@ int main() {
   if(TryGetEntityHandle(L,-1)!=value)return 25;
   probes=0;
   if(TryGetEntityHandle(L,1)!=value||lua_gettop(L)!=1)return 19;
-  const unsigned limit=!std::strcmp(name,kEntityPlayerMetatable)?1:2;
+  const unsigned limit=(!std::strcmp(name,kEntityPlayerMetatable)||
+                        !std::strcmp(name,kEntityTearMetatable))?0:2;
   if(probes>limit){std::fprintf(stderr,"%s needs %u metatable probes (limit %u)",name,probes,limit);return 20;}
   lua_pop(L,1);
  }

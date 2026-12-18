@@ -147,6 +147,7 @@ extern "C" {
 #include <lauxlib.h>
 #include "lgc.h"
 #include "lstate.h"
+#include "lstring.h"
 #include "ltable.h"
 #include "probe_gate.hpp"
 }
@@ -1794,6 +1795,19 @@ std::uintptr_t ValidatedTypedEntity(const EntityHandle* handle, std::uintptr_t v
 // 所以玩家专属字段不会因为这一句而串到别的实体上。
 // 全部实体视图复用同一句柄布局，识别名单只能有一份。此处仅识别Lua userdata，
 // 后续ValidatedEntity/Player必须先核token再碰引擎内存；不是实体返回空且不抛错。
+// Only immutable names are rooted. The tables, functions and receiver identity
+// must still be read from this VM on every call, including after a nested call.
+TString** EntityLookupKeys(lua_State* state) {
+    auto** keys = G(state)->isaacEntityKeys;
+    if (!keys[3]) {
+        keys[0] = luaS_new(state, kEntityPlayerMetatable);
+        keys[1] = luaS_new(state, kEntityTearMetatable);
+        keys[2] = luaS_new(state, kEntityMetatable);
+        keys[3] = luaS_new(state, "__methods");
+    }
+    return keys;
+}
+
 EntityHandle* TryGetEntityHandle(lua_State* state, int index) noexcept {
     if (state == nullptr || index == 0) {
         return nullptr;
@@ -1803,9 +1817,25 @@ EntityHandle* TryGetEntityHandle(lua_State* state, int index) noexcept {
         kEntityProjectileMetatable, kEntityTearMetatable, kEntityBombMetatable, kEntitySlotMetatable,
         kEntityLaserMetatable, kEntityKnifeMetatable, kEntityNPCMetatable, kEntityFamiliarMetatable,
     };
-    // 玩家保留原来的短路径；其余视图在本次识别中共用真实元表。
-    auto* handle = static_cast<EntityHandle*>(luaL_testudata(state, index, metatables[0]));
-    if (handle != nullptr) return handle;
+    // Method receivers dominate tear updates. Check the live registry, never
+    // the userdata type name or a cached table pointer. Preserve dynamic lookups.
+    auto* receiver = state->ci->func + 1;
+    const auto* registry = &G(state)->l_registry;
+    EntityHandle* handle = nullptr;
+    if (index == 1 && receiver < state->top && ttisfulluserdata(receiver) &&
+        ttistable(registry) && !hvalue(registry)->metatable) {
+        auto* object = uvalue(receiver);
+        auto** keys = EntityLookupKeys(state);
+        const auto matches = [&](TString* key) {
+            const auto* value = luaH_getstr(hvalue(registry), key);
+            return ttistable(value) && hvalue(value) == object->metatable;
+        };
+        if (matches(keys[0]) || matches(keys[1]))
+            return static_cast<EntityHandle*>(static_cast<void*>(getudatamem(object)));
+    } else {
+        handle = static_cast<EntityHandle*>(luaL_testudata(state, index, metatables[0]));
+        if (handle != nullptr) return handle;
+    }
     handle = static_cast<EntityHandle*>(lua_touserdata(state, index));
     if (handle == nullptr) return nullptr;
     // registry 自带元方法时保留原探测次序，避免改变动态查找的副作用。
@@ -3069,25 +3099,18 @@ int IndexEntity(lua_State* state, EntityView view) {
     // 模组包装基类 __index 后会把子类对象传回这里；基类接受全部实体视图，
     // 子类入口仍要求自身元表，后面的 token 与原生指针校验保持不变。
     EntityHandle* handle = nullptr;
-    if (view == EntityView::Player) {
-        handle = static_cast<EntityHandle*>(lua_touserdata(state, 1));
-        if (handle && lua_getmetatable(state, 1)) {
-            // The raw hit is equivalent to luaL_checkudata's registry lookup,
-            // and leaves the validated receiver metatable ready for method lookup.
-            lua_pushstring(state, metatable);
-            lua_rawget(state, LUA_REGISTRYINDEX);
-            const bool matches = lua_rawequal(state, -1, -2) != 0;
-            lua_pop(state, 1);
-            if (!matches) {
-                lua_pop(state, 1);
-                handle = nullptr;
-            }
-        } else {
-            handle = nullptr;
-        }
+    const auto* registry = &G(state)->l_registry;
+    const auto* receiver = state->ci->func + 1;
+    if ((view == EntityView::Player || view == EntityView::Tear) &&
+        receiver < state->top && ttisfulluserdata(receiver) && ttistable(registry)) {
+        auto* object = uvalue(receiver);
+        auto* key = EntityLookupKeys(state)[view == EntityView::Player ? 0 : 1];
+        const auto* type = luaH_getstr(hvalue(registry), key);
+        if (ttistable(type) && object->metatable == hvalue(type))
+            handle = static_cast<EntityHandle*>(static_cast<void*>(getudatamem(object)));
     }
-    const bool havePlayerMetatable = handle != nullptr;
-    if (!havePlayerMetatable) {
+    const bool checkedReceiver = handle != nullptr;
+    if (!checkedReceiver) {
         handle = view == EntityView::Base
             ? CheckEntityHandle(state, 1)
             : static_cast<EntityHandle*>(luaL_checkudata(state, 1, metatable));
@@ -3155,6 +3178,7 @@ int IndexEntity(lua_State* state, EntityView view) {
           matchesMethodKey("ToLaser") || matchesMethodKey("ToProjectile") ||
           matchesMethodKey("ToBomb") || matchesMethodKey("ToKnife"))) ||
         (field[0] == 'H' && (matchesMethodKey("HasCollectible") ||
+                              (view == EntityView::Tear && matchesMethodKey("HasTearFlags")) ||
                               matchesMethodKey("HasTrinket") ||
                               matchesMethodKey("HasCurseMistEffect"))) ||
         (field[0] == 'I' && (matchesMethodKey("IsDead") ||
@@ -3163,7 +3187,6 @@ int IndexEntity(lua_State* state, EntityView view) {
         (field[0] == 'A' && matchesMethodKey("AreControlsEnabled"));
     // 纯方法键的查找不使用原生状态，方法执行时仍由各自入口校验。
     // 字段读取保留即时校验：Player 要求精确 vptr，其余使用 Entity 家族范围。
-    if (havePlayerMetatable && !methodOnly) lua_pop(state, 1);
     const std::uintptr_t entity = methodOnly ? 0 :
         (view == EntityView::Player ? ValidatedEntityPlayer(handle) : ValidatedEntity(handle));
     const bool controllerField = view == EntityView::Player && field[0] == 'C' &&
@@ -3176,16 +3199,19 @@ int IndexEntity(lua_State* state, EntityView view) {
         }
     }
     if (entity != 0) {
+        if (view == EntityView::Tear && matchesMethodKey("SpawnerEntity")) {
+            if (const int pushed = TryPushExtendedEntityField(state, entity, field)) return pushed;
+        }
         // 三个身份字段无子类覆盖；复用原读取和计数，省去扩展字段的逐组探测。
         if (((field[0] == 'T' && std::strcmp(field, "Type") == 0) ||
              (field[0] == 'V' && std::strcmp(field, "Variant") == 0) ||
              (field[0] == 'S' && std::strcmp(field, "SubType") == 0)) &&
             PushEntityField(state, entity, field, view == EntityView::Player)) return 1;
-        // Projectile geometry has no subtype override. Keep validation and
-        // fresh vectors, but bypass the unrelated extension field probes.
-        if (view == EntityView::Projectile &&
+        // These fields have no subtype override. Keep fresh vectors and
+        // frame counts; parent and spawner still require the extended binding.
+        if ((view == EntityView::Projectile || view == EntityView::Tear) &&
             (matchesMethodKey("Position") || matchesMethodKey("Velocity") ||
-             matchesMethodKey("Size")) &&
+             matchesMethodKey("Size") || (view == EntityView::Tear && matchesMethodKey("FrameCount"))) &&
             PushEntityField(state, entity, field, false)) return 1;
         if (view == EntityView::Player &&
             (std::strcmp(field, "ControllerIndex") == 0 ||
@@ -3243,9 +3269,35 @@ int IndexEntity(lua_State* state, EntityView view) {
 #endif
     // Preserve the existing string-prefix behavior for embedded NUL keys.
     const bool useOriginalKey = std::memchr(field, '\0', fieldLength) == nullptr;
-    const bool methodFound = havePlayerMetatable && methodOnly
-        ? PushMethodFromMetatable(state, field, useOriginalKey)
-        : PushMethodFrom(state, view == EntityView::Player ? nullptr : metatable, field, useOriginalKey);
+    if (checkedReceiver && methodOnly && useOriginalKey) {
+        // Probe only plain tables. An inherited method must respect an
+        // overridden base __index and either method table's live __index.
+        auto** keys = EntityLookupKeys(state);
+        const auto lookup = [&](Table* type) -> const TValue* {
+            const auto* methods = luaH_getstr(type, keys[3]);
+            if (!ttistable(methods)) return nullptr;
+            auto* table = hvalue(methods);
+            const auto* value = luaH_getstr(table, tsvalue(state->ci->func + 2));
+            return ttisnil(value) && table->metatable ? nullptr : value;
+        };
+        const auto* value = lookup(uvalue(state->ci->func + 1)->metatable);
+        if (value && ttisnil(value)) {
+            const auto* base = luaH_getstr(hvalue(registry), keys[2]);
+            value = nullptr;
+            if (ttistable(base)) {
+                const auto* index = luaH_getstr(hvalue(base), G(state)->tmname[TM_INDEX]);
+                if (ttislcf(index) && fvalue(index) == EntityIndex)
+                    value = lookup(hvalue(base));
+            }
+        }
+        if (value) {
+            setobj2s(state, state->top, value);
+            ++state->top;
+            return 1;
+        }
+    }
+    const bool methodFound = PushMethodFrom(
+        state, view == EntityView::Player ? nullptr : metatable, field, useOriginalKey);
     if (methodFound) {
         return 1;
     }

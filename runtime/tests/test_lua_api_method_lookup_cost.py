@@ -23,6 +23,7 @@ extern "C" {
 #include "lualib.h"
 #include "lgc.h"
 #include "lstate.h"
+#include "lstring.h"
 #include "ltable.h"
 }
 unsigned methodTableCalls{};
@@ -35,6 +36,8 @@ void RememberEntityPlayerController(void*,std::int32_t){}
 }
 enum class EntityView {Base,Player,Pickup,Projectile,Tear,Laser,Npc,Familiar,Bomb,Knife};
 constexpr const char* kEntityMetatable="Entity";
+constexpr const char* kEntityTearMetatable="Player";
+constexpr const char* kEntityPlayerMetatable="Player";
 const char* EntityViewMetatable(EntityView v){return v==EntityView::Base?"Entity":"Player";}
 EntityHandle* CheckEntityHandle(lua_State* L,int i){return static_cast<EntityHandle*>(lua_touserdata(L,i));}
 unsigned validations=0;
@@ -55,7 +58,11 @@ int Probe(lua_State*,std::uintptr_t,const char*){++probes;return 0;}
 #define TryPushApi400EffectMethod Probe
 #define TryPushApi400EntityField Probe
 #define TryPushRPlusEntityField Probe
-#define TryPushExtendedEntityField Probe
+int TryPushExtendedEntityField(lua_State*L,std::uintptr_t,const char*name){
+ ++probes;
+ if(!std::strcmp(name,"SpawnerEntity")){lua_pushinteger(L,fieldValue);return 1;}
+ return 0;
+}
 #define TryPushApi500EntityField Probe
 #define TryPushApi600EntityField Probe
 #define TryPushApi600ExtraEntityField Probe
@@ -68,6 +75,7 @@ std::atomic<unsigned long long>g_EntityStringFieldReads{},g_LastEntityStringFiel
 int EntityIndex(lua_State*);
 '''
   body=function(source,'bool PushMethodFromMetatable(')+'\n'+function(source,'bool PushMethodFrom(')+'\n'+function(source,'int IndexEntity(')+'\n'+function(source,'int EntityToNpc(lua_State* state) {')+'\nint EntityIndex(lua_State*L){return IndexEntity(L,EntityView::Base);}\nint PlayerIndex(lua_State*L){return IndexEntity(L,EntityView::Player);}\n'
+  body=function(source,'TString** EntityLookupKeys(')+'\n'+body
   main=r'''
 int main(){auto*L=luaL_newstate();luaL_requiref(L,"_G",luaopen_base,1);lua_pop(L,1);
  for(const char*n:{"Entity","Player"}){luaL_newmetatable(L,n);lua_pushcfunction(L,!std::strcmp(n,"Entity")?EntityIndex:PlayerIndex);lua_setfield(L,-2,"__index");lua_newtable(L);lua_setfield(L,-2,"__methods");lua_setglobal(L,!std::strcmp(n,"Entity")?"base":"sub");}
@@ -101,7 +109,28 @@ int main(){auto*L=luaL_newstate();luaL_requiref(L,"_G",luaopen_base,1);lua_pop(L
  lua_setglobal(L,"projectile");probes=0;
  if(luaL_dostring(L,"assert(projectile(p,'Position')==8 and projectile(p,'Velocity')==8 and projectile(p,'Size')==8)"))return 30;
  if(probes!=3)return 31;
+ lua_pushcfunction(L,[](lua_State* state){return IndexEntity(state,EntityView::Tear);});
+ lua_setglobal(L,"tear");probes=0;
+ if(luaL_dostring(L,"assert(tear(p,'FrameCount')==8 and tear(p,'Velocity')==8 and tear(p,'Position')==8)"))return 33;
+ if(probes!=3){std::fprintf(stderr,"tear field probes: %d",probes);return 34;}
+ probes=0;
+ if(luaL_dostring(L,"assert(tear(p,'SpawnerEntity')==8)")||probes!=1)return 38;
+ probes=0;validations=0;
+ if(luaL_dostring(L,R"lua(
+ base.__methods.GetData=11
+ assert(tear(p,'GetData')==11)
+ sub.__methods.GetData=false;assert(tear(p,'GetData')==false)
+ sub.__methods.GetData=nil;collectgarbage('collect')
+ base.__methods.GetData=12;assert(tear(p,'GetData')==12)
+ local saved=base.__index
+ base.__index=function(o,k) assert(o==p);return k end
+ assert(tear(p,'GetData')=='GetData')
+ base.__index=saved;base.__methods.GetData=nil
+ assert(tear(p,'HasTearFlags')==nil)
+ )lua"))return 35;
+ if(probes||validations)return 36;
  h->valid=false;probes=0;
+ if(luaL_dostring(L,"assert(tear(p,'FrameCount')==nil and tear(p,'Velocity')==nil)")||probes)return 37;
  if(luaL_dostring(L,"assert(projectile(p,'Position')==nil and projectile(p,'Size')==nil)")||probes)return 32;
  h->valid=true;
  readable=false;
