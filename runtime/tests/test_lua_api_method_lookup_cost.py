@@ -73,15 +73,49 @@ bool PushEntityProjectileField(lua_State*,std::uintptr_t,const char*){++probes;r
 bool PushEntityNpcField(lua_State*,std::uintptr_t,const char*){++probes;return false;}
 std::atomic<unsigned long long>g_EntityStringFieldReads{},g_LastEntityStringFieldHead{};
 int EntityIndex(lua_State*);
+int EntityPlayerIndex(lua_State*);
+int EntityTearIndex(lua_State*);
+unsigned indexCalls{};
+void countHook(lua_State*,lua_Debug*){}
 '''
-  body=function(source,'bool PushMethodFromMetatable(')+'\n'+function(source,'bool PushMethodFrom(')+'\n'+function(source,'int IndexEntity(')+'\n'+function(source,'int EntityToNpc(lua_State* state) {')+'\nint EntityIndex(lua_State*L){return IndexEntity(L,EntityView::Base);}\nint PlayerIndex(lua_State*L){return IndexEntity(L,EntityView::Player);}\n'
-  body=function(source,'TString** EntityLookupKeys(')+'\n'+body
+  body='\n'.join(function(source, name) for name in (
+   'TString** EntityLookupKeys(', 'bool PushMethodFromMetatable(', 'bool PushMethodFrom(',
+   'const TValue* LookupEntityMethod(', 'const TValue* ResolveEntityMethod(',
+   'int IndexEntity(', 'int EntityToNpc(lua_State* state) {'))
+  body+=r'''
+int EntityIndex(lua_State*L){return IndexEntity(L,EntityView::Base);}
+int EntityPlayerIndex(lua_State*L){++indexCalls;return IndexEntity(L,EntityView::Player);}
+int EntityTearIndex(lua_State*L){++indexCalls;return IndexEntity(L,EntityView::Tear);}
+'''
   main=r'''
 int main(){auto*L=luaL_newstate();luaL_requiref(L,"_G",luaopen_base,1);lua_pop(L,1);
- for(const char*n:{"Entity","Player"}){luaL_newmetatable(L,n);lua_pushcfunction(L,!std::strcmp(n,"Entity")?EntityIndex:PlayerIndex);lua_setfield(L,-2,"__index");lua_newtable(L);lua_setfield(L,-2,"__methods");lua_setglobal(L,!std::strcmp(n,"Entity")?"base":"sub");}
+ for(const char*n:{"Entity","Player"}){luaL_newmetatable(L,n);lua_pushcfunction(L,!std::strcmp(n,"Entity")?EntityIndex:EntityPlayerIndex);lua_setfield(L,-2,"__index");lua_newtable(L);lua_setfield(L,-2,"__methods");lua_setglobal(L,!std::strcmp(n,"Entity")?"base":"sub");}
  auto*h=static_cast<EntityHandle*>(lua_newuserdata(L,sizeof(EntityHandle)));h->valid=true;luaL_getmetatable(L,"Player");lua_setmetatable(L,-2);lua_setglobal(L,"p");
  auto*b=static_cast<EntityHandle*>(lua_newuserdata(L,sizeof(EntityHandle)));b->valid=true;luaL_getmetatable(L,"Entity");lua_setmetatable(L,-2);lua_setglobal(L,"e");
  lua_pushcfunction(L,EntityToNpc);lua_setglobal(L,"productionToNPC");
+ EntityLookupKeys(L);
+#if !EXL_DIAGNOSTIC_PROBES
+ G(L)->isaacEntityMethod=ResolveEntityMethod;
+#endif
+ lua_pushcfunction(L,EntityTearIndex);lua_setglobal(L,"tearIndex");
+ if(luaL_dostring(L,R"lua(
+ base.__methods.GetData=function(self)return self end
+ assert(p:GetData()==p)
+ playerIndex=sub.__index
+ sub.__index=tearIndex
+ assert(p:GetData()==p)
+ sub.__methods.GetData=false;assert(p.GetData==false)
+ sub.__methods.GetData=nil;collectgarbage('collect')
+ base.__methods.GetData=function()return 42 end
+ assert(p:GetData()==42)
+ )lua"))return 42;
+#if !EXL_DIAGNOSTIC_PROBES
+ if(indexCalls){std::fprintf(stderr,"plain lookup entered C __index %u times",indexCalls);return 43;}
+#endif
+ indexCalls=0;lua_sethook(L,countHook,LUA_MASKCALL,0);
+ if(luaL_dostring(L,"assert(p:GetData()==42)")||indexCalls!=1)return 44;
+ lua_sethook(L,nullptr,0,0);
+ if(luaL_dostring(L,"sub.__index=playerIndex;base.__methods.GetData=nil"))return 45;
  const char*script=R"lua(
  for _,k in ipairs({'GetData','ToPlayer','IsVulnerableEnemy','IsActiveEnemy','IsFrame'})do
   base.__methods[k]=function()return 10 end;assert(e[k](e)==10)

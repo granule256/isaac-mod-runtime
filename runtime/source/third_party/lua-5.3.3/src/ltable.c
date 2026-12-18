@@ -607,6 +607,27 @@ const TValue *luaH_get (Table *t, const TValue *key) {
   switch (ttype(key)) {
     case LUA_TSHRSTR: return luaH_getshortstr(t, tsvalue(key));
     case LUA_TNUMINT: return luaH_getint(t, ivalue(key));
+    /* Lifetime maps and listener owners are keyed by pointer identity.
+       Keep the original buckets and distinguish tables from light pointers
+       even if they have exactly the same address. */
+    case LUA_TLIGHTUSERDATA: {
+      void *p = pvalue(key);
+      Node *n = hashpointer(t, p);
+      for (;;) {
+        if (ttislightuserdata(gkey(n)) && pvalue(gkey(n)) == p) return gval(n);
+        if (!gnext(n)) return luaO_nilobject;
+        n += gnext(n);
+      }
+    }
+    case LUA_TTABLE: {
+      Table *p = hvalue(key);
+      Node *n = hashpointer(t, p);
+      for (;;) {
+        if (ttistable(gkey(n)) && hvalue(gkey(n)) == p) return gval(n);
+        if (!gnext(n)) return luaO_nilobject;
+        n += gnext(n);
+      }
+    }
     case LUA_TNIL: return luaO_nilobject;
     case LUA_TNUMFLT: {
       lua_Integer k;

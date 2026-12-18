@@ -179,6 +179,18 @@ void luaV_finishget (lua_State *L, const TValue *t, TValue *key, StkId val,
       /* else will try the metamethod */
     }
     if (ttisfunction(tm)) {  /* is metamethod a function? */
+      /* Only an unwrapped entity binding can resolve a plain method without
+         entering C. The resolver cannot allocate, call Lua or retain a slot. */
+      if (ttislcf(tm) && ttisfulluserdata(t) && ttisshrstring(key) &&
+          G(L)->isaacEntityMethod && isLua(L->ci) && !L->hookmask &&
+          L->nCcalls + 1 < LUAI_MAXCCALLS) {
+        const TValue *method = G(L)->isaacEntityMethod(L, fvalue(tm), uvalue(t),
+                                                      tsvalue(key));
+        if (method != NULL) {
+          setobj2s(L, val, method);
+          return;
+        }
+      }
       luaT_callTM(L, tm, t, key, val, 1);  /* call it */
       return;
     }

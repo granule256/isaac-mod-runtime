@@ -52,6 +52,30 @@ class EntityQueryAllocationCostTests(unittest.TestCase):
             result = subprocess.run([str(work / "test")], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_owner_and_lifetime_keys_with_identical_addresses(self):
+        self.run_driver(r'''
+int main() {
+    auto* L = luaL_newstate(); assert(L);
+    lua_newtable(L);
+    lua_newtable(L);
+    void* address = const_cast<void*>(lua_topointer(L, 2));
+    lua_pushvalue(L, 2); lua_pushinteger(L, 11); lua_rawset(L, 1);
+    lua_pushinteger(L, 22); lua_rawsetp(L, 1, address);
+    for (int i = 0; i < 128; ++i) {
+        lua_newtable(L); lua_pushinteger(L, i); lua_rawset(L, 1);
+    }
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    lua_pushvalue(L, 2); lua_rawget(L, 1);
+    assert(lua_tointeger(L, -1) == 11); lua_pop(L, 1);
+    lua_rawgetp(L, 1, address);
+    assert(lua_tointeger(L, -1) == 22); lua_pop(L, 1);
+    lua_pushvalue(L, 2); lua_pushnil(L); lua_rawset(L, 1);
+    lua_pop(L, 1); lua_gc(L, LUA_GCCOLLECT, 0);
+    lua_rawgetp(L, 1, address); assert(lua_tointeger(L, -1) == 22);
+    lua_close(L);
+}
+''')
+
     def test_warm_lifetime_lookup_avoids_redundant_lua_api_lookups(self):
         # Count real Lua C API calls without replacing the map or token implementation.
         body = r'''

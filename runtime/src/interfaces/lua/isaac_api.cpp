@@ -3098,6 +3098,47 @@ int PushFamiliarOrbitField(lua_State* state,const EntityHandle* handle,const cha
     }
     return 1;
 }
+// Return a live slot only when no Lua code can run during the lookup.
+const TValue* LookupEntityMethod(lua_State* state, Table* type, TString* name, EntityView view) {
+    auto** keys = G(state)->isaacEntityKeys;
+    const auto lookup = [&](Table* table) -> const TValue* {
+        const auto* methods = luaH_getshortstr(table, keys[3]);
+        if (!ttistable(methods)) return nullptr;
+        auto* entries = hvalue(methods);
+        const auto* value = luaH_getstr(entries, name);
+        return ttisnil(value) && entries->metatable ? nullptr : value;
+    };
+    const auto* value = lookup(type);
+    if (view == EntityView::Base || !value || !ttisnil(value)) return value;
+    const auto* base = luaH_getshortstr(hvalue(&G(state)->l_registry), keys[2]);
+    if (!ttistable(base)) return nullptr;
+    const auto* index = luaH_getshortstr(hvalue(base), G(state)->tmname[TM_INDEX]);
+    return ttislcf(index) && fvalue(index) == EntityIndex ? lookup(hvalue(base)) : nullptr;
+}
+
+#if !EXL_DIAGNOSTIC_PROBES && !PERF_API_WRAPPER
+const TValue* ResolveEntityMethod(lua_State* state, lua_CFunction index, Udata* object, TString* key) {
+    // Only exact, method-only keys. Embedded NULs need IndexEntity's prefix rule.
+    const auto matches = [key](const auto& name) {
+        return key->shrlen == sizeof(name) - 1 && std::memcmp(getstr(key), name, sizeof(name) - 1) == 0;
+    };
+    if (!matches("GetData") && !matches("ToPlayer") && !matches("ToNPC") &&
+        !matches("IsVulnerableEnemy") && !matches("IsFrame") && !matches("HasCollectible")) return nullptr;
+    EntityView view;
+    if (index == EntityTearIndex) view = EntityView::Tear;
+    else if (index == EntityPlayerIndex) view = EntityView::Player;
+    else if (index == EntityIndex) view = EntityView::Base;
+    else return nullptr;
+    const auto* registry = &G(state)->l_registry;
+    auto** keys = G(state)->isaacEntityKeys;
+    if (!keys[3] || !ttistable(registry) || hvalue(registry)->metatable) return nullptr;
+    auto* typeKey = keys[view == EntityView::Player ? 0 : view == EntityView::Tear ? 1 : 2];
+    const auto* type = luaH_getshortstr(hvalue(registry), typeKey);
+    if (!ttistable(type) || hvalue(type) != object->metatable) return nullptr;
+    return LookupEntityMethod(state, object->metatable, key, view);
+}
+#endif
+
 int IndexEntity(lua_State* state, EntityView view) {
     const char* metatable = EntityViewMetatable(view);
     // 模组包装基类 __index 后会把子类对象传回这里；基类接受全部实体视图，
@@ -3279,26 +3320,8 @@ int IndexEntity(lua_State* state, EntityView view) {
     // Preserve the existing string-prefix behavior for embedded NUL keys.
     const bool useOriginalKey = std::memchr(field, '\0', fieldLength) == nullptr;
     if (checkedReceiver && methodOnly && useOriginalKey) {
-        // Probe only plain tables. An inherited method must respect an
-        // overridden base __index and either method table's live __index.
-        auto** keys = EntityLookupKeys(state);
-        const auto lookup = [&](Table* type) -> const TValue* {
-            const auto* methods = luaH_getstr(type, keys[3]);
-            if (!ttistable(methods)) return nullptr;
-            auto* table = hvalue(methods);
-            const auto* value = luaH_getstr(table, tsvalue(state->ci->func + 2));
-            return ttisnil(value) && table->metatable ? nullptr : value;
-        };
-        const auto* value = lookup(uvalue(state->ci->func + 1)->metatable);
-        if (view != EntityView::Base && value && ttisnil(value)) {
-            const auto* base = luaH_getstr(hvalue(registry), keys[2]);
-            value = nullptr;
-            if (ttistable(base)) {
-                const auto* index = luaH_getstr(hvalue(base), G(state)->tmname[TM_INDEX]);
-                if (ttislcf(index) && fvalue(index) == EntityIndex)
-                    value = lookup(hvalue(base));
-            }
-        }
+        const auto* value = LookupEntityMethod(state, uvalue(state->ci->func + 1)->metatable,
+                                               tsvalue(state->ci->func + 2), view);
         if (value) {
             setobj2s(state, state->top, value);
             ++state->top;
@@ -13638,6 +13661,9 @@ void RegisterViewMetatables(lua_State* state) {
     // `EntityTear`：`Entity:ToTear()` 的返回值。
     // 与 `EntityProjectile` 同一形态 —— 字段回落到 `Entity` 的（走 `IndexEntity` 的 else 分支），
     // 方法先查本元表（目前一条 `ChangeVariant`）、再回落 `Entity`。
+#if !EXL_DIAGNOSTIC_PROBES && !PERF_API_WRAPPER
+    G(state)->isaacEntityMethod = ResolveEntityMethod;
+#endif
     luaL_newmetatable(state, kEntityTearMetatable);
     lua_newtable(state);
     static_cast<void>(AttachEntityTearMethods(state));
