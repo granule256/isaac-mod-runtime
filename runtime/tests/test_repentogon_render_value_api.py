@@ -114,7 +114,7 @@ struct ExpectedApi {
     const char* name;
 };
 
-static constexpr std::array<ExpectedApi, 41> kExpectedApis{{
+static constexpr std::array<ExpectedApi, 44> kExpectedApis{{
     {0x0E031000, "Point", "Point"},
     {0x0E031001, "Point", "GetColor"},
     {0x0E031002, "Point", "GetIsWorldSpace"},
@@ -154,6 +154,9 @@ static constexpr std::array<ExpectedApi, 41> kExpectedApis{{
     {0x0E031036, "SourceQuad", "ConvertToPixelSpace"},
     {0x0E031037, "SourceQuad", "ConvertToUVSpace"},
     {0x0E031040, "Renderer", "LoadImage"},
+    {0x0E031043, "Renderer", "CreateImage"},
+    {0x0E031044, "Renderer", "RenderToImage"},
+    {0x0E031045, "Image", "Render"},
     {0x0E031041, "Image", "GetWidth"},
     {0x0E031042, "Image", "GetHeight"},
 }};

@@ -1,4 +1,5 @@
 #include "interfaces/lua/repentogon_callbacks.hpp"
+#include "application/shader/sprite_shader.hpp"
 #include "interfaces/lua/repentogon_environment.hpp"
 #include "interfaces/lua/repentogon_runtime_api.hpp"
 #include "interfaces/lua/api700_grid.hpp"
@@ -488,6 +489,10 @@ void PushCachedColor(lua_State* state, const SpriteReceiver& receiver) {
         return;
     }
     PushLuaColorFromEngineColorMod(state, value);
+#if defined(__SWITCH__)
+    lua_pushvalue(state,1);
+    lua_setuservalue(state,-2);
+#endif
 }
 
 // `Render(position, topLeftClamp = Vector.Zero, bottomRightClamp = Vector.Zero)`；缺失的 clamp
@@ -1666,6 +1671,9 @@ int SpriteReset(lua_State* state) {
         // 缺少真实入口不能冒充已重置；与其它Sprite方法一致返回明确Lua错误。
         return luaL_error(state,"Sprite:Reset native binding is unavailable");
     }
+#if defined(__SWITCH__)
+    sprite_shader::ResetSprite(sprite);
+#endif
     reset(sprite);
     return 0;
 }
@@ -1729,6 +1737,23 @@ void* ResolveSpriteArgument(lua_State* state,int index) {
     if(!sprite)luaL_error(state,"Sprite reference is no longer available");
     return sprite;
 }
+
+#if defined(__SWITCH__)
+void WriteBackSpriteColor(lua_State* state, const ColorHandle& color) {
+    lua_getuservalue(state,1);
+    if (luaL_testudata(state,-1,kColorMetatable)) {
+        lua_getuservalue(state,-1);
+        lua_remove(state,-2);
+    }
+    if (luaL_testudata(state,-1,kSpriteMetatable)) {
+        auto* sprite=ResolveSpriteArgument(state,-1);
+        if (!WriteEngine(engine_memory::AddressOf(sprite)+kSpriteColorOffset,
+                         EngineColorModFromHandle(color)))
+            luaL_error(state,"Sprite.Color is not writable");
+    }
+    lua_pop(state,1);
+}
+#endif
 
 int SpriteIndex(lua_State* state) {
     const auto receiver = CheckSpriteReceiver(state, 1);

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdlib>
 #include <limits>
 #include <map>
 #include <string>
@@ -45,9 +46,30 @@ struct Items {
     std::uint64_t nextDeadline{kNever};
     std::uint64_t tick{};
 };
+struct TypeItem {
+    std::int32_t id,amount;
+    bool trinket;
+};
+using TypeItems=std::vector<TypeItem>;
+inline void ParseTypeItems(TypeItems& items,const char* list,bool trinket) {
+    while (list && *list) {
+        const long id=std::strtol(list,nullptr,10);
+        if (id>0 && id<=(trinket ? 0xffff : INT32_MAX)) {
+            auto it=std::find_if(items.begin(),items.end(),[=](const TypeItem& item){
+                return item.id==id && item.trinket==trinket;
+            });
+            if (it==items.end()) items.push_back({static_cast<int>(id),1,trinket});
+            else ++it->amount;
+        }
+        while (*list && *list!=',') ++list;
+        if (*list) ++list;
+    }
+}
 struct Player {
     std::array<Items, 2> kinds;
     std::array<std::vector<std::int32_t>, 2> blocked;
+    int type{-1};
+    TypeItems byType;
 };
 inline std::unordered_map<std::uintptr_t, Player> g_Players;
 // Reworks belong to the VM. Blocks belong to a single player and run.
@@ -98,19 +120,23 @@ inline bool HiddenFromEngine(std::uintptr_t player, bool trinket, int id, bool i
 inline std::int32_t Sanitize(std::int32_t item, bool trinket) noexcept {
     return trinket ? item & 0xffff : item;
 }
-inline std::int32_t Total(std::uintptr_t player, bool trinket, std::int32_t item) noexcept {
+inline std::int32_t Total(std::uintptr_t player, bool trinket, std::int32_t item,
+                          bool includeType=false) noexcept {
     const auto owner = g_Players.find(player);
     if (owner == g_Players.end()) return 0;
     const auto& totals = owner->second.kinds[trinket].totals;
-    const auto found = totals.find(Sanitize(item, trinket));
-    return found == totals.end() ? 0 : static_cast<std::int32_t>(
-        std::min<std::int64_t>(found->second, INT32_MAX));
+    item=Sanitize(item,trinket);
+    const auto found = totals.find(item);
+    std::int64_t total=found==totals.end() ? 0 : found->second;
+    if (includeType) for (const auto& entry:owner->second.byType)
+        if (entry.trinket==trinket && entry.id==item) {total+=entry.amount;break;}
+    return static_cast<std::int32_t>(std::min<std::int64_t>(total,INT32_MAX));
 }
 inline std::int32_t Count(std::uintptr_t player, std::int32_t item) noexcept {
-    return Total(player, false, item);
+    return Total(player, false, item, true);
 }
 inline std::int32_t TrinketCount(std::uintptr_t player, std::int32_t item) noexcept {
-    return Total(player, true, item);
+    return Total(player, true, item, true);
 }
 inline std::int32_t GroupCount(std::uintptr_t player, bool trinket,
                                std::int32_t item, std::string_view key) noexcept {
@@ -287,6 +313,8 @@ inline Player Save(std::uintptr_t player) {
     const auto owner = g_Players.find(player);
     if (owner == g_Players.end()) return {};
     auto saved = owner->second;
+    saved.type=-1;
+    saved.byType.clear();
     for (auto& items : saved.kinds) { items.groups.erase(""); Rebuild(items); }
     return saved;
 }

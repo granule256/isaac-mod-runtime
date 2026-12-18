@@ -25,5 +25,7 @@ int RepentogonRendererCreateImage(lua_State*);
 int RepentogonImageGetWidth(lua_State*);
 int RepentogonImageGetHeight(lua_State*);
 void RequireRepentogonImage(lua_State*,int);
+RepentogonImageReference ImageReferenceForRender(lua_State*,int,bool&);
+int RepentogonRendererRenderToImage(lua_State*);
 int RepentogonImageDimension(lua_State*,int,bool height);
 }

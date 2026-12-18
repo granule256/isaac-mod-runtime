@@ -64,17 +64,17 @@ void SetApi100ValuesNativeTestBindings(Api100ValuesNativeTestBindings value) noe
 int Api100ColorSetOffset(lua_State*state){
  auto*self=Color(state);const auto red=Number(state,2),green=Number(state,3),blue=Number(state,4);auto value=EngineColorModFromHandle(*self);
  Native<void(*)(EngineColorMod*,float,float,float)>(state,Api100ValuesNative::ColorSetOffset)(&value,red,green,blue);
- FillLuaColorHandleFromEngineColorMod(*self,value);return 0;
+ FillLuaColorHandleFromEngineColorMod(*self,value);WriteBackSpriteColor(state,*self);return 0;
 }
 int Api100ColorSetTint(lua_State*state){
  auto*self=Color(state);const auto red=Number(state,2),green=Number(state,3),blue=Number(state,4),alpha=Number(state,5);auto value=EngineColorModFromHandle(*self);
  Native<void(*)(EngineColorMod*,float,float,float,float)>(state,Api100ValuesNative::ColorSetTint)(&value,red,green,blue,alpha);
- FillLuaColorHandleFromEngineColorMod(*self,value);return 0;
+ FillLuaColorHandleFromEngineColorMod(*self,value);WriteBackSpriteColor(state,*self);return 0;
 }
 int Api100ColorReset(lua_State*state){
  auto*self=Color(state);auto value=EngineColorModFromHandle(*self);
  Native<void(*)(EngineColorMod*)>(state,Api100ValuesNative::ColorReset)(&value);
- FillLuaColorHandleFromEngineColorMod(*self,value);return 0;
+ FillLuaColorHandleFromEngineColorMod(*self,value);WriteBackSpriteColor(state,*self);return 0;
 }
 int Api100SpriteReload(lua_State*state){return SpriteAction(state,Api100ValuesNative::SpriteReload);}
 int Api100SpriteRemoveOverlay(lua_State*state){return SpriteAction(state,Api100ValuesNative::SpriteRemoveOverlay);}

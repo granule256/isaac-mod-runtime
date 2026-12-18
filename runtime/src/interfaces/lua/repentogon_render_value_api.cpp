@@ -5,6 +5,8 @@
 #include "interfaces/lua/engine_color_mod.hpp"
 #include "interfaces/lua/repentogon_environment.hpp"
 #include "interfaces/lua/repentogon_image_api.hpp"
+#include "application/shader/native_shader_backend.hpp"
+#include "infrastructure/memory/engine_field_access.hpp"
 #include "interfaces/lua/vector_api.hpp"
 #include "lua_object_handles.hpp"
 
@@ -589,6 +591,26 @@ constexpr RepentogonApiBinding MakeApi(std::uint32_t id, const char* owner,
             handler, nullptr, nullptr, false};
 }
 
+int RenderImage(lua_State* state) {
+#if defined(__SWITCH__)
+    bool procedural{};
+    const auto image=ImageReferenceForRender(state,1,procedural);
+    const auto& source=*CheckSourceQuad(state,2);
+    const auto* destination=CheckDestinationQuad(state,3);
+    const auto color=RequireColor(state,4);
+    const auto mod=lua_isnoneornil(state,5) ? DefaultEngineColorMod()
+        : EngineColorModFromHandle(RequireColor(state,5));
+    struct Source {DestinationQuadValue corners;std::uint32_t space;};
+    const Source quad{source.corners,source.uvSpace ? 1u : 0u};
+    const float tint[]={color.red,color.green,color.blue,color.alpha};
+    if (!DrawImageQuad({engine_memory::AsObject(image.pointer),engine_memory::AsObject(image.control)},
+                       procedural,&quad,destination,tint,&mod))
+        return luaL_error(state,"Unable to draw Image");
+    return 0;
+#else
+    return luaL_error(state,"Native image rendering unavailable");
+#endif
+}
 constexpr RepentogonApiBinding kApis[] = {
     MakeApi(0x0E031000, "Point", "Point", ConstructPoint),
     MakeApi(0x0E031001, "Point", "GetColor", PointGetColor),
@@ -648,6 +670,8 @@ constexpr RepentogonApiBinding kApis[] = {
     MakeApi(0x0E031037, "SourceQuad", "ConvertToUVSpace", SourceQuadConvert<false>),
     MakeApi(0x0E031040, "Renderer", "LoadImage", RepentogonRendererLoadImage),
     MakeApi(0x0E031043, "Renderer", "CreateImage", RepentogonRendererCreateImage),
+    MakeApi(0x0E031044, "Renderer", "RenderToImage", RepentogonRendererRenderToImage),
+    MakeApi(0x0E031045, "Image", "Render", RenderImage),
     MakeApi(0x0E031041, "Image", "GetWidth", RepentogonImageGetWidth),
     MakeApi(0x0E031042, "Image", "GetHeight", RepentogonImageGetHeight),
 };

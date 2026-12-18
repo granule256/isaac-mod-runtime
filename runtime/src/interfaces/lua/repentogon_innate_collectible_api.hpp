@@ -31,6 +31,7 @@ struct InnateTriggerPort {
                     std::int32_t amount, bool added){};
 };
 void SetInnateTriggerPort(InnateTriggerPort) noexcept;
+void SyncPlayerTypeInnates(std::uintptr_t player,bool restoring);
 // Call before the original Entity_Player::UpdateEffects, once per simulation
 // tick (not render frame). Returns false if native effects are unavailable.
 bool UpdateInnateItemTimers(std::uintptr_t player);

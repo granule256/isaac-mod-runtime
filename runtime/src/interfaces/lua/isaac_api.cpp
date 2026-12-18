@@ -14247,8 +14247,34 @@ int RepentogonEntityPlayerGetInnateCollectibleCount(lua_State* state) { return G
 int RepentogonEntityPlayerGetInnateTrinketCount(lua_State* state) { return GetInnateCount(state, true); }
 int RepentogonEntityPlayerSetInnateCollectibleCount(lua_State* state) { return SetInnateCount(state, false); }
 int RepentogonEntityPlayerSetInnateTrinketCount(lua_State* state) { return SetInnateCount(state, true); }
+void SyncPlayerTypeInnates(std::uintptr_t player,bool restoring) {
+    using namespace innate_collectibles;
+    std::int32_t type{};
+    if (!player || !ReadEngine(player+kEntityPlayerTypeOffset,&type) || type<0) return;
+    const auto found=g_Players.find(player);
+    if (found!=g_Players.end() && found->second.type==type) return;
+    TypeItems next;
+    if (const auto* row=xml_data::FindEntryById(xml_data::XmlNodeType::Player,type)) {
+        if (const auto* ids=row->FindAttribute("innateitems"))
+            ParseTypeItems(next,ids->value.c_str(),false);
+        if (const auto* ids=row->FindAttribute("innatetrinkets"))
+            ParseTypeItems(next,ids->value.c_str(),true);
+    }
+    // Publish before invoking effects: a callback can query or replace this player.
+    auto& owner=g_Players[player];
+    auto previous=std::move(owner.byType);
+    owner.byType=next;
+    owner.type=type;
+    if (restoring || (previous.empty() && next.empty())) return;
+    for (const auto& entry:previous)
+        ApplyInnateChange(player,entry.trinket,entry.id,entry.amount,false,false,false,false);
+    for (const auto& entry:next)
+        ApplyInnateChange(player,entry.trinket,entry.id,entry.amount,true,false,false,false);
+    EvaluateInnate(player);
+}
 bool UpdateInnateItemTimers(std::uintptr_t player) {
     if (!LuaRuntime::IsOnGameThread()) return false;
+    SyncPlayerTypeInnates(player,false);
     const auto owner = innate_collectibles::g_Players.find(player);
     if (owner == innate_collectibles::g_Players.end()) return true;
     // Validate due native work before changing any state. Permanent items and

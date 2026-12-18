@@ -6,11 +6,38 @@
 #include <cstring>
 #include <limits>
 namespace isaac::runtime {
+namespace {
+GameFileReader::Bindings graphicsFiles{};
+ModShaderPathResolver graphicsResolver{};
+void* graphicsContext{};
+}
+unsigned char* ReadMountedGraphicsAsset(const char* path,std::size_t* size) noexcept {
+#if !defined(EXL_DIAGNOSTIC_STAGE) || EXL_DIAGNOSTIC_STAGE == 13
+ char mounted[512]{};
+ if (!graphicsResolver || !graphicsResolver(graphicsContext,path,mounted,sizeof(mounted))) return nullptr;
+ const auto* colon=std::strchr(mounted,':');
+ if (!colon || colon==mounted || std::strchr(mounted,'/')!=colon+1) return nullptr;
+ std::size_t capacity=8192;
+ for(int attempt=0;attempt<2;++attempt) {
+  auto* bytes=static_cast<unsigned char*>(std::malloc(capacity));
+  if(!bytes) return nullptr;
+  const auto result=GameFileReader::ReadTextFile(graphicsFiles,mounted,bytes,capacity,size);
+  if(result==GameFileReader::TextReadResult::Success) return bytes;
+  std::free(bytes);
+  if(result!=GameFileReader::TextReadResult::LengthOutOfRange || *size<=capacity || *size>4*1024*1024) break;
+  capacity=*size;
+ }
+#else
+ (void)path;(void)size;
+#endif
+ return nullptr;
+}
 bool LoadModShaderFile(const GameFileReader::Bindings& files, const char* root,
                        ModShaderPathResolver resolver, void* context) noexcept {
 #if !defined(EXL_DIAGNOSTIC_STAGE) || EXL_DIAGNOSTIC_STAGE == 13
  if (!root || !root[0] || !resolver || !files.construct || !files.openRead ||
      !files.getLength || !files.read || !files.close || !files.destroy) return false;
+ graphicsFiles=files;graphicsResolver=resolver;graphicsContext=context;
  constexpr char suffix[] = "/content/shaders.xml";
  std::array<char, 512> path{}, mounted{};
  const auto length = std::strlen(root);

@@ -1,5 +1,6 @@
 #include "application/shader/shader_pipeline.hpp"
 #include "application/shader/shader_identity.hpp"
+#include "application/shader/sprite_shader.hpp"
 #if defined(ISAAC_PRESENT_TRIAL)
 #include "application/shader/native_shader_backend.hpp"
 #include "application/shader/frame_cadence.hpp"
@@ -256,6 +257,7 @@ void Insert(Program** list,Program* value) {
 }
 void Recount(){g_State.count=0;g_State.bytes=0;for(auto* p=g_State.programs;p;p=p->next){++g_State.count;g_State.bytes+=p->bytes;}}
 }
+char* TranslateShaderSource(std::string_view source,bool vertex) { return Translate(source,vertex); }
 bool LoadShaderXml(std::string_view owner,std::string_view xml,const ShaderBackend& backend) noexcept {
  if(g_State.active){g_State.error=ShaderPipelineError::Busy;return false;}
  if(!backend.compile||!backend.destroy||!backend.frameInfo||!backend.createTarget||!backend.releaseTarget||
@@ -569,6 +571,9 @@ void AbortShaderFrame() noexcept {
 }
 void UnloadShaderPrograms() noexcept {
  if(g_State.active){g_State.unloadPending=true;return;}
+#if defined(__SWITCH__)
+ sprite_shader::Unload();
+#endif
 #if defined(ISAAC_PRESENT_TRIAL)
  generation::Reset(NativeShaderBackend());
  sourceCadence={};

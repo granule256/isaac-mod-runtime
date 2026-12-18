@@ -47,7 +47,7 @@ bool Verified() {
  const auto base=LuaRuntime::EngineModuleBase();if(!base)return false;if(base==g_VerifiedBase)return true;
  for(const auto* entry : {&kCtor,&kDtor,&kInitialize,&kTarget,&kGetTarget,&kClear,&kBeginScene,&kCreateImage,&kReleaseImage,
      &kRender,&kBlend,&kWidth,&kHeight,&kPaddedWidth,&kPaddedHeight,&kFlush,&kSync,
-     &kBufferVerify,&kBufferSwap,&kFlushPending,&kClearDepthStencil,&kSetRenderTargets,&kViewportScissor}) {
+     &kBufferVerify,&kBufferSwap,&kFlushPending,&kPresentWithoutSwap,&kClearDepthStencil,&kSetRenderTargets,&kViewportScissor}) {
   if(base>UINTPTR_MAX-entry->offset||!engine_call::VerifyEntryBytes(base+entry->offset,entry->bytes.data(),entry->bytes.size(),engine_memory::EngineMemoryReadable))return false;
  }
  g_VerifiedBase=base;return true;
@@ -240,4 +240,92 @@ bool NativeGenerationPresent(bool submit) noexcept {
 }
 #endif
 const ShaderBackend& NativeShaderBackend() noexcept{return kBackend;}
+void* NativeShaderObject(void* compiled) noexcept {
+ return compiled ? static_cast<NativeProgram*>(compiled)->shader : nullptr;
+}
+bool BeginImageSurface(void* image,ImageSurfaceState& state) noexcept {
+ if (!image || !Verified() || !Graphics()) return false;
+ auto* graphics=static_cast<unsigned char*>(Graphics());
+ Method<void(*)(void*,void**,bool*)>(kGetTarget)(graphics,&state.previous.image,&state.flag);
+ if (state.previous.image==image) return false;
+ std::memcpy(state.blend,graphics+8,sizeof(state.blend));
+ std::memcpy(&state.shader,graphics+0x18,sizeof(state.shader));
+ // ManagerBase::Present only queues batches. The NVN manager must also
+ // finish the command buffer before another surface can read the texture.
+ Method<void(*)(void*)>(kPresentWithoutSwap)(graphics);
+ Target({image,nullptr},false);
+ return true;
+}
+void EndImageSurface(const ImageSurfaceState& state) noexcept {
+ auto* graphics=static_cast<unsigned char*>(Graphics());
+ Method<void(*)(void*)>(kPresentWithoutSwap)(graphics);
+ Target(state.previous,state.flag);
+ std::memcpy(graphics+8,state.blend,sizeof(state.blend));
+ std::memcpy(graphics+0x18,&state.shader,sizeof(state.shader));
+}
+bool DrawImageQuad(const ShaderTarget& image,bool procedural,const void* src,const void* dst,
+                   const void* tint,const void* mod) noexcept {
+ if (!image.image || !Verified() || !Graphics()) return false;
+ static constexpr Entry render{0x4d0cc8,{0x08,0x00,0x40,0xf9,0xe4,0x03,0x03,0xaa,0xe5,0x03,0x03,0xaa,0x07,0x25,0x40,0xf9}};
+ static constexpr Entry fill{0x378f4,{0xff,0x43,0x01,0xd1,0xe8,0x0b,0x00,0xfd,0xf7,0x17,0x00,0xf9,0xfd,0xfb,0x01,0xa9}};
+ static constexpr Entry load{0x36cd0,{0xe8,0x4f,0x00,0xd0,0x08,0x01,0x0e,0x91,0x01,0x59,0x60,0xf8,0xa0,0x53,0x00,0xd0}};
+ static std::uintptr_t checked{};
+ if (checked!=g_VerifiedBase) {
+  for (const auto* entry:{&render,&fill,&load})
+   if (!engine_call::VerifyEntryBytes(g_VerifiedBase+entry->offset,entry->bytes.data(),
+       entry->bytes.size(),engine_memory::EngineMemoryReadable)) return false;
+  checked=g_VerifiedBase;
+ }
+ auto* graphics=static_cast<unsigned char*>(Graphics());
+ void* previous{};void* target{};
+ std::memcpy(&target,graphics+0x20,sizeof(target));
+ if (image.image==target) return false;
+ std::memcpy(&previous,graphics+0x18,sizeof(previous));
+ Method<void(*)(unsigned)>(load)(1);
+ // Procedural surfaces default to the 9-float texture batch. Filling that
+ // batch as ColorOffset (22 floats) would overwrite adjacent vertices.
+ if (procedural) {
+  void* shader{};
+  std::memcpy(&shader,graphics+0x18,sizeof(shader));
+  const auto width=Method<unsigned(*)(void*)>(kPaddedWidth)(image.image);
+  const auto height=Method<unsigned(*)(void*)>(kPaddedHeight)(image.image);
+  if (!width || !height || !shader) {
+   std::memcpy(graphics+0x18,&previous,sizeof(previous));return false;
+  }
+  float uv[8],xy[8],rgba[4],vertices[4][22]{};
+  unsigned space{};
+  std::memcpy(uv,src,sizeof(uv));
+  std::memcpy(&space,static_cast<const unsigned char*>(src)+sizeof(uv),sizeof(space));
+  std::memcpy(xy,dst,sizeof(xy));
+  std::memcpy(rgba,tint,sizeof(rgba));
+  for (unsigned i=0;i<4;++i) {
+   auto* v=vertices[i];
+   v[0]=xy[2*i];v[1]=xy[2*i+1];v[2]=-1.f;
+   for (unsigned j=0;j<3;++j) v[3+j]=rgba[j]*rgba[3];
+   v[6]=rgba[3];
+   v[7]=space ? uv[2*i] : uv[2*i]/width;
+   v[8]=space ? uv[2*i+1] : uv[2*i+1]/height;
+  }
+  Method<void(*)(const void*,void*,const ShaderTarget*)>(fill)(mod,vertices,&image);
+  PrepareCallbackDraw();
+  const auto address=engine_memory::AddressOf(image.image);
+  for (const auto offset:{0x438u,0x4a8u})
+   Method<void(*)(void*)>(kBufferSwap)(engine_memory::AsObject(address+offset));
+  Method<void(*)(void*,std::size_t)>(kBufferVerify)(engine_memory::AsObject(address+0x438),sizeof(vertices));
+  const unsigned short indices[]={0,2,1,1,2,3};
+  Method<void(*)(void*,std::size_t)>(kBufferVerify)(engine_memory::AsObject(address+0x4a8),sizeof(indices));
+  NativeBlend blend{};
+  Method<void(*)(NativeBlend*,int)>(kBlend)(&blend,1);
+  using DrawFn=void(*)(void*,NativeBlend,void*,const void*,int,unsigned,const unsigned short*,int);
+  Method<DrawFn>(kRender)(image.image,blend,shader,vertices,4,sizeof(vertices[0]),indices,6);
+  std::memcpy(graphics+0x18,&previous,sizeof(previous));
+  return true;
+ }
+ using Render=void*(*)(void*,const void*,const void*,const void*);
+ auto* vertices=Method<Render>(render)(image.image,src,dst,tint);
+ // Same borrowed image/control pair as AnimationLayer::RenderFrame, held by Lua.
+ if (vertices) Method<void(*)(const void*,void*,const ShaderTarget*)>(fill)(mod,vertices,&image);
+ std::memcpy(graphics+0x18,&previous,sizeof(previous));
+ return true;
+}
 }

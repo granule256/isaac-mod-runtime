@@ -1,4 +1,5 @@
 #include "interfaces/lua/repentogon_split_tear_api.hpp"
+#include "interfaces/lua/repentogon_innate_collectible_api.hpp"
 #include "interfaces/lua/repentogon_historyhud_api.hpp"
 #include "interfaces/lua/repentogon_entity_api.hpp"
 #include "domain/console/console_panel_state.hpp"
@@ -5168,6 +5169,27 @@ namespace {
 std::atomic<std::uint32_t> g_PendingGameStarted{0};
 // 模组重载会在主菜单新建 VM；进局前作者尚未从存档恢复配置。
 bool g_GameStartedInCurrentVm{};
+struct StartingPlayer {
+    std::uintptr_t address{};
+    std::uint32_t seed{};
+};
+std::array<StartingPlayer,16> g_StartingPlayers{};
+std::size_t g_StartingPlayerCount{};
+
+void NotifyStartingPlayer(void*,std::uintptr_t player) noexcept {
+    using namespace isaac::runtime;
+    for (std::size_t i=0;i<g_StartingPlayerCount;++i) {
+        auto& pending=g_StartingPlayers[i];
+        if (pending.address!=player) continue;
+        std::uint32_t seed{};
+        if (!engine_memory::ReadField(player,kEntityInitSeedOffset,&seed,
+                engine_memory::EngineMemoryReadable) || pending.seed!=seed) continue;
+        pending.address=0;
+        static_cast<void>(repentogon::Dispatch(
+            {1042,repentogon::EventKind::PlayerLifecycle,player}));
+        break;
+    }
+}
 isaac::runtime::ManagedUpdateSnapshot g_LastManagedUpdate{};
 bool g_HasManagedUpdate{};
 
@@ -5693,6 +5715,17 @@ isaac::runtime::repentogon::Result DispatchRepentogonCallback(
     using namespace isaac::runtime;
     using repentogon::EventKind;
     if(!repentogon::Listening(event.id)||!IsOnGameThread()||!IsReady()||!g_LuaState)return {};
+    // The native starting-party pass finishes before the first managed
+    // NEW_ROOM. Remember identities only; never retain a Lua player handle.
+    if(event.id==1042 && event.kind==EventKind::PlayerLifecycle && event.low &&
+       g_StartingPlayerCount<g_StartingPlayers.size()) {
+        std::uint32_t seed{};
+        if(engine_memory::ReadField(event.object,kEntityInitSeedOffset,&seed,
+                                   engine_memory::EngineMemoryReadable)) {
+            g_StartingPlayers[g_StartingPlayerCount++]={event.object,seed};
+            return {};
+        }
+    }
     const ManagedEngineDispatchScope scope;
     GridDescBorrowScope gridDescBorrow(event.id==1100?event.otherDescriptor:0);
     LuaCallbackInvoker invoker{0,false,false};
@@ -6269,6 +6302,7 @@ isaac::runtime::repentogon::Result DispatchRepentogonCallback(
 }
 
 void NoteGameStarted(bool isSave) noexcept {
+    if (isSave) g_StartingPlayerCount=0;
     isaac::runtime::ClearRepentogonMenuInputMask();
     isaac::runtime::BeginWorldContentRun();
     g_HasManagedUpdate = false;
@@ -7091,6 +7125,11 @@ bool DispatchFrameEvents(bool initialOnly = false) {
     // Publish lifecycle state before managed entity updates can load another room.
     // Native INIT callbacks retain their native boundaries; polling INIT fallbacks
     // still run before their entity's first managed update.
+    if (enteredNewRoom && g_StartingPlayerCount && sameWorld()) {
+        isaac::runtime::VisitPlayerEntities(&NotifyStartingPlayer,nullptr);
+        g_StartingPlayerCount=0;
+        if (!sameWorld()) return false;
+    }
     const auto updateRegistered = (enteredNewRoom || enteredNewLevel)
         ? BuildRegisteredCallbackMask() : registered;
     const bool wantsRoomEntityUpdate =
@@ -7132,6 +7171,10 @@ void DispatchPostUpdate() {
             g_FrameEventState.initialRoomPending = 1;
             g_FrameEventState.seenPlayerCount = 0;
             g_FrameEventState.preparedGameStartKind = pending;
+            if (pending==kGameStartedFromSave && isaac::runtime::g_ExtendedCallbackDelivery)
+                isaac::runtime::VisitPlayerEntities([](void*,std::uintptr_t player) noexcept {
+                    isaac::runtime::SyncPlayerTypeInnates(player,true);
+                },nullptr);
         }
         EntityEventScan initialPlayers{};
         initialPlayers.registered = BuildRegisteredCallbackMask();
@@ -7364,6 +7407,7 @@ void DispatchPreGameExit(bool shouldSave) {
     } endSfx;
     // 主菜单关闭游戏也会走系统退出入口。重载后未进局的 VM 只有默认配置，
     // 此时派发会让 EID 等模组把默认值覆盖到原有存档。
+    g_StartingPlayerCount=0;
     if (!IsReady() || g_LuaState == nullptr || !g_GameStartedInCurrentVm) {
         return;
     }
@@ -9127,6 +9171,7 @@ bool ShutdownForModReload() noexcept {
     g_RequireFailureTotal.store(0,std::memory_order_relaxed);
     g_PendingGameStarted.store(0,std::memory_order_release);
     g_GameStartedInCurrentVm = false;
+    g_StartingPlayerCount=0;
     g_FrameEventState = {};
     g_NativePlayerInitObserved = false;
     g_NativePickupInitObserved = false;

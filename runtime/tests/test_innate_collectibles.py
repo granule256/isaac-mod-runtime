@@ -38,6 +38,22 @@ int main() {
     assert(Count(1, 20) == 0 && Count(2, 20) == 2);
     Reset();
     assert(Count(2, 20) == 0);
+    auto& owner=g_Players[1];
+    ParseTypeItems(owner.byType,"139, 139,0,,123,-1",false);
+    ParseTypeItems(owner.byType,"174",true);
+    assert(Count(1,139)==2 && Count(1,123)==1 && Count(1,0)==0);
+    assert(TrinketCount(1,174)==1 && Count(1,174)==0);
+    assert(!GroupCount(1,false,139,"") && !Total(1,false,139));
+    assert(!EffectiveHas(1,139,false,true));
+    Change(1,139,1);
+    assert(Count(1,139)==3 && Count(2,139)==0);
+    auto saved=Save(1);
+    assert(saved.byType.empty());
+    Restore(1,saved);
+    assert(Count(1,139)==3);
+    owner.byType.clear();
+    assert(Count(1,139)==1 && !TrinketCount(1,174));
+    Reset();
 }
 '''
 

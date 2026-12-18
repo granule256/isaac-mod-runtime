@@ -1,4 +1,5 @@
 #include "interfaces/lua/repentogon_sprite_api.hpp"
+#include "application/shader/sprite_shader.hpp"
 
 #include "infrastructure/call/engine_call_access.hpp"
 #include "infrastructure/memory/engine_field_access.hpp"
@@ -660,7 +661,7 @@ void* ResolveNullFrameView(lua_State* state, int index) {
     return frame;
 }
 
-void* ResolveLayerStateView(lua_State* state, int index) {
+void* ResolveLayerStateView(lua_State* state, int index, void** owner=nullptr) {
     index = lua_absindex(state, index);
     auto* view = CheckView<LayerStateView>(state, index, kLayerStateMetatable, "LayerState");
     const int top = lua_gettop(state);
@@ -677,6 +678,7 @@ void* ResolveLayerStateView(lua_State* state, int index) {
         luaL_error(state, "LayerState reference no longer belongs to its Sprite");
     }
     ValidateLayerStateMember(state, sprite, view);
+    if (owner) *owner=sprite;
     return view->layer;
 }
 
@@ -1116,6 +1118,77 @@ bool HasLoadedSpriteSheet(const void* sprite, int layerId,
         ResolveEngineStringView(layer + kLayerStateSpritesheetPathOffset, &current) &&
         current.size == size &&
         std::memcmp(engine_memory::AsObject(current.data), path, size) == 0;
+}
+
+int RepentogonSpriteGetRenderFlags(lua_State* state) {
+    RequireGameThread(state);
+    auto* sprite=ResolveSpriteAt(state,1,"Sprite:GetRenderFlags");
+    lua_pushinteger(state,ReadOrError<std::uint32_t>(state,
+        engine_memory::AddressOf(sprite)+kAnim2RenderFlagsOffset,"Sprite render flags"));
+    return 1;
+}
+
+int RepentogonIsaacSetIcon(lua_State* state) {
+    RequireGameThread(state);
+    const bool builtin=lua_isinteger(state,1);
+    const int id=builtin ? static_cast<int>(lua_tointeger(state,1)) : 0;
+    const auto* path=builtin ? nullptr : luaL_optstring(state,1,"");
+    const bool uncapped=lua_toboolean(state,2)!=0;
+#if defined(__SWITCH__)
+    if (!sprite_shader::SelectIcon(path,id,uncapped)) return luaL_error(state,"Icon has failed to load!");
+    return 0;
+#else
+    (void)path;(void)id;(void)uncapped;
+    return luaL_error(state,"Window icon resources unavailable");
+#endif
+}
+
+namespace {
+enum class ShaderOp { Set, Has, Clear };
+int ShaderMethod(lua_State* state,bool byLayer,ShaderOp op) {
+    RequireGameThread(state);
+    void* sprite=nullptr;
+    int index=-1;
+    if (byLayer) {
+        auto* layer=ResolveLayerStateView(state,1,&sprite);
+        const auto array=ReadOrError<std::uintptr_t>(state,
+            engine_memory::AddressOf(sprite)+kAnim2LayerStatesOffset,"Sprite layers");
+        index=static_cast<int>((engine_memory::AddressOf(layer)-array)/kLayerStateReadableSize);
+    } else sprite=ResolveSpriteAt(state,1,"Sprite shader");
+#if defined(__SWITCH__)
+    if (op==ShaderOp::Has) {
+        lua_pushboolean(state,sprite_shader::Has(sprite,index,luaL_optstring(state,2,"")));
+        return 1;
+    }
+    if (op==ShaderOp::Clear) sprite_shader::Clear(sprite,index);
+    else {
+        const auto* path=luaL_checkstring(state,2);
+        if (!sprite_shader::Set(sprite,index,path)) return luaL_error(state,"Failed to load shader: %s",path);
+    }
+    return 0;
+#else
+    (void)index;(void)op;
+    return luaL_error(state,"Native shaders unavailable");
+#endif
+}
+}
+int RepentogonSpriteSetCustomShader(lua_State* state) {
+    return ShaderMethod(state,false,ShaderOp::Set);
+}
+int RepentogonSpriteHasCustomShader(lua_State* state) {
+    return ShaderMethod(state,false,ShaderOp::Has);
+}
+int RepentogonSpriteClearCustomShader(lua_State* state) {
+    return ShaderMethod(state,false,ShaderOp::Clear);
+}
+int RepentogonLayerStateSetCustomShader(lua_State* state) {
+    return ShaderMethod(state,true,ShaderOp::Set);
+}
+int RepentogonLayerStateHasCustomShader(lua_State* state) {
+    return ShaderMethod(state,true,ShaderOp::Has);
+}
+int RepentogonLayerStateClearCustomShader(lua_State* state) {
+    return ShaderMethod(state,true,ShaderOp::Clear);
 }
 
 int RepentogonSpriteSetRenderFlags(lua_State* state) {

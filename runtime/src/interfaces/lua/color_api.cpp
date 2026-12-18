@@ -264,6 +264,7 @@ int ColorNewIndex(lua_State* state) {
         auto* value = reinterpret_cast<float*>(
             reinterpret_cast<unsigned char*>(color) + candidate.offset);
         *value = static_cast<float>(lua_tonumber(state, 3));
+        WriteBackSpriteColor(state,*color);
         return 0;
     }
     return luaL_error(state, "KColor has no writable field named %s", field);
@@ -393,7 +394,8 @@ int ColorSetColorize(lua_State* state) {
     const float g=static_cast<float>(luaL_checknumber(state,3));
     const float b=static_cast<float>(luaL_checknumber(state,4));
     const float amount=static_cast<float>(luaL_checknumber(state,5));
-    color->colorizeRed=r;color->colorizeGreen=g;color->colorizeBlue=b;color->colorizeAmount=amount;return 0;
+    color->colorizeRed=r;color->colorizeGreen=g;color->colorizeBlue=b;color->colorizeAmount=amount;
+    WriteBackSpriteColor(state,*color);return 0;
 }
 int ColorLerp(lua_State* state) {
     auto* a=RequireColorArgument(state,1);
@@ -476,6 +478,7 @@ int ColorMultiply(lua_State* state) {
     left->offsetRed += right.offsetRed;
     left->offsetGreen += right.offsetGreen;
     left->offsetBlue += right.offsetBlue;
+    WriteBackSpriteColor(state,*left);
     auto* reference = static_cast<ColorReferenceHandle*>(
         lua_newuserdata(state, sizeof(ColorReferenceHandle)));
     reference->value = left;

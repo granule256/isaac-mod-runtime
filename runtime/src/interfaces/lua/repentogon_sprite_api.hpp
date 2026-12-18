@@ -15,6 +15,14 @@ namespace xml_data {struct XmlChildGroup;}
 void ApplyRepentogonXmlLayerTints(lua_State*, int spriteIndex, const xml_data::XmlChildGroup&);
 
 int RepentogonSpriteGetLayerFrameData(lua_State* state);
+int RepentogonSpriteGetRenderFlags(lua_State* state);
+int RepentogonIsaacSetIcon(lua_State* state);
+int RepentogonSpriteSetCustomShader(lua_State* state);
+int RepentogonSpriteHasCustomShader(lua_State* state);
+int RepentogonSpriteClearCustomShader(lua_State* state);
+int RepentogonLayerStateSetCustomShader(lua_State* state);
+int RepentogonLayerStateHasCustomShader(lua_State* state);
+int RepentogonLayerStateClearCustomShader(lua_State* state);
 int RepentogonSpriteSetRenderFlags(lua_State* state);
 int RepentogonSpriteGetAllAnimationData(lua_State* state);
 int RepentogonSpriteGetNullFrame(lua_State* state);

@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <string_view>
 namespace isaac::runtime {
+char* TranslateShaderSource(std::string_view source,bool vertex);
 struct ShaderAttribute {const char* name;std::uint32_t format;std::uint32_t padding;};
 static_assert(sizeof(ShaderAttribute)==16);
 struct ShaderParameter {const char* name;std::uint32_t components;std::uint32_t offset;};

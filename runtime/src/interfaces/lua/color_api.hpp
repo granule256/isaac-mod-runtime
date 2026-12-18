@@ -9,6 +9,11 @@ extern "C" {
 }
 
 namespace isaac::runtime {
+#if defined(__SWITCH__)
+void WriteBackSpriteColor(lua_State* state,const LuaRuntime::ColorHandle& color);
+#else
+inline void WriteBackSpriteColor(lua_State*,const LuaRuntime::ColorHandle&) {}
+#endif
 
 // PC 的乘法返回指向左操作数的另一个 userdata。44B 值句柄保持原布局，
 // 8B 引用句柄用 uservalue 强持根值；消费者统一解析，避免把指针当 RGBA。
