@@ -90,7 +90,6 @@ void main() {
             if(delta(candidate-scene(old-shift-offset))<0.045) result=candidate;
         }
     }
-    if(!guarded && info.z>0.5 && uv.x<0.045 && uv.y<0.025) result=vec3(0.05,1.0,0.7);
     resultColor=vec4(result,1.0);
 })";
 
