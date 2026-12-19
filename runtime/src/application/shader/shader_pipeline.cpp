@@ -523,6 +523,9 @@ void FinishShaderFrame(std::uintptr_t manager) noexcept {
  }
 #if defined(ISAAC_PRESENT_TRIAL)
  if(generate){
+  // With no XML pass, the engine's final scene batches still belong to the
+  // capture. Flush them before Output switches to the screen and samples it.
+  if(!g_State.programs)backend.flushPending();
   generation::Output(backend,g_State.targets[source],g_State.frame);
   pendingCopy=false;
  }
