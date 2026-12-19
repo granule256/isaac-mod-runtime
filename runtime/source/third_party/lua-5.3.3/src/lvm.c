@@ -179,18 +179,13 @@ void luaV_finishget (lua_State *L, const TValue *t, TValue *key, StkId val,
       /* else will try the metamethod */
     }
     if (ttisfunction(tm)) {  /* is metamethod a function? */
-      /* Only an unwrapped entity binding can resolve a plain method without
+      /* Only an unwrapped entity binding can resolve a live value without
          entering C. The resolver cannot allocate, call Lua or retain a slot. */
       if (ttislcf(tm) && ttisfulluserdata(t) && ttisshrstring(key) &&
-          G(L)->isaacEntityMethod && isLua(L->ci) && !L->hookmask &&
-          L->nCcalls + 1 < LUAI_MAXCCALLS) {
-        const TValue *method = G(L)->isaacEntityMethod(L, fvalue(tm), uvalue(t),
-                                                      tsvalue(key));
-        if (method != NULL) {
-          setobj2s(L, val, method);
-          return;
-        }
-      }
+          G(L)->isaacEntityIndex && isLua(L->ci) && !L->hookmask &&
+          L->nCcalls + 1 < LUAI_MAXCCALLS &&
+          G(L)->isaacEntityIndex(L, fvalue(tm), uvalue(t), tsvalue(key), val))
+        return;
       luaT_callTM(L, tm, t, key, val, 1);  /* call it */
       return;
     }
@@ -1331,10 +1326,30 @@ void luaV_execute (lua_State *L) {
         int result = -1;
         /* Read the current table on each step. Invalid keys still raise
            from the real next call, preserving the error's stack frame. */
-        if (GETARG_C(i) == 2 && ttislcf(ra) && fvalue(ra) == G(L)->builtinNext &&
+        if (GETARG_C(i) == 2 && ttislcf(ra) &&
             ttistable(ra+1) && !L->hookmask && L->nCcalls + 1 < LUAI_MAXCCALLS) {
-          setobjs2s(L, cb, ra+2);
-          result = luaH_trynext(L, hvalue(ra+1), cb);
+          if (fvalue(ra) == G(L)->builtinNext) {
+            setobjs2s(L, cb, ra+2);
+            result = luaH_trynext(L, hvalue(ra+1), cb);
+            if (result >= 0) setobjs2s(L, cb+2, cb);
+          }
+          else if (fvalue(ra) == G(L)->builtinIPairsAux &&
+                   !hvalue(ra+1)->metatable && ttisinteger(ra+2) &&
+                   ivalue(ra+2) < LUA_MAXINTEGER &&
+                   L->stack_last - cb > LUA_MINSTACK + 3) {
+            lua_Integer index = ivalue(ra+2) + 1;
+            const TValue *item = luaH_getint(hvalue(ra+1), index);
+            /* Mirror ipairsaux's argument and result slots so a live
+               register cannot keep an unrelated object alive across GC. */
+            setobjs2s(L, cb+2, ra+2);
+            setivalue(cb+3, index);
+            setobj2s(L, cb+4, item);
+            result = !ttisnil(item);
+            if (result) {
+              setivalue(cb, index);
+              setobj2s(L, cb+1, item);
+            }
+          }
         }
         if (result < 0) {
           setobjs2s(L, cb+2, ra+2);
@@ -1343,13 +1358,9 @@ void luaV_execute (lua_State *L) {
           L->top = cb + 3;  /* func. + 2 args (state and index) */
           Protect(luaD_call(L, cb, GETARG_C(i)));
         }
-        else {
-          /* Match next's key slot; do not pin an unrelated old register. */
-          setobjs2s(L, cb+2, cb);
-          if (result == 0) {
-            setnilvalue(cb);
-            setnilvalue(cb+1);
-          }
+        else if (result == 0) {
+          setnilvalue(cb);
+          setnilvalue(cb+1);
         }
         L->top = ci->top;
         i = *nextpc++;  /* go to next instruction */

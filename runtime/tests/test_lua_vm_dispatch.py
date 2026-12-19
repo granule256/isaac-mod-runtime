@@ -32,6 +32,32 @@ local function exercise()
   assert(n == 49.5 and sum(10, 0) == 55)
 end
 exercise()
+local iter = ipairs({})
+local values = {false, 12, 33}
+local steps = 0
+for k, v in iter, values, 0 do
+  steps = steps + 1
+  assert(k == steps and (k == 1 and v == false or k == 2 and v == 42))
+  values[2], values[3] = 42, nil
+end
+assert(steps == 2)
+local reads = 0
+local proxyArray = setmetatable({1}, {__index = function(_, i)
+  reads = reads + 1
+  if i == 2 then return 'generated' end
+end})
+for k,v in iter, proxyArray, 0 do
+  assert((k == 1 and v == 1) or (k == 2 and v == 'generated'))
+end
+assert(reads == 2)
+local calls = 0
+debug.sethook(function()
+  if debug.getinfo(2, 'f').func == iter then calls = calls + 1 end
+end, 'c')
+for k,v in ipairs(values) do assert(values[k] == v) end
+debug.sethook()
+assert(calls == 3)
+assert(not pcall(function() for k,v in iter, {}, 'bad' do end end))
 local data = {11,22, alpha=33, beta=44}
 local seen = {}
 for k,v in pairs(data) do

@@ -3128,26 +3128,49 @@ const TValue* LookupEntityMethod(lua_State* state, Table* type, TString* name, E
 }
 
 #if !EXL_DIAGNOSTIC_PROBES && !PERF_API_WRAPPER
-const TValue* ResolveEntityMethod(lua_State* state, lua_CFunction index, Udata* object, TString* key) {
-    // Only exact, method-only keys. Embedded NULs need IndexEntity's prefix rule.
+int ResolveEntityIndex(lua_State* state, lua_CFunction index, Udata* object, TString* key, TValue* out) {
+    // Embedded NULs need IndexEntity's prefix rule.
     const auto matches = [key](const auto& name) {
         return key->shrlen == sizeof(name) - 1 && std::memcmp(getstr(key), name, sizeof(name) - 1) == 0;
     };
-    if (!matches("GetData") && !matches("ToPlayer") && !matches("ToNPC") &&
-        !matches("IsVulnerableEnemy") && !matches("IsFrame") && !matches("HasCollectible")) return nullptr;
+    const bool typeField = matches("Type");
+    const bool variantField = matches("Variant");
+    if (!typeField && !variantField && !matches("GetData") && !matches("ToPlayer") && !matches("ToNPC") &&
+        !matches("IsVulnerableEnemy") && !matches("IsFrame") && !matches("HasCollectible")) return 0;
     EntityView view;
     if (index == EntityTearIndex) view = EntityView::Tear;
     else if (index == EntityPlayerIndex) view = EntityView::Player;
     else if (index == EntityIndex) view = EntityView::Base;
     else if (index == EntityProjectileIndex) view = EntityView::Projectile;
-    else return nullptr;
+    else return 0;
     const auto* registry = &G(state)->l_registry;
     auto** keys = G(state)->isaacEntityKeys;
-    if (!keys[3] || !ttistable(registry) || hvalue(registry)->metatable) return nullptr;
+    if (!keys[3] || !ttistable(registry) || hvalue(registry)->metatable) return 0;
     auto* typeKey = keys[EntityRegistryKey(view)];
     const auto* type = luaH_getshortstr(hvalue(registry), typeKey);
-    if (!ttistable(type) || hvalue(type) != object->metatable) return nullptr;
-    return LookupEntityMethod(state, object->metatable, key, view);
+    if (!ttistable(type) || hvalue(type) != object->metatable) return 0;
+    if (typeField || variantField) {
+        // Never retain an engine pointer or field across accesses. Retired
+        // receivers and failed reads still need the normal method fallback.
+        if (object->len != sizeof(EntityHandle)) return 0;
+        auto* handle = static_cast<EntityHandle*>(static_cast<void*>(getudatamem(object)));
+        const auto entity = view == EntityView::Player ? ValidatedEntityPlayer(handle) : ValidatedEntity(handle);
+        std::uint32_t value{};
+        if (!entity || !ReadEngine(entity + (typeField ? kEntityTypeOffset : kEntityVariantOffset), &value))
+            return 0;
+        if (typeField) {
+            g_EntityTypeFieldReads.fetch_add(1, std::memory_order_relaxed);
+            g_LastEntityTypeValue.store(value, std::memory_order_relaxed);
+        } else {
+            g_LastEntityVariantValue.store(value, std::memory_order_relaxed);
+        }
+        setivalue(out, static_cast<lua_Integer>(value));
+        return 1;
+    }
+    const auto* method = LookupEntityMethod(state, object->metatable, key, view);
+    if (!method) return 0;
+    setobj2s(state, out, method);
+    return 1;
 }
 #endif
 
@@ -13723,7 +13746,7 @@ void RegisterViewMetatables(lua_State* state) {
     // 与 `EntityProjectile` 同一形态 —— 字段回落到 `Entity` 的（走 `IndexEntity` 的 else 分支），
     // 方法先查本元表（目前一条 `ChangeVariant`）、再回落 `Entity`。
 #if !EXL_DIAGNOSTIC_PROBES && !PERF_API_WRAPPER
-    G(state)->isaacEntityMethod = ResolveEntityMethod;
+    G(state)->isaacEntityIndex = ResolveEntityIndex;
 #endif
     luaL_newmetatable(state, kEntityTearMetatable);
     lua_newtable(state);

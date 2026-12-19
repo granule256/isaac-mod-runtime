@@ -39,7 +39,7 @@ constexpr const char* kEntityMetatable="Entity";
 constexpr const char* kEntityTearMetatable="Player";
 constexpr const char* kEntityPlayerMetatable="Player";
 constexpr const char* kEntityProjectileMetatable="Projectile";
-const char* EntityViewMetatable(EntityView v){return v==EntityView::Base?"Entity":"Player";}
+const char* EntityViewMetatable(EntityView v){return v==EntityView::Base?"Entity":v==EntityView::Projectile?"Projectile":"Player";}
 EntityHandle* CheckEntityHandle(lua_State* L,int i){return static_cast<EntityHandle*>(lua_touserdata(L,i));}
 unsigned validations=0;
 std::uintptr_t ValidatedEntity(EntityHandle*h){++validations;return h->valid?1:0;}
@@ -55,10 +55,10 @@ template<class T>bool ReadEngine(std::uintptr_t,T*){return false;}
 bool IsFamiliarOrbitField(const char*){return false;}
 int PushFamiliarOrbitField(lua_State*,EntityHandle*,const char*){return 0;}
 int probes=0,fieldValue=7;bool readable=true;
-constexpr int kEntityTypeOffset=16;
-std::atomic<unsigned> g_EntityTypeFieldReads{},g_LastEntityTypeValue{};
+constexpr int kEntityTypeOffset=16,kEntityVariantOffset=20;
+std::atomic<unsigned> g_EntityTypeFieldReads{},g_LastEntityTypeValue{},g_LastEntityVariantValue{};
 bool ReadEngine(std::uintptr_t address,std::uint32_t* value){
- if(!readable||address!=1+kEntityTypeOffset)return false;
+ if(!readable||(address!=1+kEntityTypeOffset&&address!=1+kEntityVariantOffset))return false;
  *value=fieldValue;return true;
 }
 int Probe(lua_State*,std::uintptr_t,const char*){++probes;return 0;}
@@ -88,7 +88,7 @@ void countHook(lua_State*,lua_Debug*){}
 '''
   body='\n'.join(function(source, name) for name in (
    'TString** EntityLookupKeys(', 'bool PushMethodFromMetatable(', 'bool PushMethodFrom(',
-   'int EntityRegistryKey(', 'const TValue* LookupEntityMethod(', 'const TValue* ResolveEntityMethod(',
+   'int EntityRegistryKey(', 'const TValue* LookupEntityMethod(', 'int ResolveEntityIndex(',
    'int IndexEntity(', 'int EntityIndex(lua_State* state) {', 'int EntityToNpc(lua_State* state) {'))
   body+=r'''
 int EntityPlayerIndex(lua_State*L){++indexCalls;return IndexEntity(L,EntityView::Player);}
@@ -105,7 +105,7 @@ int main(){auto*L=luaL_newstate();luaL_requiref(L,"_G",luaopen_base,1);lua_pop(L
  lua_pushcfunction(L,EntityToNpc);lua_setglobal(L,"productionToNPC");
  EntityLookupKeys(L);
 #if !EXL_DIAGNOSTIC_PROBES
- G(L)->isaacEntityMethod=ResolveEntityMethod;
+ G(L)->isaacEntityIndex=ResolveEntityIndex;
 #endif
  lua_pushcfunction(L,EntityTearIndex);lua_setglobal(L,"tearIndex");
  if(luaL_dostring(L,R"lua(
@@ -131,6 +131,26 @@ int main(){auto*L=luaL_newstate();luaL_requiref(L,"_G",luaopen_base,1);lua_pop(L
  if(luaL_dostring(L,"assert(p:GetData()==42 and shot:GetData()==42)")||indexCalls!=2)return 44;
  lua_sethook(L,nullptr,0,0);
  if(luaL_dostring(L,"sub.__index=playerIndex;base.__methods.GetData=nil"))return 45;
+ indexCalls=0;
+ if(luaL_dostring(L,"assert(shot.Type==7 and shot.Variant==7)"))return 52;
+ fieldValue=26;
+ if(luaL_dostring(L,"assert(shot.Variant==26)"))return 53;
+#if !EXL_DIAGNOSTIC_PROBES
+ if(indexCalls||g_LastEntityVariantValue!=26||g_EntityTypeFieldReads!=1)return 54;
+#endif
+ q->valid=false;
+ if(luaL_dostring(L,"bullet.__methods.Variant=81;assert(shot.Variant==81);bullet.__methods.Variant=nil"))return 55;
+ q->valid=true;
+ if(luaL_dostring(L,R"lua(
+ local idx=bullet.__index
+ bullet.__index=function(o,k) return k=='Variant' and 99 or idx(o,k) end
+ assert(shot.Variant==99)
+ bullet.__index=idx
+ )lua"))return 56;
+ lua_sethook(L,countHook,LUA_MASKCALL,0);indexCalls=0;
+ if(luaL_dostring(L,"assert(shot.Variant==26)")||indexCalls!=1)return 57;
+ lua_sethook(L,nullptr,0,0);
+ fieldValue=7;validations=0;probes=0;methodTableCalls=0;g_EntityTypeFieldReads=0;
  const char*script=R"lua(
  for _,k in ipairs({'GetData','ToPlayer','IsVulnerableEnemy','IsActiveEnemy','IsFrame'})do
   base.__methods[k]=function()return 10 end;assert(e[k](e)==10)
@@ -178,13 +198,14 @@ int main(){auto*L=luaL_newstate();luaL_requiref(L,"_G",luaopen_base,1);lua_pop(L
  if(luaL_dostring(L,"assert(e.FrameCount==8 and e.InitSeed==8)")||probes!=2)return 40;
  probes=0;
  if(luaL_dostring(L,"base.__methods.Type=123;assert(p.Type==8 and p.Variant==8 and p.SubType==8)"))return 6;
- if(probes!=3){std::fprintf(stderr,"identity fields entered %d probes instead of 3",probes);return 7;}
+ const int expectedProbes=EXL_DIAGNOSTIC_PROBES?3:1;
+ if(probes!=expectedProbes){std::fprintf(stderr,"identity fields entered %d probes instead of %d",probes,expectedProbes);return 7;}
  probes=0;
  if(luaL_dostring(L,"assert(p.ControllerIndex==8 and p.FrameCount==8 and p.Position==8 and p.Velocity==8)"))return 15;
  if(probes!=4){std::fprintf(stderr,"player fields entered %d probes instead of 4",probes);return 16;}
  lua_pushcfunction(L,[](lua_State* state){return IndexEntity(state,EntityView::Projectile);});
  lua_setglobal(L,"projectile");probes=0;
- if(luaL_dostring(L,"assert(projectile(p,'Position')==8 and projectile(p,'Velocity')==8 and projectile(p,'Size')==8)"))return 30;
+ if(luaL_dostring(L,"assert(projectile(shot,'Position')==8 and projectile(shot,'Velocity')==8 and projectile(shot,'Size')==8)"))return 30;
  if(luaL_dostring(L,"assert(shot.FrameCount==8)")||probes!=4)return 31;
  lua_pushcfunction(L,[](lua_State* state){return IndexEntity(state,EntityView::Tear);});
  lua_setglobal(L,"tear");probes=0;
@@ -208,7 +229,8 @@ int main(){auto*L=luaL_newstate();luaL_requiref(L,"_G",luaopen_base,1);lua_pop(L
  if(probes||validations)return 36;
  h->valid=false;probes=0;
  if(luaL_dostring(L,"assert(tear(p,'FrameCount')==nil and tear(p,'Velocity')==nil)")||probes)return 37;
- if(luaL_dostring(L,"assert(projectile(p,'Position')==nil and projectile(p,'Size')==nil)")||probes)return 32;
+ q->valid=false;
+ if(luaL_dostring(L,"assert(projectile(shot,'Position')==nil and projectile(shot,'Size')==nil)")||probes)return 32;
  h->valid=true;
  readable=false;
  if(luaL_dostring(L,"assert(p.Type==123);assert(p.Variant==nil)"))return 8;
