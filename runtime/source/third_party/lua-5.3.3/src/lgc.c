@@ -292,7 +292,7 @@ static void markmt (global_State *g) {
     markobjectN(g, g->mt[i]);
   for (i=0; i < 4; i++)
     markobjectN(g, g->isaacListenerKeys[i]);
-  for (i=0; i < 4; i++)
+  for (i=0; i < cast_int(sizeof(g->isaacEntityKeys) / sizeof(*g->isaacEntityKeys)); i++)
     markobjectN(g, g->isaacEntityKeys[i]);
 }
 

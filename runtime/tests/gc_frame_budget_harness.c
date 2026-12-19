@@ -212,18 +212,22 @@ static void test_isolation(void) {
   Alloc a={0},b={0};Clock c={0,1};lua_State *L=newvm(&a),*M=newvm(&b);
   const char *keys[] = {"Function", "Mod", "IsaacRuntime.ModObjectHandles", "IsaacRuntime.Mod"};
   const char *entities[] = {"IsaacRuntime.EntityPlayer", "IsaacRuntime.EntityTear",
-                            "IsaacRuntime.Entity", "__methods"};
+                            "IsaacRuntime.Entity", "__methods", "IsaacRuntime.EntityProjectile"};
   for (int i=0; i<4; ++i) {
     CHECK(!G(L)->isaacListenerKeys[i]);
-    CHECK(!G(L)->isaacEntityKeys[i]);
     G(L)->isaacListenerKeys[i] = luaS_new(L,keys[i]);
+  }
+  for (int i=0; i<5; ++i) {
+    CHECK(!G(L)->isaacEntityKeys[i]);
     G(L)->isaacEntityKeys[i] = luaS_new(L,entities[i]);
     lua_gc(L,LUA_GCCOLLECT,0);
   }
   for (int i=0; i<4; ++i) {
     CHECK(!G(M)->isaacListenerKeys[i]);
-    CHECK(!G(M)->isaacEntityKeys[i]);
     CHECK(G(L)->isaacListenerKeys[i] == luaS_new(L,keys[i]));
+  }
+  for (int i=0; i<5; ++i) {
+    CHECK(!G(M)->isaacEntityKeys[i]);
     CHECK(G(L)->isaacEntityKeys[i] == luaS_new(L,entities[i]));
   }
   garbage(L,3000);garbage(M,3000);budget(L,&c,1,0);CHECK(call(L,automatic)==LUA_OK);

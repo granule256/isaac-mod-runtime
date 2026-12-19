@@ -101,6 +101,7 @@ int main() {
   if(TryGetEntityHandle(L,1)!=value||lua_gettop(L)!=1)return 19;
   const unsigned limit=(!std::strcmp(name,kEntityMetatable)||
                         !std::strcmp(name,kEntityPlayerMetatable)||
+                        !std::strcmp(name,kEntityProjectileMetatable)||
                         !std::strcmp(name,kEntityTearMetatable))?0:2;
   if(probes>limit){std::fprintf(stderr,"%s needs %u metatable probes (limit %u)",name,probes,limit);return 20;}
   lua_pop(L,1);

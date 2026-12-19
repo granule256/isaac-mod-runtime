@@ -304,7 +304,8 @@ LUA_API lua_State *lua_newstate (lua_Alloc f, void *ud) {
   L->tt = LUA_TTHREAD;
   g->isaacTableEpoch = 0;
   for (i=0; i < 4; i++) g->isaacListenerKeys[i] = NULL;
-  for (i=0; i < 4; i++) g->isaacEntityKeys[i] = NULL;
+  for (i=0; i < cast_int(sizeof(g->isaacEntityKeys) / sizeof(*g->isaacEntityKeys)); i++)
+    g->isaacEntityKeys[i] = NULL;
   g->isaacEntityMethod = NULL;
   g->builtinNext = NULL;
   g->currentwhite = bitmask(WHITE0BIT);

@@ -38,6 +38,7 @@ enum class EntityView {Base,Player,Pickup,Projectile,Tear,Laser,Npc,Familiar,Bom
 constexpr const char* kEntityMetatable="Entity";
 constexpr const char* kEntityTearMetatable="Player";
 constexpr const char* kEntityPlayerMetatable="Player";
+constexpr const char* kEntityProjectileMetatable="Projectile";
 const char* EntityViewMetatable(EntityView v){return v==EntityView::Base?"Entity":"Player";}
 EntityHandle* CheckEntityHandle(lua_State* L,int i){return static_cast<EntityHandle*>(lua_touserdata(L,i));}
 unsigned validations=0;
@@ -81,22 +82,26 @@ std::atomic<unsigned long long>g_EntityStringFieldReads{},g_LastEntityStringFiel
 int EntityIndex(lua_State*);
 int EntityPlayerIndex(lua_State*);
 int EntityTearIndex(lua_State*);
+int EntityProjectileIndex(lua_State*);
 unsigned indexCalls{};
 void countHook(lua_State*,lua_Debug*){}
 '''
   body='\n'.join(function(source, name) for name in (
    'TString** EntityLookupKeys(', 'bool PushMethodFromMetatable(', 'bool PushMethodFrom(',
-   'const TValue* LookupEntityMethod(', 'const TValue* ResolveEntityMethod(',
+   'int EntityRegistryKey(', 'const TValue* LookupEntityMethod(', 'const TValue* ResolveEntityMethod(',
    'int IndexEntity(', 'int EntityIndex(lua_State* state) {', 'int EntityToNpc(lua_State* state) {'))
   body+=r'''
 int EntityPlayerIndex(lua_State*L){++indexCalls;return IndexEntity(L,EntityView::Player);}
 int EntityTearIndex(lua_State*L){++indexCalls;return IndexEntity(L,EntityView::Tear);}
+int EntityProjectileIndex(lua_State*L){++indexCalls;return IndexEntity(L,EntityView::Projectile);}
 '''
   main=r'''
 int main(){auto*L=luaL_newstate();luaL_requiref(L,"_G",luaopen_base,1);lua_pop(L,1);
  for(const char*n:{"Entity","Player"}){luaL_newmetatable(L,n);lua_pushcfunction(L,!std::strcmp(n,"Entity")?EntityIndex:EntityPlayerIndex);lua_setfield(L,-2,"__index");lua_newtable(L);lua_setfield(L,-2,"__methods");lua_setglobal(L,!std::strcmp(n,"Entity")?"base":"sub");}
  auto*h=static_cast<EntityHandle*>(lua_newuserdata(L,sizeof(EntityHandle)));h->valid=true;luaL_getmetatable(L,"Player");lua_setmetatable(L,-2);lua_setglobal(L,"p");
  auto*b=static_cast<EntityHandle*>(lua_newuserdata(L,sizeof(EntityHandle)));b->valid=true;luaL_getmetatable(L,"Entity");lua_setmetatable(L,-2);lua_setglobal(L,"e");
+ luaL_newmetatable(L,"Projectile");lua_pushcfunction(L,EntityProjectileIndex);lua_setfield(L,-2,"__index");lua_newtable(L);lua_setfield(L,-2,"__methods");lua_setglobal(L,"bullet");
+ auto*q=static_cast<EntityHandle*>(lua_newuserdata(L,sizeof(EntityHandle)));q->valid=true;luaL_getmetatable(L,"Projectile");lua_setmetatable(L,-2);lua_setglobal(L,"shot");
  lua_pushcfunction(L,EntityToNpc);lua_setglobal(L,"productionToNPC");
  EntityLookupKeys(L);
 #if !EXL_DIAGNOSTIC_PROBES
@@ -113,12 +118,17 @@ int main(){auto*L=luaL_newstate();luaL_requiref(L,"_G",luaopen_base,1);lua_pop(L
  sub.__methods.GetData=nil;collectgarbage('collect')
  base.__methods.GetData=function()return 42 end
  assert(p:GetData()==42)
+ assert(shot:GetData()==42)
+ bullet.__methods.GetData=false;assert(shot.GetData==false)
+ bullet.__methods={GetData=function(self)return self end}
+ assert(shot:GetData()==shot)
+ bullet.__methods={};collectgarbage('collect');assert(shot:GetData()==42)
  )lua"))return 42;
 #if !EXL_DIAGNOSTIC_PROBES
  if(indexCalls){std::fprintf(stderr,"plain lookup entered C __index %u times",indexCalls);return 43;}
 #endif
  indexCalls=0;lua_sethook(L,countHook,LUA_MASKCALL,0);
- if(luaL_dostring(L,"assert(p:GetData()==42)")||indexCalls!=1)return 44;
+ if(luaL_dostring(L,"assert(p:GetData()==42 and shot:GetData()==42)")||indexCalls!=2)return 44;
  lua_sethook(L,nullptr,0,0);
  if(luaL_dostring(L,"sub.__index=playerIndex;base.__methods.GetData=nil"))return 45;
  const char*script=R"lua(
@@ -175,7 +185,7 @@ int main(){auto*L=luaL_newstate();luaL_requiref(L,"_G",luaopen_base,1);lua_pop(L
  lua_pushcfunction(L,[](lua_State* state){return IndexEntity(state,EntityView::Projectile);});
  lua_setglobal(L,"projectile");probes=0;
  if(luaL_dostring(L,"assert(projectile(p,'Position')==8 and projectile(p,'Velocity')==8 and projectile(p,'Size')==8)"))return 30;
- if(probes!=3)return 31;
+ if(luaL_dostring(L,"assert(shot.FrameCount==8)")||probes!=4)return 31;
  lua_pushcfunction(L,[](lua_State* state){return IndexEntity(state,EntityView::Tear);});
  lua_setglobal(L,"tear");probes=0;
  if(luaL_dostring(L,"assert(tear(p,'FrameCount')==8 and tear(p,'Velocity')==8 and tear(p,'Position')==8)"))return 33;

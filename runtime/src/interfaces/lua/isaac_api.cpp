@@ -1807,6 +1807,7 @@ TString** EntityLookupKeys(lua_State* state) {
         keys[0] = luaS_new(state, kEntityPlayerMetatable);
         keys[1] = luaS_new(state, kEntityTearMetatable);
         keys[2] = luaS_new(state, kEntityMetatable);
+        keys[4] = luaS_new(state, kEntityProjectileMetatable);
         keys[3] = luaS_new(state, "__methods");
     }
     return keys;
@@ -1834,7 +1835,7 @@ EntityHandle* TryGetEntityHandle(lua_State* state, int index) noexcept {
             const auto* value = luaH_getstr(hvalue(registry), key);
             return ttistable(value) && hvalue(value) == object->metatable;
         };
-        if (matches(keys[0]) || matches(keys[1]) || matches(keys[2]))
+        if (matches(keys[0]) || matches(keys[1]) || matches(keys[2]) || matches(keys[4]))
             return static_cast<EntityHandle*>(static_cast<void*>(getudatamem(object)));
     } else {
         handle = static_cast<EntityHandle*>(luaL_testudata(state, index, metatables[0]));
@@ -3098,6 +3099,16 @@ int PushFamiliarOrbitField(lua_State* state,const EntityHandle* handle,const cha
     }
     return 1;
 }
+int EntityRegistryKey(EntityView view) {
+    switch (view) {
+    case EntityView::Player: return 0;
+    case EntityView::Tear: return 1;
+    case EntityView::Base: return 2;
+    case EntityView::Projectile: return 4;
+    default: return -1;
+    }
+}
+
 // Return a live slot only when no Lua code can run during the lookup.
 const TValue* LookupEntityMethod(lua_State* state, Table* type, TString* name, EntityView view) {
     auto** keys = G(state)->isaacEntityKeys;
@@ -3128,11 +3139,12 @@ const TValue* ResolveEntityMethod(lua_State* state, lua_CFunction index, Udata* 
     if (index == EntityTearIndex) view = EntityView::Tear;
     else if (index == EntityPlayerIndex) view = EntityView::Player;
     else if (index == EntityIndex) view = EntityView::Base;
+    else if (index == EntityProjectileIndex) view = EntityView::Projectile;
     else return nullptr;
     const auto* registry = &G(state)->l_registry;
     auto** keys = G(state)->isaacEntityKeys;
     if (!keys[3] || !ttistable(registry) || hvalue(registry)->metatable) return nullptr;
-    auto* typeKey = keys[view == EntityView::Player ? 0 : view == EntityView::Tear ? 1 : 2];
+    auto* typeKey = keys[EntityRegistryKey(view)];
     const auto* type = luaH_getshortstr(hvalue(registry), typeKey);
     if (!ttistable(type) || hvalue(type) != object->metatable) return nullptr;
     return LookupEntityMethod(state, object->metatable, key, view);
@@ -3146,11 +3158,12 @@ int IndexEntity(lua_State* state, EntityView view) {
     EntityHandle* handle = nullptr;
     const auto* registry = &G(state)->l_registry;
     const auto* receiver = state->ci->func + 1;
-    if ((view == EntityView::Player || view == EntityView::Tear || view == EntityView::Base) &&
+    const int registryKey = EntityRegistryKey(view);
+    if (registryKey >= 0 &&
         receiver < state->top && ttisfulluserdata(receiver) && ttistable(registry) &&
-        (view != EntityView::Base || !hvalue(registry)->metatable)) {
+        ((view != EntityView::Base && view != EntityView::Projectile) || !hvalue(registry)->metatable)) {
         auto* object = uvalue(receiver);
-        auto* key = EntityLookupKeys(state)[view == EntityView::Player ? 0 : view == EntityView::Tear ? 1 : 2];
+        auto* key = EntityLookupKeys(state)[registryKey];
         const auto* type = luaH_getstr(hvalue(registry), key);
         if (ttistable(type) && object->metatable == hvalue(type))
             handle = static_cast<EntityHandle*>(static_cast<void*>(getudatamem(object)));
@@ -3272,7 +3285,7 @@ int IndexEntity(lua_State* state, EntityView view) {
         // frame counts; parent and spawner still require the extended binding.
         if ((view == EntityView::Projectile || view == EntityView::Tear) &&
             (matchesMethodKey("Position") || matchesMethodKey("Velocity") ||
-             matchesMethodKey("Size") || (view == EntityView::Tear && matchesMethodKey("FrameCount"))) &&
+             matchesMethodKey("Size") || matchesMethodKey("FrameCount")) &&
             PushEntityField(state, entity, field, false)) return 1;
         if (view == EntityView::Player &&
             (std::strcmp(field, "ControllerIndex") == 0 ||
