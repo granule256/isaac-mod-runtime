@@ -32,6 +32,30 @@ local function exercise()
   assert(n == 49.5 and sum(10, 0) == 55)
 end
 exercise()
+local data = {11,22, alpha=33, beta=44}
+local seen = {}
+for k,v in pairs(data) do
+  assert(not seen[k] and data[k] == v)
+  seen[k], data[k] = v, nil
+end
+assert(not next(data) and seen[1]==11 and seen[2]==22 and seen.alpha==33 and seen.beta==44)
+local ok, msg = pcall(function()
+  for k,v in next, {}, 'missing' do error('invalid key accepted') end
+end)
+assert(not ok and msg:match("invalid key to 'next'"))
+local hits = 0
+local proxy = setmetatable({}, {__pairs=function()
+  return function(t,k) hits=hits+1;return next(t,k) end, {answer=42}
+end})
+for k,v in pairs(proxy) do assert(k=='answer' and v==42) end
+assert(hits==2)
+local visits = 0
+debug.sethook(function()
+  if debug.getinfo(2, 'f').func == next then visits=visits+1 end
+end, 'c')
+for k,v in next, seen do assert(seen[k]==v) end
+debug.sethook()
+assert(visits==5)
 -- SETLIST uses a second instruction once the block index exceeds 511.
 local build = assert(load('return {' .. ('1,'):rep(25600) .. '42}'))
 local big = build()

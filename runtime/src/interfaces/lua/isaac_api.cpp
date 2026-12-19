@@ -3358,6 +3358,31 @@ int IndexEntity(lua_State* state, EntityView view) {
 }
 
 int EntityIndex(lua_State* state) {
+    // Lua overrides can delegate to this function directly. Keep the live
+    // receiver and field checks, but avoid the full field dispatch for Type.
+    const auto* receiver = state->ci->func + 1;
+    const auto* key = receiver + 1;
+    if (key < state->top && ttisshrstring(key) && tsvalue(key)->shrlen == 4 &&
+        std::memcmp(getstr(tsvalue(key)), "Type", 4) == 0 && ttisfulluserdata(receiver)) {
+        auto* object = uvalue(receiver);
+        auto* baseKey = G(state)->isaacEntityKeys[2];
+        const auto* registry = &G(state)->l_registry;
+        if (baseKey && object->len == sizeof(EntityHandle) && ttistable(registry) &&
+            !hvalue(registry)->metatable) {
+            const auto* type = luaH_getshortstr(hvalue(registry), baseKey);
+            if (ttistable(type) && hvalue(type) == object->metatable) {
+                auto* handle = static_cast<EntityHandle*>(static_cast<void*>(getudatamem(object)));
+                const auto entity = ValidatedEntity(handle);
+                std::uint32_t value{};
+                if (entity && ReadEngine(entity + kEntityTypeOffset, &value)) {
+                    g_EntityTypeFieldReads.fetch_add(1, std::memory_order_relaxed);
+                    g_LastEntityTypeValue.store(value, std::memory_order_relaxed);
+                    lua_pushinteger(state, static_cast<lua_Integer>(value));
+                    return 1;
+                }
+            }
+        }
+    }
     return IndexEntity(state, EntityView::Base);
 }
 

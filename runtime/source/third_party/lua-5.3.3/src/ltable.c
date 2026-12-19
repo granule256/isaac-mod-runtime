@@ -158,7 +158,7 @@ static unsigned int arrayindex (const TValue *key) {
 ** elements in the array part, then elements in the hash part. The
 ** beginning of a traversal is signaled by 0.
 */
-static unsigned int findindex (lua_State *L, Table *t, StkId key) {
+static unsigned int findindex (Table *t, StkId key) {
   unsigned int i;
   if (ttisnil(key)) return 0;  /* first iteration */
   i = arrayindex(key);
@@ -178,15 +178,16 @@ static unsigned int findindex (lua_State *L, Table *t, StkId key) {
       }
       nx = gnext(n);
       if (nx == 0)
-        luaG_runerror(L, "invalid key to 'next'");  /* key not found */
+        return UINT_MAX;  /* outside the combined array and hash range */
       else n += nx;
     }
   }
 }
 
 
-int luaH_next (lua_State *L, Table *t, StkId key) {
-  unsigned int i = findindex(L, t, key);  /* find original element */
+int luaH_trynext (lua_State *L, Table *t, StkId key) {
+  unsigned int i = findindex(t, key);
+  if (i == UINT_MAX) return -1;
   for (; i < t->sizearray; i++) {  /* try first array part */
     if (!ttisnil(&t->array[i])) {  /* a non-nil value? */
       setivalue(key, i + 1);
@@ -202,6 +203,12 @@ int luaH_next (lua_State *L, Table *t, StkId key) {
     }
   }
   return 0;  /* no more elements */
+}
+
+int luaH_next (lua_State *L, Table *t, StkId key) {
+  int result = luaH_trynext(L, t, key);
+  if (result < 0) luaG_runerror(L, "invalid key to 'next'");
+  return result;
 }
 
 

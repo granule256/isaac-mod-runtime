@@ -1328,11 +1328,29 @@ void luaV_execute (lua_State *L) {
       }
       vmcase(OP_TFORCALL) {
         StkId cb = ra + 3;  /* call base */
-        setobjs2s(L, cb+2, ra+2);
-        setobjs2s(L, cb+1, ra+1);
-        setobjs2s(L, cb, ra);
-        L->top = cb + 3;  /* func. + 2 args (state and index) */
-        Protect(luaD_call(L, cb, GETARG_C(i)));
+        int result = -1;
+        /* Read the current table on each step. Invalid keys still raise
+           from the real next call, preserving the error's stack frame. */
+        if (GETARG_C(i) == 2 && ttislcf(ra) && fvalue(ra) == G(L)->builtinNext &&
+            ttistable(ra+1) && !L->hookmask && L->nCcalls + 1 < LUAI_MAXCCALLS) {
+          setobjs2s(L, cb, ra+2);
+          result = luaH_trynext(L, hvalue(ra+1), cb);
+        }
+        if (result < 0) {
+          setobjs2s(L, cb+2, ra+2);
+          setobjs2s(L, cb+1, ra+1);
+          setobjs2s(L, cb, ra);
+          L->top = cb + 3;  /* func. + 2 args (state and index) */
+          Protect(luaD_call(L, cb, GETARG_C(i)));
+        }
+        else {
+          /* Match next's key slot; do not pin an unrelated old register. */
+          setobjs2s(L, cb+2, cb);
+          if (result == 0) {
+            setnilvalue(cb);
+            setnilvalue(cb+1);
+          }
+        }
         L->top = ci->top;
         i = *nextpc++;  /* go to next instruction */
         ci->u.l.savedpc = nextpc;

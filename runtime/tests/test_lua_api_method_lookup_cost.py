@@ -54,6 +54,12 @@ template<class T>bool ReadEngine(std::uintptr_t,T*){return false;}
 bool IsFamiliarOrbitField(const char*){return false;}
 int PushFamiliarOrbitField(lua_State*,EntityHandle*,const char*){return 0;}
 int probes=0,fieldValue=7;bool readable=true;
+constexpr int kEntityTypeOffset=16;
+std::atomic<unsigned> g_EntityTypeFieldReads{},g_LastEntityTypeValue{};
+bool ReadEngine(std::uintptr_t address,std::uint32_t* value){
+ if(!readable||address!=1+kEntityTypeOffset)return false;
+ *value=fieldValue;return true;
+}
 int Probe(lua_State*,std::uintptr_t,const char*){++probes;return 0;}
 #define TryPushApi400EffectMethod Probe
 #define TryPushApi400EntityField Probe
@@ -81,9 +87,8 @@ void countHook(lua_State*,lua_Debug*){}
   body='\n'.join(function(source, name) for name in (
    'TString** EntityLookupKeys(', 'bool PushMethodFromMetatable(', 'bool PushMethodFrom(',
    'const TValue* LookupEntityMethod(', 'const TValue* ResolveEntityMethod(',
-   'int IndexEntity(', 'int EntityToNpc(lua_State* state) {'))
+   'int IndexEntity(', 'int EntityIndex(lua_State* state) {', 'int EntityToNpc(lua_State* state) {'))
   body+=r'''
-int EntityIndex(lua_State*L){return IndexEntity(L,EntityView::Base);}
 int EntityPlayerIndex(lua_State*L){++indexCalls;return IndexEntity(L,EntityView::Player);}
 int EntityTearIndex(lua_State*L){++indexCalls;return IndexEntity(L,EntityView::Tear);}
 '''
@@ -135,6 +140,26 @@ int main(){auto*L=luaL_newstate();luaL_requiref(L,"_G",luaopen_base,1);lua_pop(L
  if(probes){std::fprintf(stderr,"method-only lookup entered field probes %d times",probes);return 1;}
  if(validations){std::fprintf(stderr,"method-only lookup performed %u unused native validations",validations);return 10;}
  if(methodTableCalls){std::fprintf(stderr,"plain method lookup used %u generic Lua lookups",methodTableCalls);return 21;}
+ probes=0;
+ if(luaL_dostring(L,R"lua(
+ originalIndex=base.__index
+ local override={TakeDamage=false}
+ base.__index=function(o,k) return override[k] or originalIndex(o,k) end
+ assert(e.Type==7)
+ override.Type=42;assert(e.Type==42);override.Type=nil
+ )lua"))return 46;
+ fieldValue=19;
+ if(luaL_dostring(L,"assert(e.Type==19)"))return 47;
+ if(probes || g_EntityTypeFieldReads!=2 || g_LastEntityTypeValue!=19)return 48;
+ lua_sethook(L,countHook,LUA_MASKCALL,0);
+ if(luaL_dostring(L,"assert(e.Type==19)"))return 49;
+ lua_sethook(L,nullptr,0,0);
+ if(luaL_dostring(L,"base.__methods.Type=37"))return 50;
+ b->valid=false;
+ if(luaL_dostring(L,"assert(e.Type==37)"))return 51;
+ b->valid=true;readable=false;
+ if(luaL_dostring(L,"assert(e.Type==37);base.__index=originalIndex;originalIndex=nil"))return 52;
+ readable=true;fieldValue=7;
  if(luaL_loadstring(L,"assert(p.HitPoints==7);base.__index=function(o,k)return (k=='GetData' or k=='ToNPC') and 99 or nil end;assert(p.GetData==99 and p.ToNPC==99)")||lua_pcall(L,0,0,0)){std::fprintf(stderr,"%s",lua_tostring(L,-1));return 3;}
  fieldValue=8;if(luaL_loadstring(L,"assert(p.HitPoints==8)")||lua_pcall(L,0,0,0))return 4;
  h->valid=false;probes=0;if(luaL_loadstring(L,"assert(p.HitPoints==nil);assert(p.GetData==99 and p.ToNPC==99)")||lua_pcall(L,0,0,0)||probes)return 5;

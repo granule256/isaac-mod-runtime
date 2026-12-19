@@ -156,6 +156,7 @@ typedef struct global_State {
   TString *isaacListenerKeys[4];  /* field names only, never listener values */
   TString *isaacEntityKeys[4];  /* registry and method keys, not live tables */
   const TValue *(*isaacEntityMethod)(lua_State *, lua_CFunction, Udata *, TString *);
+  lua_CFunction builtinNext;
 } global_State;
 
 

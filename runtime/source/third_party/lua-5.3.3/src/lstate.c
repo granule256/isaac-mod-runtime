@@ -306,6 +306,7 @@ LUA_API lua_State *lua_newstate (lua_Alloc f, void *ud) {
   for (i=0; i < 4; i++) g->isaacListenerKeys[i] = NULL;
   for (i=0; i < 4; i++) g->isaacEntityKeys[i] = NULL;
   g->isaacEntityMethod = NULL;
+  g->builtinNext = NULL;
   g->currentwhite = bitmask(WHITE0BIT);
   L->marked = luaC_white(g);
   preinit_thread(L, g);
