@@ -1245,6 +1245,18 @@ LUA_API void lua_gc_budgetinfo (lua_State *L, lua_GCBudgetInfo *info) {
   info->state = G(L)->gcstate;
 }
 
+static int budgetpressure (global_State *g) {
+  const lua_GCBudget *b = &g->gcbudget;
+  const lu_mem water = b->info.highwater;
+  const lu_mem heap = gettotalbytes(g);
+  if (!water || heap < water) return 0;
+  /* GCestimate includes unswept garbage. Compare with the last completed
+  ** sweep. Large retained sets get the normal quota until a fresh burst
+  ** adds a sixth of the high-water mark (about 19 MiB at 112 MiB). */
+  return b->lastLiveBytes < water ||
+         (heap > b->lastLiveBytes && heap - b->lastLiveBytes >= water / 6);
+}
+
 void luaC_autostep (lua_State *L, int continuation) {
   global_State *g = G(L);
   lua_GCBudget *b = &g->gcbudget;
@@ -1266,12 +1278,7 @@ void luaC_autostep (lua_State *L, int continuation) {
     ++b->info.deferred;
     return;
   }
-  /* Atomic resets GCestimate to the entire unswept heap. Compare against
-  ** the last completed cycle so pending garbage cannot cancel pressure.
-  ** A retained live set above highwater still gets the normal budget. */
-  pressure = b->info.highwater &&
-             gettotalbytes(g) >= b->info.highwater &&
-             b->lastLiveBytes < b->info.highwater;
+  pressure = budgetpressure(g);
   /* Pressure can increase throughput, but must not turn an incremental slice
   ** into an entire cycle. */
   limit = pressure ? (b->info.budget > UINT64_MAX / 4
@@ -1293,7 +1300,7 @@ void luaC_autostep (lua_State *L, int continuation) {
     ++b->info.steps;
     elapsed = b->clock(b->context) - started;
     if (g->gcstate == GCSpause) break;
-    if (pressure && gettotalbytes(g) < b->info.highwater) {
+    if (pressure && !budgetpressure(g)) {
       pressure = 0;
       limit = b->info.budget;
     }

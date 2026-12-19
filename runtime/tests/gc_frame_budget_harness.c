@@ -163,6 +163,20 @@ static void test_pressure(void) {
   {uint64_t steps=info.steps,t=c.tick;
    CHECK(call(L,automatic)==LUA_OK);CHECK(call(L,advance)==LUA_OK);
    lua_gc_budgetinfo(L,&info);CHECK(info.steps==steps);CHECK(c.tick==t);}
+  /* Normal growth above a large live set keeps the regular quota. */
+  lua_gc(L,LUA_GCSTOP,0);lua_newuserdata(L,4800);lua_pop(L,1);
+  lua_gc(L,LUA_GCRESTART,0);luaE_setdebt(G(L),100000);
+  lua_gc_beginframe(L,2);
+  CHECK(call(L,automatic)==LUA_OK);lua_gc_budgetinfo(L,&info);
+  CHECK(info.pressure==0 && info.spent<=3+c.cost);
+  /* A large retained set must not disable pressure during a new burst. */
+  garbage(L,3000);lua_gc_beginframe(L,3);
+  CHECK(call(L,automatic)==LUA_OK);lua_gc_budgetinfo(L,&info);
+  CHECK(info.pressure==1 && info.spent>3 && info.spent<=3*4+c.cost);
+  lua_gc(L,LUA_GCCOLLECT,0);lua_gc_beginframe(L,4);
+  luaE_setdebt(G(L),100000);
+  CHECK(call(L,automatic)==LUA_OK);lua_gc_budgetinfo(L,&info);
+  CHECK(info.pressure==1 && info.spent<=3+c.cost);
   closevm(L,&a);
 
   /* Growth above a bounded live-set estimate still gets pressure throughput. */
