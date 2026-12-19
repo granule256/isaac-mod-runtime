@@ -810,6 +810,89 @@ static inline const TValue *vmslot (Table *t, const TValue *key) {
   return luaH_get(t, key);
 }
 
+/* Fuse the pure prefix of an integer loop testing
+** (t[key] & (1 << i)) == (1 << i). Only skip failed tests. On a hit
+** the original branch body runs, including any writes and later iterations. */
+static int bitloop (Proto *p, const Instruction *pc, int n, StkId base,
+                    int a, lua_Integer first, lua_Integer last) {
+  const TValue *item;
+  StkId r = base + a;
+  lua_Unsigned bits, mask;
+  lua_Integer index;
+  int t, key, one;
+  if (first < 0 || first > last || last >= cast_int(sizeof(bits) * CHAR_BIT) ||
+      n < 6 || n >= p->code + p->sizecode - pc || a + 5 >= p->maxstacksize ||
+      GET_OPCODE(pc[0]) != OP_GETTABLE || GETARG_A(pc[0]) != a + 4)
+    return n;
+  t = GETARG_B(pc[0]);
+  key = GETARG_C(pc[0]);
+  one = GETARG_B(pc[1]);
+  if (t >= a || key >= a || !ISK(one) || INDEXK(one) >= p->sizek ||
+      pc[1] != CREATE_ABC(OP_SHL, a+5, one, a+3) ||
+      pc[2] != CREATE_ABC(OP_BAND, a+4, a+4, a+5) || pc[3] != pc[1] ||
+      pc[4] != CREATE_ABC(OP_EQ, 0, a+4, a+5) ||
+      pc[5] != CREATE_ABx(OP_JMP, 0, MAXARG_sBx + n - 6) ||
+      pc[n] != CREATE_ABx(OP_FORLOOP, a, MAXARG_sBx - n - 1) ||
+      !ttisinteger(&p->k[INDEXK(one)]) || ivalue(&p->k[INDEXK(one)]) != 1 ||
+      !ttistable(base+t) || !ttisinteger(base+key))
+    return n;
+  /* A present integer slot cannot invoke __index. No Lua calls, hooks
+     or allocations are allowed before the registers are committed. */
+  item = luaH_getint(hvalue(base+t), ivalue(base+key));
+  if (!ttisinteger(item)) return n;
+  bits = l_castS2U(ivalue(item)) >> first;
+  index = last;
+  if (bits) {
+#if defined(__GNUC__)
+    int skip = __builtin_ctzll(bits);
+    if (skip < last - first) index = first + skip;
+#else
+    for (index = first; index < last && !(bits & 1); ++index) bits >>= 1;
+#endif
+  }
+  mask = cast(lua_Unsigned, 1) << index;
+  chgivalue(r, index);
+  setivalue(r+3, index);
+  setivalue(r+4, l_castU2S(l_castS2U(ivalue(item)) & mask));
+  setivalue(r+5, l_castU2S(mask));
+  return ivalue(r+4) ? 6 : n;
+}
+
+/* Scalar replacement for a non-escaping ipairs({...}) traversal ending
+** in `v = v[key]; if v == nil then return nil end ... return v`.
+** Check the whole block and all live lookups before changing any slot. */
+static int varargpath (lua_State *L, Proto *p, const Instruction *pc,
+                       StkId ra, int a, StkId args, int count) {
+  const TValue *value;
+  int i, nilkey;
+  if (a < 2 || a + 4 >= p->maxstacksize || p->sizep ||
+      p->code + p->sizecode - pc < 12 || !ttislcf(ra-1) ||
+      fvalue(ra-1) != G(L)->builtinIPairs || L->nCcalls + 1 >= LUAI_MAXCCALLS ||
+      L->stack_last - ra <= LUA_MINSTACK + 5)
+    return 0;
+  nilkey = GETARG_C(pc[5]);
+  if (pc[2] != CREATE_ABC(OP_CALL, a-1, 2, 4) ||
+      pc[3] != CREATE_ABx(OP_JMP, 0, MAXARG_sBx + 5) ||
+      pc[4] != CREATE_ABC(OP_GETTABLE, a-2, a-2, a+3) ||
+      pc[5] != CREATE_ABC(OP_EQ, 0, a-2, nilkey) ||
+      !ISK(nilkey) || INDEXK(nilkey) >= p->sizek || !ttisnil(&p->k[INDEXK(nilkey)]) ||
+      pc[6] != CREATE_ABx(OP_JMP, 0, MAXARG_sBx + 2) ||
+      pc[7] != CREATE_ABC(OP_LOADNIL, a+4, 0, 0) ||
+      pc[8] != CREATE_ABC(OP_RETURN, a+4, 2, 0) ||
+      pc[9] != CREATE_ABC(OP_TFORCALL, a-1, 0, 2) ||
+      pc[10] != CREATE_ABx(OP_TFORLOOP, a+1, MAXARG_sBx - 7) ||
+      pc[11] != CREATE_ABC(OP_RETURN, a-2, 2, 0))
+    return 0;
+  value = ra - 2;
+  for (i = 0; i < count && !ttisnil(args+i); i++) {
+    if (!ttistable(value)) return 0;
+    value = vmslot(hvalue(value), args+i);
+    if (ttisnil(value)) return 0;  /* may need __index */
+  }
+  if (value != ra-2) setobj2s(L, ra-2, value);
+  return 1;
+}
+
 /*
 ** copy of 'luaV_gettable', but protecting the call to potential
 ** metamethod (which can reallocate the stack)
@@ -949,7 +1032,12 @@ void luaV_execute (lua_State *L) {
           cl->p->code + cl->p->sizecode - pc >= 2 &&
           pc[0] == CREATE_ABC(OP_VARARG, GETARG_A(i) + 1, 0, 0) &&
           pc[1] == CREATE_ABC(OP_SETLIST, GETARG_A(i), 0, 1);
-        Table *t = small ? luaH_newsmallarray(L, extra) : luaH_new(L);
+        Table *t;
+        if (small && varargpath(L, cl->p, pc, ra, GETARG_A(i), base-extra, extra)) {
+          nextpc += 11;  /* resume at the original RETURN */
+          vmbreak;
+        }
+        t = small ? luaH_newsmallarray(L, extra) : luaH_new(L);
         sethvalue(L, ra, t);
         if (b != 0 || c != 0)
           luaH_resize(L, t, luaO_fb2int(b), luaO_fb2int(c));
@@ -1305,6 +1393,11 @@ void luaV_execute (lua_State *L) {
           lua_Integer initv = (stopnow ? 0 : ivalue(init));
           setivalue(plimit, ilimit);
           setivalue(init, intop(-, initv, ivalue(pstep)));
+          if (!L->hookmask && ivalue(pstep) == 1 && GETARG_sBx(i) >= 6) {
+            nextpc += bitloop(cl->p, nextpc, GETARG_sBx(i), base,
+                              GETARG_A(i), initv, ilimit);
+            vmbreak;
+          }
         }
         else {  /* try making all values floats */
           lua_Number ninit; lua_Number nlimit; lua_Number nstep;

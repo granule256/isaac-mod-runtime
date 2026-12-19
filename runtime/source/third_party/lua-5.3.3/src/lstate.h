@@ -158,6 +158,7 @@ typedef struct global_State {
   int (*isaacEntityIndex)(lua_State *, lua_CFunction, Udata *, TString *, TValue *);
   lua_CFunction builtinNext;
   lua_CFunction builtinIPairsAux;
+  lua_CFunction builtinIPairs;
 } global_State;
 
 

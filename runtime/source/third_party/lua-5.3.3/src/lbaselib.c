@@ -487,6 +487,7 @@ static const luaL_Reg base_funcs[] = {
 LUAMOD_API int luaopen_base (lua_State *L) {
   G(L)->builtinNext = luaB_next;
   G(L)->builtinIPairsAux = ipairsaux;
+  G(L)->builtinIPairs = luaB_ipairs;
   /* open lib into global table */
   lua_pushglobaltable(L);
   luaL_setfuncs(L, base_funcs, 0);

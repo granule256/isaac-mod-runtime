@@ -113,6 +113,61 @@ local function resume(v)
 end
 assert(resume() == 'first' and resume(9) == 'second' and resume(4) == 13)
 assert(coroutine.status(co) == 'dead')
+
+local function scan(t, key, lo, hi)
+  for bit = lo, hi do
+    if (t[key] & (1 << bit)) == (1 << bit) then return bit end
+  end
+end
+local function path(t, ...)
+  local v = t
+  for _, key in ipairs({...}) do
+    v = v[key]
+    if v == nil then return nil end
+  end
+  return v
+end
+local function blocks()
+  for _, word in ipairs({0, 1, 6, 128, 0x100000000, math.mininteger, -1}) do
+    for lo = 0, 63 do
+      local expected
+      for bit = lo, 63 do
+        if (word >> bit) & 1 ~= 0 then expected = bit; break end
+      end
+      assert(scan({word}, 1, lo, 63) == expected)
+    end
+  end
+  assert(scan({8}, 1, 1, 2) == nil and scan({8}, 1, 3, 3) == 3)
+  assert(scan({8}, 1, 4, 3) == nil and scan({0}, 1, -1, 1) == -1)
+  assert(scan({0}, 1, 64, 65) == 64 and scan({'4'}, 1, 0, 5) == 2)
+  local reads = 0
+  local changing = setmetatable({}, {__index=function()
+    reads = reads + 1; return 4
+  end})
+  assert(scan(changing, 1, 0, 6) == 2 and reads == 3)
+  local hits, t, key = {}, {2}, 1
+  for i = 0, 7 do
+    if (t[key] & (1 << i)) == (1 << i) then
+      hits[#hits+1] = i; t[key] = 16
+    end
+  end
+  assert(#hits == 2 and hits[1] == 1 and hits[2] == 4)
+  local d = {a={b={false,17}}}
+  assert(path(d, 'a','b',1) == false and path(d, 'a','b',2) == 17)
+  assert(path(d, 'a',nil,1) == d.a and path(d) == d and path(d,'missing',1) == nil)
+  assert(not pcall(path,d,'a','b',1,2))
+  local old = ipairs
+  ipairs = function() return old({'a','b',2}) end
+  assert(path(d,'ignored') == 17)
+  ipairs = old
+  local calls = 0
+  setmetatable(d.a,{__index=function(_, k) calls=calls+1;return k end})
+  assert(path(d,'a','other') == 'other' and calls == 1)
+end
+blocks()
+debug.sethook(function() end, 'l', 1)
+blocks()
+debug.sethook()
 """, text=True, check=True)
 
 
