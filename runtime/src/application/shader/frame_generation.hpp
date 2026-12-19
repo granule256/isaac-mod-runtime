@@ -25,12 +25,14 @@ static void DiscardHistory() noexcept {
     h.prior=nullptr;
     h.focus={};
 }
+// Native stages compile separately. Match Make's vertex slots and keep UV
+// at the same location even when the resolve pass consumes no motion data.
 static constexpr char vertex[] = R"(
-attribute vec3 Position;
-attribute vec2 TexCoord;
-attribute vec4 Color;
-varying vec2 uv;
-varying vec4 info;
+layout(location=0) in vec3 Position;
+layout(location=1) in vec4 Color;
+layout(location=2) in vec2 TexCoord;
+layout(location=0) out vec2 uv;
+layout(location=1) flat out vec4 info;
 uniform mat4 Transform;
 void main() {
     gl_Position = Transform * vec4(Position,1.0);
@@ -38,18 +40,19 @@ void main() {
     info=Color;
 })";
 static constexpr char resolve[] = R"(
-uniform sampler2D Texture0;
-varying vec2 uv;
-varying vec4 info;
-void main() { gl_FragColor = texture2D(Texture0,uv); }
+layout(binding=0) uniform sampler2D Texture0;
+layout(location=0) in vec2 uv;
+layout(location=0) out vec4 resultColor;
+void main() { resultColor = texture(Texture0,uv); }
 )";
 // Each half holds a full-resolution scene. The right/left order alternates.
 // Predict only short, consistent motion. Static pixels, HUD and unmatched
 // disocclusions use the exact newest texel, without temporal blending.
 static constexpr char motion[] = R"(
-uniform sampler2D Texture0;
-varying vec2 uv;
-varying vec4 info;
+layout(binding=0) uniform sampler2D Texture0;
+layout(location=0) in vec2 uv;
+layout(location=1) flat in vec4 info;
+layout(location=0) out vec4 resultColor;
 vec3 scene(ivec2 p) { return texelFetch(Texture0,p,0).rgb; }
 float delta(vec3 d) { return dot(abs(d),vec3(0.27,0.55,0.18)); }
 void main() {
@@ -88,7 +91,7 @@ void main() {
         }
     }
     if(!guarded && info.z>0.5 && uv.x<0.045 && uv.y<0.025) result=vec3(0.05,1.0,0.7);
-    gl_FragColor=vec4(result,1.0);
+    resultColor=vec4(result,1.0);
 })";
 
 static std::uint64_t Tick() {
