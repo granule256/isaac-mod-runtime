@@ -101,6 +101,18 @@ class ModContentXmlCommentTests(unittest.TestCase):
                             ["Real Name", "Other Name"])
         self.assert_valid(result, 1, [190, -1])
 
+    def test_xml_name_entities_are_decoded_once_without_changing_ids(self):
+        result = self.parse('<items><trinket name="A &quot;B&quot; &amp; C"/>'
+                            '<trinket name="&amp;quot; &apos;&lt;&gt;"/>'
+                            '<trinket name="Last"/></items>',
+                            ['A "B" & C', "&quot; '<>", "Last", "A &quot;B&quot; &amp; C"])
+        self.assert_valid(result, 3, [190, 191, 192, -1])
+
+    def test_card_hud_decodes_entities_and_preserves_unknown_text(self):
+        result = self.parse('<pocketitems><card hud="A &amp; B &other;"/></pocketitems>',
+                            ["A & B &other;"], "pocket")
+        self.assert_valid(result, 1, [98])
+
     def test_real_auri_items_original_keeps_both_trinket_names(self):
         original = (ROOT / "dist/character-hair-pause-20261026/auri-user-original/"
                            "2283703372/content/items.xml").read_bytes()

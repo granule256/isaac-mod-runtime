@@ -12,6 +12,7 @@
 #include "program/mod_content_names.hpp"
 
 #include <cstring>
+#include <string_view>
 
 namespace isaac::runtime {
 namespace {
@@ -414,14 +415,38 @@ std::uint32_t ParseTaggedFile(const char* xml, std::size_t length, ModContentFil
 // 把一条名字存进池与条目表；存不下返回 false（并计一次溢出）。
 bool StoreName(ModContentNameFamily family, const char* name, std::size_t length,
                std::int32_t id) noexcept {
-    if (g_EntryCount >= kMaxEntries || g_NameUsed + length + 1 > kMaxNameBytes) {
+    if (g_EntryCount >= kMaxEntries || g_NameUsed >= kMaxNameBytes) {
         ++g_Stats.capacityOverflow;
         return false;
     }
     const std::uint32_t offset = g_NameUsed;
-    std::memcpy(g_NamePool + offset, name, length);
-    g_NamePool[offset + length] = '\0';
-    g_NameUsed += static_cast<std::uint32_t>(length) + 1;
+    // Decode XML attributes once at load time. Lua supplies literal names, not XML.
+    constexpr struct { std::string_view text; char value; } entities[] = {
+        {"&quot;", '"'}, {"&apos;", '\''}, {"&amp;", '&'}, {"&lt;", '<'}, {"&gt;", '>'},
+    };
+    std::string_view input(name, length);
+    auto end = offset;
+    while (!input.empty()) {
+        if (end >= kMaxNameBytes - 1) {
+            ++g_Stats.capacityOverflow;
+            return false;
+        }
+        char value = input.front();
+        std::size_t consumed = 1;
+        if (value == '&') {
+            for (const auto& entity : entities) {
+                if (input.substr(0, entity.text.size()) == entity.text) {
+                    value = entity.value;
+                    consumed = entity.text.size();
+                    break;
+                }
+            }
+        }
+        g_NamePool[end++] = value;
+        input.remove_prefix(consumed);
+    }
+    g_NamePool[end] = '\0';
+    g_NameUsed = end + 1;
     g_Entries[g_EntryCount].nameOffset = offset;
     g_Entries[g_EntryCount].id = id;
     g_Entries[g_EntryCount].family = family;
