@@ -9,6 +9,7 @@ from . import test_support
 
 ROOT = Path(__file__).resolve().parents[2]
 MAIN = r'''
+namespace LuaRuntime { bool PrepareRoomEventsForRender(); }
 bool locationReady=true;
 GameRoomObservation ReadGameLocationKey(uintptr_t,GameLocationKey* key){
  if(!locationReady)return GameRoomObservation::GameUnreadable;
@@ -56,12 +57,16 @@ end)
  auto errors=[](){if(!LuaRuntime::TakeCallbackError())return false;LuaRuntime::LuaErrorHistoryEntryView entries[8]{};auto n=LuaRuntime::CopyLuaErrorHistory(entries,8);for(std::size_t i=0;i<n;++i)std::printf("STARTUP_CALLBACK_FAIL %s\n",entries[i].text);return true;};
  auto number=[](const char* field,double expected){double actual=-1;return LuaRuntime::ReadLuaTableNumber("_start",field,&actual)==0&&actual==expected;};
  if(!std::strcmp(argv[1],"retry"))locationReady=false;
- LuaRuntime::NoteGameStarted(continued);LuaRuntime::DispatchPostUpdate();
+ LuaRuntime::NoteGameStarted(continued);
+ if(LuaRuntime::PrepareRoomEventsForRender())return 10;
+ LuaRuntime::DispatchPostUpdate();
  if(errors())return 2;
  if(!locationReady){
   if(!number("init",1)||!number("started",0)||!number("updates",0))return 3;
+  if(LuaRuntime::PrepareRoomEventsForRender())return 11;
   locationReady=true;LuaRuntime::DispatchPostUpdate();if(errors())return 4;
  }
+ if(!LuaRuntime::PrepareRoomEventsForRender())return 12;
  if(!number("init",1)||!number("room",1)||!number("level",1)||!number("started",1)||!number("updates",1))return 5;
  LuaRuntime::DispatchPostUpdate();if(errors())return 6;
  if(!number("init",1)||!number("room",1)||!number("level",1)||!number("started",1)||!number("updates",2))return 7;

@@ -7303,8 +7303,10 @@ void DispatchNativeEffectInit(std::uintptr_t effect) noexcept {
 bool PrepareRoomEventsForRender() {
     if (isaac::runtime::NativeLevelInitializing()) return false;
     const ManagedEngineDispatchScope dispatchScope;
-    if (g_PendingGameStarted.load(std::memory_order_acquire) != 0 ||
-        g_FrameEventState.roomKnown == 0 ||
+    // The first simulation update publishes GAME_STARTED and initializes
+    // player references used by HUD and POST_RENDER listeners.
+    if (g_PendingGameStarted.load(std::memory_order_acquire) != 0) return false;
+    if (g_FrameEventState.roomKnown == 0 ||
         (isaac::runtime::NativeRoomLoadGeneration() == g_FrameEventState.roomLoadGeneration &&
          isaac::runtime::NativeLevelInitGeneration() == g_FrameEventState.levelInitGeneration)) {
         isaac::runtime::PumpCompatibilityAdapters(g_LuaState);
