@@ -7,6 +7,7 @@
 #include "native_room_events.hpp"
 #include "application/callback/callback_dispatcher.hpp"
 #endif
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -15,8 +16,8 @@
 namespace isaac::runtime {
 namespace {
 struct Program {
- Program* next;ShaderProgramView view;void* native;ShaderBackend backend;
- char *owner,*name,*vertex,*fragment;ShaderAttribute* attributes;ShaderParameter* parameters;float* vertices;
+ Program* next;ShaderProgramView view;void *native,*tileNative;ShaderBackend backend;
+ char *owner,*name,*vertex,*fragment,*tileVertex,*tileFragment;ShaderAttribute* attributes;ShaderParameter* parameters;float* vertices;
  std::size_t bytes;
  shader_identity::Kind identity;
 };
@@ -152,12 +153,37 @@ bool HasCodeWord(std::string_view source,std::string_view wanted) {
  }
  return false;
 }
+// Require the whole first argument to be a vec3 constructor, not a swizzle
+// or an expression whose type would need GLSL overload resolution.
+bool Vec3Incident(std::string_view rest) {
+ using shader_identity::Token;
+ if(Token(rest)!="("||Token(rest)!="vec3"||Token(rest)!="(")return false;
+ for(std::size_t depth=1;depth;){
+  const auto token=Token(rest);
+  if(token.empty())return false;
+  if(token=="(")++depth;
+  if(token==")")--depth;
+ }
+ return Token(rest)==",";
+}
+constexpr std::string_view kRefract3=R"(
+vec3 RPlusRefract3(vec3 i, vec3 n, float eta) {
+ float d = dot(n, i);
+ float k = 1.0 - eta * eta * (1.0 - d * d);
+ return k < 0.0 ? vec3(0.0) : eta * i - (eta * d + sqrt(k)) * n;
+}
+)";
 // 只改变表示方式：PC attribute/varying改为NVN GLSL430；Transform保留原值和名字，放入原生ProjectionMatrix块。
 char* Translate(std::string_view source,bool vertex) {
  if(source.size()>(SIZE_MAX-512)/3)return nullptr;
  auto* out=static_cast<char*>(std::malloc(source.size()*3+512));if(!out)return nullptr;
  std::size_t used=0;auto emit=[&](std::string_view v){std::memcpy(out+used,v.data(),v.size());used+=v.size();};
  emit("#version 430\n");
+ const auto headerSize=used;
+ const bool lowerRefract=!vertex&&source.find("refract")!=source.npos&&
+     source.find("RPlusRefract3")==source.npos&&source.find("#extension")==source.npos&&
+     source.find("#define")==source.npos;
+ bool emittedRefract=false;
  // 原生以分离阶段编译；GLSL150以上须在使用gl_Position前重声明内置输出块。
  if(vertex&&!HasCodeWord(source,"gl_PerVertex"))emit("out gl_PerVertex { vec4 gl_Position; };\n");
  if(!vertex&&source.find("gl_FragColor")!=source.npos)emit("out vec4 RPlusFragmentColor;\n");
@@ -181,7 +207,16 @@ char* Translate(std::string_view source,bool vertex) {
      }
     }
    }
-   if(word=="attribute")emit("in");else if(word=="varying")emit(vertex?"out":"in");
+   if(lowerRefract&&word=="refract"&&Vec3Incident(source.substr(end))){
+    if(!emittedRefract){
+     static_assert(kRefract3.size()<256);
+     std::memmove(out+headerSize+kRefract3.size(),out+headerSize,used-headerSize);
+     std::memcpy(out+headerSize,kRefract3.data(),kRefract3.size());
+     used+=kRefract3.size();emittedRefract=true;
+    }
+    emit("RPlusRefract3");
+   }
+   else if(word=="attribute")emit("in");else if(word=="varying")emit(vertex?"out":"in");
    else if(word=="texture2D")emit("texture");else if(word=="gl_FragColor")emit("RPlusFragmentColor");else emit(word);
    i=end;
   }else {out[used++]=source[i++];}
@@ -198,6 +233,8 @@ unsigned Components(std::string_view type) {
 void Free(Program* p,bool native) {
  if(!p){return;}
  if(native&&p->native)p->backend.destroy(p->native);
+ if(native&&p->tileNative)p->backend.destroy(p->tileNative);
+ std::free(p->tileVertex);std::free(p->tileFragment);
  for(std::size_t i=0;i<p->view.parameterCount;++i)std::free(const_cast<char*>(p->parameters[i].name));
  std::free(p->owner);std::free(p->name);std::free(p->vertex);std::free(p->fragment);
  std::free(p->attributes);std::free(p->parameters);std::free(p->vertices);std::free(p);
@@ -218,6 +255,132 @@ bool Parameters(std::string_view text,std::size_t* count,std::size_t* floats,Pro
  }
  *count=n;*floats=f;return true;
 }
+// The fingerprint guarantees that each discarded input only occurs in a
+// declaration or a standalone varying assignment in the corresponding pass.
+void TrimTriangleInputs(char* text,bool keepEmitter=false){
+ std::string_view rest=text;
+ const char* start=nullptr;bool remove=false;
+ while(!rest.empty()){
+  const auto word=shader_identity::Token(rest);
+  if(!start)start=word.data();
+  if((word.starts_with("TriangleTile")&&(!keepEmitter||!word.starts_with("TriangleTile0")))||
+     (!keepEmitter&&word.starts_with("TileMetrics")))remove=true;
+  if(word==";"||word=="{"||word=="}"){
+   if(word==";"&&remove)std::memset(text+(start-text),' ',rest.data()-start);
+   start=nullptr;remove=false;
+  }
+ }
+}
+// Inverting twice cancels. Split the two independent coverage sums rather than
+// compiling both large loops together. Only the first pass applies tint and
+// global inversion; both use the same parameters from a single Lua callback.
+bool SplitTriangle(Program& p) {
+ using shader_identity::Token;
+ using Text=std::string_view;
+ Text vs=p.vertex,fs=p.fragment;
+ auto find=[](Text source,Text pattern){
+  while(!source.empty()){
+   const auto token=Token(source);
+   auto rest=source,expected=pattern;
+   if(token!=Token(expected))continue;
+   bool match=true;
+   while(!expected.empty())if(Token(rest)!=Token(expected)){match=false;break;}
+   if(match)return token.data();
+  }
+  return static_cast<const char*>(nullptr);
+ };
+ const auto main=find(vs,"void main"),hash=find(fs,"float triangleHash"),tileHash=find(fs,"float tileHash");
+ const auto cross=find(fs,"float cross2");
+ const auto flip=find(fs,"if ( TileConfigOut");
+ const auto aspect=find(fs,"float aspect"),pixel=find(fs,"vec2 p ="),ellipse=find(fs,"vec2 ellipseCenter");
+ const auto core=find(fs,"vec2 corePoint"),border=find(fs,"for ( int i"),slot=find(fs,"float slot");
+ const auto test=find(fs,"if ( scale"),tiles=find(fs,"for ( int emitter"),result=find(fs,"float invertMask");
+ const auto tileBody=find(fs,"vec4 tile ="),ratio=find(fs,"vec2 ratio ="),center=find(fs,"vec2 center =");
+ const auto q=find(fs,"vec2 q ="),radiusCheck=find(fs,"if ( radius"),particle=find(fs,"float slot = float ( particle");
+ const auto particleTest=particle?find(Text(particle),"if ( scale"):nullptr;
+ const auto endMain=main?find(Text(main),"}"):nullptr;
+ if(!ratio||!center||!q||!radiusCheck||!particle||!particleTest||!endMain)return false;
+ if(!tileBody||!main||!hash||!tileHash||!cross||!flip||!aspect||!pixel||!ellipse||
+    !core||!border||!slot||!test||!tiles||!result)return false;
+ auto join=[](std::initializer_list<Text> parts){
+  std::size_t n=0;for(auto part:parts)n+=part.size()+1;
+  auto* dst=static_cast<char*>(std::malloc(n+1));if(!dst)return dst;
+  auto* at=dst;for(auto part:parts){std::memcpy(at,part.data(),part.size());at+=part.size();*at++='\n';}
+  *at=0;return dst;
+ };
+ p.tileVertex=p.vertex;p.tileFragment=p.fragment;
+ // Evaluate the author's geometry on the quad vertices, not in a long
+ // fragment loop. Five flat pairs plus the original five varyings fit in 15 slots.
+ p.vertex=join({Text(vs.data(),main),Text(hash,tileHash),R"(
+flat out vec4 RPlusX[5];flat out vec3 RPlusY[5];
+)",Text(main,endMain),Text(aspect,pixel),Text(ellipse,core),R"(
+ for(int j=0;j<5;++j){
+  int i=int(TileConfigOut.y)+j;
+  RPlusX[j]=vec4(0.0);RPlusY[j]=vec3(0.0);
+  if(TriangleConfigOut.x<0.5 || i>=64 || float(i)>=TriangleConfigOut.z)continue;
+)",Text(slot,test),R"(
+  RPlusX[j]=vec4(a.x,b.x,c.x,scale);RPlusY[j]=vec3(a.y,b.y,c.y);
+ }
+}
+)"});
+ p.fragment=join({Text(fs.data(),hash),"flat in vec4 RPlusX[5];flat in vec3 RPlusY[5];",
+                  Text(cross,border),R"(
+ for(int j=0;j<5;++j){
+  vec4 x=RPlusX[j];vec3 y=RPlusY[j];
+  if(x.w>0.0001)coverage+=min(1.0,insideTriangle(p,vec2(x.x,y.x),vec2(x.y,y.y),vec2(x.z,y.z)));
+ }
+)",Text(result)});
+ if(!p.vertex||!p.fragment)return false;
+ // The emitter's radius and bounds are shared. Pass six particles per draw
+ // and preserve the absolute particle/emitter indices used for randomness.
+ auto* tileVertex=join({Text(vs.data(),main),Text(tileHash,cross),R"(
+flat out vec4 RPlusX[6];flat out vec3 RPlusY[6];flat out vec3 RPlusBounds;
+)",Text(main,endMain),Text(aspect,pixel),R"(
+ int emitter=int(TriangleConfigOut.w);
+ vec2 tileCenter=TriangleTile0Out.xy;
+)",Text(tileBody,radiusCheck),Text(center,q),R"(
+ RPlusBounds=vec3(center,radius);
+ for(int j=0;j<6;++j){
+  int particle=int(TriangleConfigOut.z)+j;
+  RPlusX[j]=vec4(0.0);RPlusY[j]=vec3(0.0);
+  if(radius<=0.0 || float(particle)>=TileConfigOut.y)continue;
+)",Text(particle,particleTest),R"(
+  RPlusX[j]=vec4(a.x,b.x,c.x,scale);RPlusY[j]=vec3(a.y,b.y,c.y);
+ }
+}
+)"});
+ auto* tile=join({Text(fs.data(),hash),R"(
+flat in vec4 RPlusX[6];flat in vec3 RPlusY[6];flat in vec3 RPlusBounds;
+)",Text(cross,flip),Text(ratio,ellipse),R"(
+ float coverage=0.0;
+ if(RPlusBounds.z>0.0){
+  vec2 q=(p-RPlusBounds.xy)/RPlusBounds.z;
+  if(abs(q.x)<=4.8 && q.y>=-6.4 && q.y<=3.7){
+   for(int j=0;j<6;++j){
+    vec4 x=RPlusX[j];vec3 y=RPlusY[j];
+    if(x.w>0.0001)coverage+=min(1.0,insideTriangle(p,vec2(x.x,y.x),vec2(x.y,y.y),vec2(x.z,y.z)));
+   }
+  }
+ }
+)",Text(result)});
+ if(!tile||!tileVertex){std::free(tile);std::free(tileVertex);return false;}
+ std::free(p.tileVertex);std::free(p.tileFragment);p.tileVertex=tileVertex;p.tileFragment=tile;
+ TrimTriangleInputs(p.tileVertex,true);TrimTriangleInputs(p.tileFragment,true);
+ // Keep projection inputs local to the vertex stage to free varying slots.
+ for(auto* stage:{p.tileVertex,p.tileFragment}){
+  Text src=stage;
+  while(!src.empty()){
+   const auto token=Token(src);
+   if(token!=(stage==p.tileVertex?"out":"in"))continue;
+   auto rest=src;Token(rest);
+   const auto name=Token(rest);
+   if(name=="TriangleConfigOut"||name=="TileConfigOut"||name=="TriangleTile0Out"||name=="TileMetricsOut")
+    std::memset(stage+(token.data()-stage),' ',token.size());
+  }
+ }
+ TrimTriangleInputs(p.vertex);TrimTriangleInputs(p.fragment);
+ return true;
+}
 Program* Make(std::string_view owner,std::string_view name,std::string_view vertex,
               std::string_view fragment,std::string_view parameters,const ShaderBackend& backend,bool vertexEntities=false,bool fragmentEntities=false) {
  std::size_t count=0,stride=0;if(!Parameters(parameters,&count,&stride))return nullptr;
@@ -235,6 +398,20 @@ Program* Make(std::string_view owner,std::string_view name,std::string_view vert
  p->attributes[0]={"Position",3,0};p->attributes[1]={"Color",4,0};p->attributes[2]={"TexCoord",2,0};
  p->attributes[3]={"RenderData",4,0};p->attributes[4]={"Scale",1,0};
  if(!Parameters(parameters,&count,&stride,p)){Free(p,false);return nullptr;}
+ using shader_identity::Kind;
+ if(p->identity==Kind::TriangleInversion){
+  constexpr const char* names[]={"TriangleConfig","TileConfig","TriangleTile0","TriangleTile1",
+      "TriangleTile2","TriangleTile3","TriangleTile4","TriangleTile5","TriangleTile6","TriangleTile7","TileMetrics"};
+  bool matches=count==std::size(names)&&stride==56;
+  for(std::size_t i=0;matches&&i<count;++i)
+   matches=p->parameters[i].components==(i==10?2u:4u)&&!std::strcmp(p->parameters[i].name,names[i]);
+  if(!matches)p->identity=Kind::None;
+  else if(!SplitTriangle(*p)){Free(p,false);return nullptr;}
+ }
+ if((p->identity==Kind::GravityWave&&(count!=9||stride!=48||std::strcmp(p->parameters[0].name,"WaveCommon")))||
+    (p->identity==Kind::BlackHole&&(count!=5||stride!=34||std::strcmp(p->parameters[0].name,"BHCommon")))||
+    (p->identity==Kind::NightVision&&(count!=1||stride!=18||std::strcmp(p->parameters[0].name,"NightVision"))))
+  p->identity=Kind::None;
  const bool needsControlMemory = p->identity >= shader_identity::Kind::ExtendedCopy;
  if(((p->identity==shader_identity::Kind::Copy||p->identity==shader_identity::Kind::ExtendedCopy)&&count!=0)||
     (needsControlMemory&&backend.hasExpandedControlMemory&&!backend.hasExpandedControlMemory())||
@@ -248,6 +425,7 @@ Program* Make(std::string_view owner,std::string_view name,std::string_view vert
  p->bytes=sizeof(Program)+(count?count:1)*sizeof(ShaderParameter)+(count+6)*sizeof(ShaderAttribute)+4*stride*sizeof(float)+
   std::strlen(p->owner)+std::strlen(p->name)+std::strlen(p->vertex)+std::strlen(p->fragment)+4;
  for(std::size_t i=0;i<count;++i)p->bytes+=std::strlen(p->parameters[i].name)+1;
+ if(p->tileFragment)p->bytes+=std::strlen(p->tileVertex)+std::strlen(p->tileFragment)+2;
  return p;
 }
 void Insert(Program** list,Program* value) {
@@ -287,7 +465,25 @@ bool LoadShaderXml(std::string_view owner,std::string_view xml,const ShaderBacke
   if(!Parameters(parameters,&parameterCount,&stride)){g_State.error=ShaderPipelineError::Type;FreeList(added,true);return false;}
   auto* program=Make(owner,name,vertex,fragment,parameters,backend,vertexEntities,fragmentEntities);
   if(!program){g_State.error=ShaderPipelineError::OutOfMemory;FreeList(added,true);return false;}
-  if(!backend.compile(program->view,&program->native)||!program->native){g_State.error=ShaderPipelineError::NativeCompile;Free(program,true);FreeList(added,true);return false;}
+  auto native=program->view;
+  // Both omit Scale; only the tile pass needs emitter pairs and metrics.
+  ShaderAttribute border[7]{};
+  if(program->tileFragment){
+   std::memcpy(border,native.attributes,4*sizeof(ShaderAttribute));
+   std::memcpy(border+4,native.attributes+5,2*sizeof(ShaderAttribute));
+   native.attributes=border;native.attributeCount=6;native.strideFloats=21;
+  }
+  if(!backend.compile(native,&program->native)||!program->native){g_State.error=ShaderPipelineError::NativeCompile;Free(program,true);FreeList(added,true);return false;}
+  if(program->tileFragment){
+   auto tile=program->view;tile.vertex=program->tileVertex;tile.fragment=program->tileFragment;
+   ShaderAttribute attrs[9]{};
+   std::memcpy(attrs,tile.attributes,4*sizeof(ShaderAttribute));
+   std::memcpy(attrs+4,tile.attributes+5,3*sizeof(ShaderAttribute));attrs[7]=tile.attributes[15];
+   tile.attributes=attrs;tile.attributeCount=8;tile.strideFloats=27;
+   if(!backend.compile(tile,&program->tileNative)||!program->tileNative){
+    g_State.error=ShaderPipelineError::NativeCompile;Free(program,true);FreeList(added,true);return false;
+   }
+  }
   Insert(&added,program);
  }
  if(!emptyRoot&&(tag.name!="shaders"||!tag.end))goto xml_failed;
@@ -324,6 +520,12 @@ bool IdentityOutput(const Program& p,const float* before) {
   if(p.identity==shader_identity::Kind::Pixelation&&
      (!std::isfinite(v[14])||v[14]>0.001f||v[14]!=p.vertices[14]))return false;
   if(p.identity==shader_identity::Kind::InactiveSleeper&&v[activeOffset]!=0.f)return false;
+  // Common time/aspect values may change even with no emitters.
+  if(p.identity==shader_identity::Kind::GravityWave||p.identity==shader_identity::Kind::BlackHole)
+   for(std::size_t j=p.parameters[1].offset;j<p.view.strideFloats;++j)if(v[j]!=0.f)return false;
+  if(p.identity==shader_identity::Kind::TriangleInversion&&
+     (v[14]!=0.f||v[18]!=0.f||v[21]!=0.f))return false;
+  if(p.identity==shader_identity::Kind::NightVision&&v[14]!=0.f)return false;
   // These slots are guarded by the full parameter declaration at load time.
   if (p.identity == shader_identity::Kind::ReverieGeneral &&
       (v[14] != 0.f || v[15] != 0.f || v[17] != 0.f)) return false;
@@ -516,10 +718,56 @@ void FinishShaderFrame(std::uintptr_t manager) noexcept {
   if(consecutiveCopies<8&&valuesOk&&IdentityOutput(*p,standardBefore)){
    ++consecutiveCopies;pendingCopy=true;continue;
   }
-  const auto destination=(p->next||generate)?g_State.targets[1-source]:g_State.frame.previous;
-  backend.target(destination,(p->next||generate)?true:g_State.frame.previousFlag);backend.clear();
-  backend.draw(g_State.targets[source],p->native,p->vertices,4,static_cast<unsigned>(p->view.strideFloats*sizeof(float)));
-  ++g_State.passes;source=1-source;pendingCopy=false;consecutiveCopies=0;
+  unsigned tiles=0,groups=1;
+  float packed[4*27];
+  auto stride=p->view.strideFloats;
+  const float* vertices=p->vertices;
+  if(p->tileNative){
+   vertices=packed;stride=21;
+   for(unsigned i=0;i<4;++i){
+    const auto* vertex=p->vertices+i*p->view.strideFloats;
+    const auto count=vertex[p->parameters[1].offset];
+    const auto particles=vertex[19];
+    if(particles>0.f)groups=std::max(groups,static_cast<unsigned>(std::ceil(std::min(particles,18.f)/6.f)));
+    if(count>0.f)tiles=std::max(tiles,static_cast<unsigned>(std::ceil(std::min(count,16.f))));
+    std::memcpy(packed+i*21,vertex,13*sizeof(float));
+    std::memcpy(packed+i*21+13,vertex+14,8*sizeof(float));
+   }
+  }
+  unsigned limit=1;
+  if(p->tileNative)for(unsigned i=0;i<4;++i){
+   const auto* config=packed+i*21+13;
+   if(config[0]>=0.5f&&config[2]>0.f)
+    limit=std::max(limit,static_cast<unsigned>(std::ceil(std::min(config[2],64.f))));
+  }
+  for(unsigned first=0;first<limit;first+=5){
+   if(p->tileNative)for(unsigned i=0;i<4;++i){
+    auto* v=packed+i*21;
+    v[18]=static_cast<float>(first); // tile particle count is unused in the border stage
+    if(first){v[3]=v[4]=v[5]=v[6]=1.f;v[20]=0.f;}
+   }
+   const bool intermediate=first+5<limit||tiles||p->next||generate;
+   backend.target(intermediate?g_State.targets[1-source]:g_State.frame.previous,intermediate||g_State.frame.previousFlag);backend.clear();
+   backend.draw(g_State.targets[source],p->native,vertices,4,static_cast<unsigned>(stride*sizeof(float)));
+   ++g_State.passes;source=1-source;pendingCopy=false;consecutiveCopies=0;
+  }
+  for(unsigned batch=0;batch<tiles*groups;++batch){
+   const unsigned emitter=batch/groups;
+   const bool more=batch+1<tiles*groups||p->next||generate;
+   backend.target(more?g_State.targets[1-source]:g_State.frame.previous,more||g_State.frame.previousFlag);backend.clear();
+   for(unsigned i=0;i<4;++i){
+    const auto* vertex=p->vertices+i*p->view.strideFloats;
+    auto* v=packed+i*27;
+    std::memcpy(v,vertex,13*sizeof(float));
+    v[3]=v[4]=v[5]=v[6]=1.f;
+    std::memcpy(v+13,vertex+14,8*sizeof(float));
+    v[15]=static_cast<float>((batch%groups)*6);v[16]=static_cast<float>(emitter);
+    std::memcpy(v+21,vertex+22+emitter*2,2*sizeof(float));v[23]=v[24]=0.f;
+    std::memcpy(v+25,vertex+54,2*sizeof(float));
+   }
+   backend.draw(g_State.targets[source],p->tileNative,packed,4,27*sizeof(float));
+   ++g_State.passes;source=1-source;
+  }
  }
 #if defined(ISAAC_PRESENT_TRIAL)
  if(generate){

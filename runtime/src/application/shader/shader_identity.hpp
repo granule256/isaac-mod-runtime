@@ -4,7 +4,8 @@
 #include <string_view>
 namespace isaac::runtime::shader_identity {
 enum class Kind : unsigned char {
- None, Copy, Pixelation, InactiveSleeper, ExtendedCopy, ReverieGeneral, ReverieTimeWarp, ReverieBloodboon
+ None, Copy, Pixelation, InactiveSleeper, ExtendedCopy, ReverieGeneral, ReverieTimeWarp, ReverieBloodboon,
+ GravityWave, BlackHole, TriangleInversion, NightVision
 };
 // 已核对的完整作者程序，仅以源码和接口识别，不依赖owner或shader名称。
 // 来源：BOIStageAPI15/content/shaders.xml。加载时比较；帧上不解析GLSL。
@@ -161,6 +162,14 @@ inline Kind Classify(std::string_view vertex,std::string_view fragment) {
  using Code = std::array<std::uint64_t,3>;
  const auto vertexCode = Fingerprint(vertex);
  const auto fragmentCode = Fingerprint(fragment);
+ if(vertexCode==Code{0x47a897eef573b30cULL,0x9c171d45d518ab3dULL,184}&&
+    fragmentCode==Code{0x62f402a5103ab118ULL,0x25905da9ffef5d39ULL,428})return Kind::GravityWave;
+ if(vertexCode==Code{0x198484529599a9e8ULL,0xa1437c6a5a77cb3dULL,136}&&
+    fragmentCode==Code{0x8805bcd8d45de4cbULL,0xf5b36690e296c7e8ULL,586})return Kind::BlackHole;
+ if(vertexCode==Code{0x882c09076accc21aULL,0xec4e43129649da5fULL,196}&&
+    fragmentCode==Code{0xa582b12dfebf60d2ULL,0x1f8e6d3dfc0d74e3ULL,2333})return Kind::TriangleInversion;
+ if(vertexCode==Code{0xaab1827d0ce8fcecULL,0x702d36d9ae50e20dULL,64}&&
+    fragmentCode==Code{0x680c215f1523d875ULL,0xca1f62014cc51206ULL,231})return Kind::NightVision;
  // These complete token streams copy the source when their effect controls are idle.
  if ((vertexCode == Code{0xba149295e49edea6ULL,0x2f4b26df74b3551bULL,76} &&
       fragmentCode == Code{0x14020f1c1a164bcbULL,0xf306a94956a901a4ULL,43}) ||
