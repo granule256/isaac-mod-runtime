@@ -10,7 +10,7 @@
 
 namespace isaac::runtime {
 namespace {
-std::atomic<std::uintptr_t> s_ModuleBases[4]{};
+std::atomic<std::uintptr_t> s_ModuleBases[5]{};
 
 bool Window(const HookTarget& target, std::uintptr_t offset, std::size_t size) noexcept {
     const auto limit = target.imageSize != 0 ? target.imageSize : target.codeSize;
@@ -44,6 +44,7 @@ constexpr std::uintptr_t InitOffset(NativeEntityInitKind kind) noexcept {
         case NativeEntityInitKind::Tear: return kNativeTearInitOffset;
         case NativeEntityInitKind::Effect: return kNativeEffectInitOffset;
         case NativeEntityInitKind::Pickup: return kNativePickupInitOffset;
+        case NativeEntityInitKind::Familiar: return kNativeFamiliarInitOffset;
     }
     return 0;
 }
@@ -104,6 +105,10 @@ Status InstallEntityInitPointerHooks(HookId id, const HookTarget& target) noexce
             if (!Guard(target, kNativePickupInitOffset, kNativePickupInitExpectedBytes))
                 return Status{StatusCode::Rejected};
             return Install<NativeEntityInitKind::Pickup>(target, std::array{kNativePickupInitVtableSlotOffset});
+        case HookId::EntityFamiliarInit:
+            if (!Guard(target, kNativeFamiliarInitOffset, kNativeFamiliarInitExpectedBytes))
+                return Status{StatusCode::Rejected};
+            return Install<NativeEntityInitKind::Familiar>(target, std::array{kNativeFamiliarInitVtableSlotOffset});
         default: return Status{StatusCode::InvalidArgument};
     }
 }

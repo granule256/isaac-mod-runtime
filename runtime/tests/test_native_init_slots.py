@@ -60,16 +60,21 @@ void DispatchNativeTearInit(std::uintptr_t p) noexcept {
 void DispatchNativeEffectInit(std::uintptr_t p) noexcept {
  assert(p==reinterpret_cast<std::uintptr_t>(&entity)&&entity.fields&&!entity.added&&!entity.updated);events.push_back(4);
 }
+void DispatchNativeFamiliarInit(std::uintptr_t p) noexcept {
+ assert(p==reinterpret_cast<std::uintptr_t>(&entity)&&entity.fields&&!entity.added&&!entity.updated);events.push_back(0);
+}
 void DispatchNativePickupInit(std::uintptr_t p) noexcept {
  assert(p==reinterpret_cast<std::uintptr_t>(&entity)&&entity.fields&&!entity.added&&!entity.updated);events.push_back(5);
 }
 }
 int main(){
  // The same wrapper is installed into virtual and PLT slots; each actual call emits once.
- for(auto kind:{NativeEntityInitKind::Tear,NativeEntityInitKind::Effect,NativeEntityInitKind::Pickup}){
+ for(auto kind:{NativeEntityInitKind::Tear,NativeEntityInitKind::Effect,NativeEntityInitKind::Pickup,NativeEntityInitKind::Familiar}){
   entity={};events.clear();
   RunNativeEntityInit(&bindings,kind,&entity,2,7,3,42);
-  assert((events==std::vector<int>{1,kind==NativeEntityInitKind::Tear?3:kind==NativeEntityInitKind::Effect?4:5}));
+  const int expected=kind==NativeEntityInitKind::Tear?3:kind==NativeEntityInitKind::Effect?4:
+                     kind==NativeEntityInitKind::Pickup?5:0;
+  assert((events==std::vector<int>{1,expected}));
   entity.added=true;events.push_back(6);entity.updated=true;events.push_back(7);
   assert(events[1]<events[2]);
  }
@@ -116,6 +121,7 @@ void DispatchNativeTearInit(std::uintptr_t) noexcept {assert(false);}
 void DispatchNativeEffectInit(std::uintptr_t p) noexcept {
  assert(p==reinterpret_cast<std::uintptr_t>(&entity)&&entity.fields);events.push_back(5);
 }
+void DispatchNativeFamiliarInit(std::uintptr_t) noexcept {assert(false);}
 void DispatchNativePickupInit(std::uintptr_t) noexcept {assert(false);}
 }
 int main(){

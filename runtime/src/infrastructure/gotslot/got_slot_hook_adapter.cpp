@@ -41,7 +41,7 @@ Status GotSlotHookAdapter::Install(HookId id, const HookTarget& target) noexcept
         return Status{StatusCode::InvalidState};
     }
     if (id == HookId::EntityInit || id == HookId::EntityTearInit || id == HookId::EntityEffectInit ||
-        id == HookId::EntityPickupInit) {
+        id == HookId::EntityPickupInit || id == HookId::EntityFamiliarInit) {
         const auto result = InstallEntityInitPointerHooks(id, target);
         if (result.ok()) installed_[index] = true;
         return result;

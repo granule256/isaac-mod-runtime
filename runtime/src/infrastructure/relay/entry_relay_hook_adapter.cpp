@@ -389,6 +389,7 @@ EntryRelayBinding BindingOf(HookId id) noexcept {
         case HookId::EntityTearInit:
         case HookId::EntityEffectInit:
         case HookId::EntityPickupInit:
+        case HookId::EntityFamiliarInit:
         case HookId::GameRerollLevelPickups:
         case HookId::GameRerollLevelCollectibles:
         case HookId::ItemPoolTrinketFirstRandom:

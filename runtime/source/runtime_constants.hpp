@@ -9956,6 +9956,11 @@ inline constexpr std::array<u8,16> kNativeEffectInitExpectedBytes = {
     0xFF,0x43,0x03,0xD1,0xEB,0x2B,0x05,0x6D,
     0xE9,0x23,0x06,0x6D,0xFD,0x7B,0x07,0xA9,
 };
+inline constexpr uintptr_t kNativeFamiliarInitOffset = 0xAAD44;
+inline constexpr uintptr_t kNativeFamiliarInitVtableSlotOffset = kEntityFamiliarVtableOffset + 0x10;
+inline constexpr std::array<u8,16> kNativeFamiliarInitExpectedBytes = {
+    0xE8,0x0F,0x19,0xFC,0xFD,0x7B,0x01,0xA9,0xFD,0x43,0x00,0x91,0xFC,0x6F,0x02,0xA9};
+
 // Pickup::Init returns before Room::spawn_entity calls InitFlipState@4543A4.
 inline constexpr uintptr_t kNativePickupInitOffset = 0x269594;
 inline constexpr uintptr_t kNativePickupInitVtableSlotOffset = 0xA36E38;

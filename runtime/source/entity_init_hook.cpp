@@ -32,6 +32,7 @@ void RunNativeEntityInit(const EntityInitNativeBindings* native, NativeEntityIni
             break;
         case NativeEntityInitKind::Tear: LuaRuntime::DispatchNativeTearInit(address); break;
         case NativeEntityInitKind::Effect: LuaRuntime::DispatchNativeEffectInit(address); break;
+        case NativeEntityInitKind::Familiar: LuaRuntime::DispatchNativeFamiliarInit(address); break;
         case NativeEntityInitKind::Pickup: LuaRuntime::DispatchNativePickupInit(address); break;
     }
 }

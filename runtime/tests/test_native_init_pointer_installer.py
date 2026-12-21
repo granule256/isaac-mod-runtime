@@ -25,12 +25,14 @@ int main(){
  copy(kNativeEntityInitPltOffset,kNativeEntityInitPltExpectedBytes);
  copy(kNativeTearInitOffset,kNativeTearInitExpectedBytes);
  copy(kNativeEffectInitOffset,kNativeEffectInitExpectedBytes);
+ copy(kNativeFamiliarInitOffset,kNativeFamiliarInitExpectedBytes);
  copy(kNativePickupInitOffset,kNativePickupInitExpectedBytes);
  auto write=[&](auto off,auto pointer){memcpy(image.data()+off,&pointer,8);};
  write(kNativeEntityInitVtableSlotOffset,base+kNativeEntityInitOffset);
  write(kNativeEntityInitGotOffset,base+kPltResolverOffset);
  write(kNativeTearInitVtableSlotOffset,base+kNativeTearInitOffset);
  write(kNativeEffectInitVtableSlotOffset,base+kNativeEffectInitOffset);
+ write(kNativeFamiliarInitVtableSlotOffset,base+kNativeFamiliarInitOffset);
  write(kNativePickupInitVtableSlotOffset,base+kNativePickupInitOffset);
  auto reject=[&](HookId id,auto off,const auto& bytes){
   for(unsigned i=0;i<bytes.size();++i){image[off+i]^=1;const auto before=image;
@@ -40,11 +42,12 @@ int main(){
  reject(HookId::EntityInit,kNativeEntityInitPltOffset,kNativeEntityInitPltExpectedBytes);
  reject(HookId::EntityTearInit,kNativeTearInitOffset,kNativeTearInitExpectedBytes);
  reject(HookId::EntityEffectInit,kNativeEffectInitOffset,kNativeEffectInitExpectedBytes);
+ reject(HookId::EntityFamiliarInit,kNativeFamiliarInitOffset,kNativeFamiliarInitExpectedBytes);
  reject(HookId::EntityPickupInit,kNativePickupInitOffset,kNativePickupInitExpectedBytes);
- const HookId ids[]={HookId::EntityInit,HookId::EntityTearInit,HookId::EntityEffectInit,HookId::EntityPickupInit};
- const uintptr_t slots[]={kNativeEntityInitVtableSlotOffset,kNativeTearInitVtableSlotOffset,kNativeEffectInitVtableSlotOffset,kNativePickupInitVtableSlotOffset};
- const uintptr_t offsets[]={kNativeEntityInitOffset,kNativeTearInitOffset,kNativeEffectInitOffset,kNativePickupInitOffset};
- for(unsigned i=0;i<4;++i){
+ const HookId ids[]={HookId::EntityInit,HookId::EntityTearInit,HookId::EntityEffectInit,HookId::EntityPickupInit,HookId::EntityFamiliarInit};
+ const uintptr_t slots[]={kNativeEntityInitVtableSlotOffset,kNativeTearInitVtableSlotOffset,kNativeEffectInitVtableSlotOffset,kNativePickupInitVtableSlotOffset,kNativeFamiliarInitVtableSlotOffset};
+ const uintptr_t offsets[]={kNativeEntityInitOffset,kNativeTearInitOffset,kNativeEffectInitOffset,kNativePickupInitOffset,kNativeFamiliarInitOffset};
+ for(unsigned i=0;i<std::size(ids);++i){
   auto wrong=t;wrong.buildId[0]^=1;assert(!InstallEntityInitPointerHooks(ids[i],wrong).ok());
   auto shortImage=t;shortImage.imageSize=slots[i];assert(!InstallEntityInitPointerHooks(ids[i],shortImage).ok());
   write(slots[i],uintptr_t{123});const auto foreign=image;
@@ -59,7 +62,7 @@ int main(){
  memcpy(&baseVirtual,image.data()+kNativeEntityInitVtableSlotOffset,8);
  memcpy(&baseDirect,image.data()+kNativeEntityInitGotOffset,8);
  assert(baseVirtual==baseDirect&&baseVirtual!=base+kNativeEntityInitOffset);
- for(unsigned i=1;i<3;++i){uintptr_t p{};memcpy(&p,image.data()+slots[i],8);assert(p!=base+offsets[i]&&p!=0);}
+ for(unsigned i=1;i<std::size(ids);++i){uintptr_t p{};memcpy(&p,image.data()+slots[i],8);assert(p!=base+offsets[i]&&p!=0);}
 }
 '''
 

@@ -8,7 +8,7 @@ class Status;
 inline constexpr bool IsNpcInitializationType(std::int32_t type) noexcept {
     return type >= 10 && type != 1000;
 }
-enum class NativeEntityInitKind { Base, Tear, Effect, Pickup };
+enum class NativeEntityInitKind { Base, Tear, Effect, Pickup, Familiar };
 struct EntityInitNativeBindings {
     using Init = void (*)(void*, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t);
     Init init{};
@@ -26,5 +26,6 @@ void ResetNpcInitialization(std::uintptr_t entity) noexcept;
 // Actual derived Init completion, before SpawnEx calls Room::AddEntity.
 void DispatchNativeTearInit(std::uintptr_t tear) noexcept;
 void DispatchNativeEffectInit(std::uintptr_t effect) noexcept;
+void DispatchNativeFamiliarInit(std::uintptr_t familiar) noexcept;
 void DispatchNativePickupInit(std::uintptr_t pickup) noexcept;
 }

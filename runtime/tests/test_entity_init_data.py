@@ -46,6 +46,7 @@ namespace LuaRuntime {
 void ResetNpcInitialization(std::uintptr_t entity) noexcept {assert(entity==0x1234);++npcResets;}
 void DispatchNativeTearInit(std::uintptr_t) noexcept {}
 void DispatchNativeEffectInit(std::uintptr_t) noexcept {}
+void DispatchNativeFamiliarInit(std::uintptr_t) noexcept {}
 void DispatchNativePickupInit(std::uintptr_t) noexcept {}
 }
 static EntityInitNativeBindings native{NativeInit};

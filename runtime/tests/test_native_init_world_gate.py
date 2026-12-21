@@ -26,6 +26,12 @@ int main(int argc, char** argv) {
     const char* script = R"lua(
 local m = RegisterMod('native events before world ready', 1)
 tearInit, effectInit, tearFire, pickupInit = 0, 0, 0, 0
+familiarInit = 0
+m:AddCallback(ModCallbacks.MC_FAMILIAR_INIT, function(_, familiar)
+    assert(familiar.Type == 3 and familiar.Variant == 5)
+    familiar:GetData().initialized = true
+    familiarInit = familiarInit + 1
+end, 5)
 m:AddCallback(ModCallbacks.MC_POST_TEAR_INIT, function(_, tear)
     assert(tear.Type == 2 and tear.Variant == 0)
     tear:GetData().initialized = true
@@ -62,6 +68,10 @@ end,100)
         LuaRuntime::DispatchPostFireTear(0);
         LuaRuntime::DispatchPostFireTear(effect);
         LuaRuntime::DispatchPostFireTear(tear);
+    } else if (mode == "familiar") {
+        LuaRuntime::DispatchNativeFamiliarInit(0);
+        LuaRuntime::DispatchNativeFamiliarInit(tear);
+        LuaRuntime::DispatchNativeFamiliarInit(AddressOf(g_Entities[kFamiliar]));
     } else if (mode == "pickup") {
         LuaRuntime::DispatchNativePickupInit(0);
         LuaRuntime::DispatchNativePickupInit(tear);
@@ -70,6 +80,7 @@ end,100)
     if (!ExpectNumber("tearInit", mode == "tear" ? 1 : 0) ||
         !ExpectNumber("effectInit", mode == "effect" ? 1 : 0) ||
         !ExpectNumber("tearFire", mode == "fire" ? 1 : 0) ||
+        !ExpectNumber("familiarInit", mode == "familiar" ? 1 : 0) ||
         !ExpectNumber("pickupInit", mode == "pickup" ? 1 : 0)) return 2;
     if (isaac::runtime::ShouldDispatchManagedCallbacks()) return 93;
     if (LuaRuntime::TakeCallbackError()) return 3;
@@ -122,3 +133,6 @@ class NativeInitWorldGateTests(unittest.TestCase):
 
     def test_pickup_init_when_frame_world_gate_is_false(self):
         self.run_mode('pickup')
+
+    def test_familiar_init_when_frame_world_gate_is_false(self):
+        self.run_mode('familiar')

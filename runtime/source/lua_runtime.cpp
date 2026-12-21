@@ -6484,6 +6484,7 @@ FrameEventState g_FrameEventState{};
 // 原生Init已经接管时，扫描只建立开局/玩家账本，不重复补发初始化。
 bool g_NativePlayerInitObserved{};
 bool g_NativePickupInitObserved{};
+bool g_NativeFamiliarInitObserved{};
 
 // 本层"起始房间"的记账。与 `g_FrameEventState` 同一条约定：只有游戏线程的派发路径
 // 读写它，所以是普通全局、不是原子。读数工具不读它（它只有 API 层按需取值）。
@@ -6644,7 +6645,8 @@ void DispatchNpcEntityEvents(EntityEventScan* scan, std::uintptr_t entity,
 
 void DispatchFamiliarEntityEvents(EntityEventScan* scan, std::uintptr_t entity,
                              std::int64_t filter) noexcept {
-    if (!scan->renderPhase && scan->registered.Has(isaac::runtime::kCallbackFamiliarInit) &&
+    if (!g_NativeFamiliarInitObserved && !scan->renderPhase &&
+        scan->registered.Has(isaac::runtime::kCallbackFamiliarInit) &&
         NoteNewEntity(g_FrameEventState.seenFamiliars, kSeenFamiliarCapacity,
                       &g_FrameEventState.seenFamiliarCount, entity)) {
         LuaCallbackInvoker invoker = LuaCallbackInvoker::ForEntity(entity);
@@ -7261,6 +7263,23 @@ void DispatchNativePickupInit(std::uintptr_t pickup) noexcept {
     auto invoker = LuaCallbackInvoker::ForEntity(pickup);
     isaac::runtime::CallbackDispatcher dispatcher{g_CallbackRegistry, invoker};
     static_cast<void>(dispatcher.DispatchFiltered(isaac::runtime::kCallbackPostPickupInit,
+        isaac::runtime::ThreadAffinity::Any, variant));
+}
+
+void DispatchNativeFamiliarInit(std::uintptr_t familiar) noexcept {
+    if (!IsReady() || g_LuaState == nullptr || familiar == 0) return;
+    const ManagedEngineDispatchScope dispatchScope;
+    std::int64_t variant{};
+    if (isaac::runtime::ClassifyCallbackEntity(familiar, &variant) !=
+        isaac::runtime::CallbackEntityClass::Familiar) return;
+    isaac::runtime::InvalidateNativeEntityTypeQueries(familiar);
+    g_NativeFamiliarInitObserved = true;
+    if (!isaac::runtime::BuiltinCallbackEnabled(isaac::runtime::kCallbackFamiliarInit)) return;
+    // Before Room::AddEntity, siblings can enumerate earlier spawns but not
+    // themselves. A surviving follower must not be initialized again on entry.
+    auto invoker = LuaCallbackInvoker::ForEntity(familiar);
+    isaac::runtime::CallbackDispatcher dispatcher{g_CallbackRegistry, invoker};
+    static_cast<void>(dispatcher.DispatchFiltered(isaac::runtime::kCallbackFamiliarInit,
         isaac::runtime::ThreadAffinity::Any, variant));
 }
 
@@ -9175,6 +9194,7 @@ bool ShutdownForModReload() noexcept {
     g_FrameEventState = {};
     g_NativePlayerInitObserved = false;
     g_NativePickupInitObserved = false;
+    g_NativeFamiliarInitObserved = false;
     ResetLevelStartRoomTracker();
     g_CurrentCallbackManager.store(0,std::memory_order_release);
     g_InManagedCallbackDispatch.store(false,std::memory_order_release);
