@@ -46,6 +46,10 @@ static void Increment(void* pgd,int event,int delta) {
     std::int32_t value{};std::memcpy(&value,at,4);value+=delta;std::memcpy(at,&value,4);
 }
 static const char* PlayerName(void*,const char* category,int language,const char* key,bool* failed) {
+    if (!std::strcmp(category,"Items")) {
+        assert(language==13 && !std::strcmp(key,"TEST"));
+        *failed=false;return "Translated";
+    }
     assert(std::strcmp(category,"Players")==0 && std::strcmp(key,"RAW")==0);
     ++nameCalls;*failed=language!=13;return language==13?"OtherLanguage":nullptr;
 }
@@ -85,6 +89,8 @@ ROUNDTRIP = r'''
     auto evaluate=[&](const char* text){
         assert(LuaRuntime::InitializeFromBuffer(text,std::strlen(text),"@completion-owner.lua")==LuaRuntime::LuaInitResult::Success);
     };
+    Put(manager,0x36cc0,std::int32_t{13});
+    evaluate("assert(Isaac.GetString('Items','#TEST')=='Translated' and Isaac.GetString('Items','TEST')=='Translated')");
     evaluate("Isaac.SetCompletionMark(43,0,1);assert(Isaac.GetCompletionMark(41,0)==2);assert(Isaac.GetCompletionMark(43,0)==1)");
     assert(RepentogonGetCustomCompletionMarks(43,&saved,&tainted) && tainted && saved[0]==1);
     assert(RepentogonApplyCustomCompletionMarks(43,0x7000) && completionFrames[0]==5);
@@ -139,6 +145,7 @@ ROUNDTRIP = r'''
 
 def completion_driver():
     driver=fixture.DRIVER.replace('static std::vector<unsigned char> moduleBytes;',SUPPORT+'\nstatic std::vector<unsigned char> moduleBytes;',1)
+    driver=driver.replace('manager.assign(kManagerMusicOffset + 0x440, 0);','manager.assign(0x36cc0 + 4, 0);')
     driver=driver.replace('Files files(true);','CompletionFiles files(true);',1)
     driver=driver.replace('    const unsigned char completionGuard[] = {',r'''
     const unsigned char completionPltGuard[]={@completionPltGuard@};

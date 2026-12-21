@@ -3,6 +3,7 @@
 #include "interfaces/lua/api100_native.hpp"
 #include "interfaces/lua/field_api.hpp"
 #include "interfaces/lua/entity_ref_api.hpp"
+#include "interfaces/lua/entity_lifetime.hpp"
 #include "interfaces/lua/sprite_api.hpp"
 #include "room_descriptor_layout.hpp"
 
@@ -55,6 +56,14 @@ int RepentogonIsaacIsInGame(lua_State* state) {
     return 1;
 }
 
+int RepentogonRoomGetWaterAmount(lua_State* state) {
+    float amount{};
+    if(!engine_memory::ReadField(WaterRoom(state,0),0x7914,&amount,engine_memory::EngineMemoryReadable))
+        return luaL_error(state,"Room water amount is not readable");
+    lua_pushnumber(state,amount);
+    return 1;
+}
+
 int RepentogonRoomSetWaterAmount(lua_State* state) {
     const auto room=WaterRoom(state,0);
     const auto amount=static_cast<float>(luaL_checknumber(state,2));
@@ -95,6 +104,51 @@ int QueryWithoutArguments(lua_State* state, FieldReceipt receipt,
         lua_pushinteger(state, native(engine_memory::AsObject(receiver)));
     return 1;
 }
+}
+
+int RepentogonRoomGetItemPool(lua_State* state) {
+    const auto room=QueryReceiver(state,FieldReceipt::Room,LuaRuntime::kRoomMetatable);
+    std::uint32_t seed{};
+    if(lua_isnoneornil(state,2)){
+        static constexpr std::uint8_t randomGuard[]={0xfd,0x7b,0xbf,0xa9,0xfd,0x03,0x00,0x91,0x66,0xee,0x18,0x94,0xfd,0x7b,0xc1,0xa8};
+        static api100_native::Cache randomCache{};
+        seed=engine_call::AsFunction<std::uint32_t(*)()>(
+            api100_native::Resolve(state,{kRandomU32Offset,randomGuard},randomCache))();
+    }else seed=static_cast<std::uint32_t>(luaL_checkinteger(state,2));
+    // No custom Room:SetItemPool override exists on this runtime.
+    if(lua_toboolean(state,3)){lua_pushinteger(state,-1);return 1;}
+    const auto game=QueryReceiver(state,FieldReceipt::Level,nullptr);
+    const auto pool=QueryReceiver(state,FieldReceipt::ItemPool,nullptr);
+    auto read=[&]<class T>(std::uintptr_t base,std::uintptr_t offset){
+        T value{};
+        if(!base||!engine_memory::ReadField(base,offset,&value,engine_memory::EngineMemoryReadable))
+            luaL_error(state,"Room item pool state is unavailable");
+        return value;
+    };
+    auto integer=[&](std::uintptr_t base,std::uintptr_t offset){return read.operator()<int>(base,offset);};
+    const auto descriptor=read.operator()<std::uintptr_t>(room,kRoomDescriptorPointerOffset);
+    const auto data=read.operator()<std::uintptr_t>(descriptor,0x10);
+    // Follow Room::GetSeededCollectible up to (but not including) the draw.
+    // A pool query must not take an item off the pedestal's pool.
+    int type=integer(room,0x10);
+    if(integer(room,kRoomBossIdOffset)==23)type=14;
+    else if(type==5&&(read.operator()<std::uint8_t>(game,0x215f2)&2))type=14;
+    else if(type==11&&integer(data,0x10)==1)type=5;
+    else if(type==4){
+        static api100_native::Cache greedCache{};
+        const auto greed=engine_call::AsFunction<bool(*)(const void*)>(api100_native::Resolve(
+            state,{kGameIsGreedModeOffset,kGameIsGreedModeExpectedBytes.data()},greedCache));
+        if(greed(engine_memory::AsObject(game))&&integer(descriptor,0)!=integer(game,0x215c4))type=5;
+        else if(read.operator()<std::uint8_t>(descriptor,0x51)&8)type=14;
+    }
+    static constexpr std::uint8_t guard[]={0xff,0x03,0x01,0xd1,0xfd,0x7b,0x01,0xa9,0xfd,0x43,0x00,0x91,0xf5,0x13,0x00,0xf9};
+    static api100_native::Cache cache{};
+    const auto choose=engine_call::AsFunction<int(*)(const void*,int,unsigned)>(
+        api100_native::Resolve(state,{kItemPoolGetPoolForRoomOffset,guard},cache));
+    int result=choose(engine_memory::AsObject(pool),type,seed?seed:1);
+    if(integer(data,8)==1&&integer(data,0)==35&&integer(data,0x10)==2)result=15;
+    lua_pushinteger(state,result==-1?0:result);
+    return 1;
 }
 
 int RepentogonGameAchievementUnlocksDisallowed(lua_State* state) {
@@ -329,6 +383,24 @@ int RepentogonRoomSetPauseTimer(lua_State* state) {
     return RuntimeCall<void>(state, receiver, {0x450e84, guard}, cache, Int(state, 2));
 }
 
+int RepentogonRoomGetGridIndexByTile(lua_State* state) {
+    const auto room = QueryReceiver(state, FieldReceipt::Room, LuaRuntime::kRoomMetatable);
+    int first = 2;
+    if (lua_istable(state, 2)) {
+        if (lua_rawlen(state, 2) != 2) return luaL_argerror(state, 2, "expected two tile coordinates");
+        first = lua_gettop(state) + 1;
+        lua_rawgeti(state, 2, 1);
+        lua_rawgeti(state, 2, 2);
+    }
+    const auto x = Int(state, first);
+    const auto y = Int(state, first + 1);
+    std::int32_t width{};
+    if (!engine_memory::ReadField(room, kRoomGridWidthOffset, &width, engine_memory::EngineMemoryReadable))
+        return luaL_error(state, "Room grid width is not readable");
+    lua_pushinteger(state, static_cast<lua_Integer>(y) * width + x);
+    return 1;
+}
+
 int RepentogonRoomTryGetShopDiscount(lua_State* state) {
     static constexpr std::uint8_t guard[] = {0xfd, 0x7b, 0xba, 0xa9, 0xfc, 0x6f, 0x01, 0xa9, 0xfd, 0x03, 0x00, 0x91, 0xfa, 0x67, 0x02, 0xa9};
     static api100_native::Cache cache{};
@@ -532,6 +604,38 @@ int RepentogonEntityLaserRotateToAngle(lua_State* state) {
     return RuntimeCall<void>(state, receiver, {0xf7570, guard}, cache, static_cast<float>(luaL_checknumber(state, 2)), static_cast<float>(luaL_optnumber(state, 3, 8.0)));
 }
 
+int RepentogonEntityNPCGetShieldStrength(lua_State* state) {
+    const auto npc = EntityReceiver(state, CallbackEntityClass::Npc, LuaRuntime::kEntityNPCMetatable);
+    // NPC initialization copies config+0x120 to the live shield field.
+    static constexpr std::uint8_t guard[] = {0x09,0x21,0x41,0xb9,0x69,0xce,0x0c,0xb9,0x08,0x25,0x41,0xb9,0x68,0xd2,0x0c,0xb9};
+    static api100_native::Cache cache{};
+    static_cast<void>(api100_native::Resolve(state, {0x108a14, guard}, cache));
+    float strength{};
+    if (!engine_memory::ReadField(npc, 0xccc, &strength, engine_memory::EngineMemoryReadable))
+        return luaL_error(state, "NPC shield strength is not readable");
+    lua_pushnumber(state, strength);
+    return 1;
+}
+
+static LuaRuntime::EntityLifetimeToken* NpcLifetime(lua_State* state) {
+    const auto npc = EntityReceiver(state, CallbackEntityClass::Npc, LuaRuntime::kEntityNPCMetatable);
+    return PushEntityLifetimeToken(state, npc);
+}
+int RepentogonEntityNPCSetFlyingOverride(lua_State* state) {
+    const bool flying = RequiredBool(state, 2);
+    NpcLifetime(state)->flyingOverride = flying ? 1 : -1;
+    return 0;
+}
+int RepentogonEntityNPCGetFlyingOverride(lua_State* state) {
+    const auto flying = NpcLifetime(state)->flyingOverride;
+    if (flying) lua_pushboolean(state, flying > 0);
+    else lua_pushnil(state);
+    return 1;
+}
+int RepentogonEntityNPCClearFlyingOverride(lua_State* state) {
+    NpcLifetime(state)->flyingOverride = 0;
+    return 0;
+}
 int RepentogonEntityNPCSpawnBloodSplash(lua_State* state) {
     static constexpr std::uint8_t guard[] = {0xff, 0x43, 0x02, 0xd1, 0xea, 0x1b, 0x00, 0xfd, 0xe9, 0x23, 0x04, 0x6d, 0xfd, 0x7b, 0x05, 0xa9};
     static api100_native::Cache cache{};

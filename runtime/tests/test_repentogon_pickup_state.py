@@ -36,6 +36,8 @@ static int Native(lua_State* L){
  if(op==6)Put(pickup,kEntityTypeOffset,std::uint32_t{5});
  if(op==7)RetireEntityLifetime(Address(pickup));
  if(op==8){
+  assert(At<std::int32_t>(pickup,0x57c)==24);
+  assert(At<std::int32_t>(pickup,0x574)==17 && At<std::int32_t>(pickup,0x570)==0);
   assert(At<std::uint32_t>(pickup,0x5dc)==0x12345678);
   assert(At<std::uint32_t>(pickup,0x608)==0x76543210);
  }
@@ -48,6 +50,7 @@ static int Native(lua_State* L){
   std::thread worker([&]{
    auto* other=luaL_newstate();
    for(auto fn:{RepentogonEntityPickupGetVarData,RepentogonEntityPickupSetVarData,
+                 RepentogonEntityPickupGetDropDelay,RepentogonEntityPickupSetDropDelay,
                  RepentogonEntityPickupAddCollectibleCycle}){
     lua_pushcfunction(other,fn);lua_pushnil(other);lua_pushinteger(other,1);
     const auto result=lua_pcall(other,2,1,0);
@@ -78,6 +81,7 @@ int main(int argc,char** argv){
  Put(moduleBytes,kGameOwnerGlobalSlotOffset,reinterpret_cast<std::uintptr_t>(&gameSlot));
  Put(pickup,0,base+kEntityPickupVtableOffset);Put(pickup,kEntityTypeOffset,std::uint32_t{5});
  Put(pickup,kEntityVariantOffset,std::uint32_t{100});
+ Put(pickup,0x57c,std::int32_t{10});Put(pickup,0x574,std::int32_t{17});
  Put(pickup,0x5dc,std::uint32_t{0x12345678});Put(pickup,0x608,std::uint32_t{0x76543210});
  entries[1]=reinterpret_cast<std::uintptr_t>(item.data());entries[3]=entries[1];
  Put(manager,kManagerItemConfigOffset,reinterpret_cast<std::uintptr_t>(entries.data()));
@@ -95,6 +99,10 @@ assert(type(pickup.AddCollectibleCycle)=='function','missing AddCollectibleCycle
 assert(type(pickup.GetVarData)=='function','missing GetVarData')
 assert(type(pickup.SetVarData)=='function','missing SetVarData')
 assert(pickup:GetVarData()==0)
+assert(pickup:GetDropDelay()==10)
+pickup:SetDropDelay(24)
+assert(not pcall(pickup.SetDropDelay,pickup,1.5))
+assert(pickup:GetDropDelay()==24)
 for _,v in ipairs({-2147483648,2147483647,-1,4294967297,'25',1.0}) do
  pickup:SetVarData(v);local n=math.tointeger(v)&0xffffffff
  if n>=2147483648 then n=n-4294967296 end
@@ -130,7 +138,7 @@ native(13);assert(#pickup:GetCollectibleCycle()==8 and pickup:GetVarData()==befo
 native(3);assert(pickup:AddCollectibleCycle(1)==false);native(14)
 local ok,err=pcall(pickup.AddCollectibleCycle,pickup,2)
 assert(not ok and err:find('Invalid collectible ID 2',1,true));native(14);native(4)
-local methods={pickup.GetVarData,pickup.SetVarData,pickup.AddCollectibleCycle}
+local methods={pickup.GetVarData,pickup.SetVarData,pickup.AddCollectibleCycle,pickup.GetDropDelay,pickup.SetDropDelay}
 native(5)
 for _,fn in ipairs(methods) do
  assert(not pcall(fn,pickup,1));assert(not pcall(fn,{},1));assert(not pcall(fn,shortPickup,1))
@@ -140,6 +148,7 @@ native(7)
 for _,fn in ipairs(methods) do assert(not pcall(fn,pickup,1)) end
 )lua":R"lua(
 assert(pickup.GetVarData==nil and pickup.SetVarData==nil and pickup.AddCollectibleCycle==nil)
+assert(pickup.GetDropDelay==nil and pickup.SetDropDelay==nil)
 )lua";
  if(LuaRuntime::InitializeFromBuffer(script,std::strlen(script),"@pickup-state.lua")!=LuaRuntime::LuaInitResult::Success){
   char error[2048]{};static_cast<void>(LuaRuntime::CopyLastLuaErrorText(error,sizeof(error)));

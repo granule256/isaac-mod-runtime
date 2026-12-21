@@ -73,6 +73,14 @@ constexpr char kDescMeta[]="IsaacRuntime.GridEntityDesc";
 constexpr char kRoomMeta[]="IsaacRuntime.RoomConfigRoom";
 constexpr char kDoorSetMeta[]="IsaacRuntime.DoorSetValue";
 constexpr char kDoorVariantMeta[]="IsaacRuntime.GridEntityDoorVariant";
+int DoorSetAnd(lua_State* L) {
+    const auto bits=[L](int index) {
+        if(lua_isuserdata(L,index))return RequireOpaqueScalarValue<std::uint64_t>(L,index,kDoorSetMeta);
+        return static_cast<std::uint64_t>(luaL_checkinteger(L,index));
+    };
+    lua_pushinteger(L,static_cast<lua_Integer>(bits(1)&bits(2)));
+    return 1;
+}
 api100_native::Cache g_AllowedDoorsLayout{};
 void AllowedDoorsGuard(lua_State* L) {
  // precalc_allowed_doors从Data+0x40向Descriptor+0x20复制完整原生8B门集合。
@@ -561,7 +569,7 @@ int TryPushApi500DescriptorField(lua_State* L,std::uintptr_t p,const char* name)
     if(IsAllowedDoors(name)) {
         if(!p){lua_pushnil(L);return 1;}
         AllowedDoorsGuard(L);
-        PushOpaqueScalarValue(L,kDoorSetMeta,"DoorSet",Read<std::uint64_t>(L,p,0x20));return 1;
+        PushOpaqueScalarValue(L,kDoorSetMeta,"DoorSet",Read<std::uint64_t>(L,p,0x20),DoorSetAnd);return 1;
     }
     if(IsOverrideData(name)) {
         if(!p){lua_pushnil(L);return 1;}

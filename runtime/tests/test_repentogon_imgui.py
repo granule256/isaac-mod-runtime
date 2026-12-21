@@ -111,6 +111,9 @@ ImGui.AddTab("tabs", "tab_test", "Test")
 
 ImGui.AddElement("tab_options", "", ImGuiElement.TextWrapped, "Chance")
 ImGui.AddSliderInteger("tab_options", "chance", "%", nil, 20, 0, 100)
+ImGui.AddCallback("chance", ImGuiCallback.Visible, function()
+    state.visible = (state.visible or 0) + 1
+end)
 ImGui.AddCallback("chance", ImGuiCallback.Render, function()
     state.renders = state.renders + 1
     ImGui.UpdateData("chance", ImGuiData.Value, state.chance)
@@ -147,11 +150,13 @@ end)
     Draw();
     assert(captured.find("MGO") != std::string::npos);
     assert(captured.find("Settings") != std::string::npos);
+    LuaNumber(state, "state.visible == nil");
     assert(UpdateRepentogonImGui(Press(ImGuiNavAction::Accept)));
 
     Draw();
     assert(captured.find("MGO Window") != std::string::npos);
     assert(captured.find("Options") != std::string::npos);
+    LuaNumber(state, "state.visible == 1");
     assert(UpdateRepentogonImGui(Press(ImGuiNavAction::Right)));
     Draw();
     assert(captured.find("Chance: 21") != std::string::npos);

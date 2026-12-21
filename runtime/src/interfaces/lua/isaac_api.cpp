@@ -9914,6 +9914,15 @@ int EngineMethodHandler(lua_State* state) {
     if (!shape.staticCall()) {
         integers[0] = static_cast<std::uint64_t>(receiver);
     }
+    // IsFlying overrides belong to the entity, not its grid collision layer.
+    if (row->id == 0x0E01002EU && receiver) {
+        const auto flying = PushEntityLifetimeToken(state, receiver)->flyingOverride;
+        lua_pop(state, 1);
+        if (flying) {
+            lua_pushboolean(state, flying > 0);
+            return 1;
+        }
+    }
     // 三种"静默降级"各自记账，这样"这条 API 调了却没生效"在设备上是可区分的
     // —— 接收者拿不到（句柄失效/不在回调里）、偏移解析不到（模块基址不对）、
     // 入口指纹不匹配（偏移写错，最值得怀疑的一类）。

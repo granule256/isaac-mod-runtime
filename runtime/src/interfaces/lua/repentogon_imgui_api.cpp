@@ -83,6 +83,7 @@ enum class ElementKind : std::uint8_t {
 
 enum class CallbackKind : std::uint8_t {
     Clicked = 0,
+    Visible = 4,
     Edited = 5,
     Render = 10,
 };
@@ -612,11 +613,12 @@ void InvokeCallback(Element& element, CallbackKind kind) noexcept {
 
 void RequireSupportedCallbackType(lua_State* state, int type) {
     if (type != static_cast<int>(CallbackKind::Clicked) &&
+        type != static_cast<int>(CallbackKind::Visible) &&
         type != static_cast<int>(CallbackKind::Edited) &&
         type != static_cast<int>(CallbackKind::Render)) {
         luaL_error(state,
                    "ImGui callback type %d is outside the retained MGO subset "
-                   "(Clicked, Edited, Render)",
+                   "(Clicked, Visible, Edited, Render)",
                    type);
     }
 }
@@ -2278,6 +2280,9 @@ bool DrawFrame(const ImGuiViewport& original, const Frame& frame,
             else DrawNativeText("*",markerX,y,scale,marker.data());
         }
         if(hovered)DrawTooltip(line.focusElement,original,hooks,viewportScale);
+        if(control&&IsControl(control->kind)&&x<clip.x+clip.width&&x+itemWidth>clip.x&&
+           y<clip.y+clip.height&&y+rowHeight>clip.y)
+            InvokeCallback(*control,CallbackKind::Visible);
         y+=rowHeight;
     }
     for(std::size_t i=0;i<g_elementCount;++i) {

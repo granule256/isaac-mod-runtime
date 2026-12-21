@@ -400,6 +400,7 @@ struct EntityLifetimeToken {
     bool alive{};
     std::int8_t pickupRerollOverride{}; // 0 unset, 1 false, 2 true.
     EntityLifetimePayload payloadKind{};
+    std::int8_t flyingOverride{}; // 0 native, -1 grounded, 1 flying.
     std::uint32_t payload{}; // Pickup epoch or the observed signed player controller bits.
 };
 static_assert(sizeof(EntityLifetimeToken)==16);

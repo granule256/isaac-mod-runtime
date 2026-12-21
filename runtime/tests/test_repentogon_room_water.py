@@ -30,6 +30,7 @@ static void Extensions(lua_State* state) noexcept{
 int main(){
  moduleBytes.resize(kGameManagerGlobalSlotOffset+sizeof(std::uintptr_t));
  room.resize(0x8200);
+ const int width=15;std::memcpy(room.data()+kRoomGridWidthOffset,&width,sizeof(width));
  constexpr unsigned char guard[]={0x88,0x22,0x8f,0x52,0x00,0x68,0x68,0xbc,0x08,0x20,0x20,0x1e,0xe0,0xd7,0x9f,0x1a};
  std::memcpy(moduleBytes.data()+0x487fa0,guard,sizeof(guard));
  constexpr unsigned char currentGuard[]={0x08,0x8f,0x8f,0x52,0x14,0x00,0x08,0x8b,0xf3,0x03,0x00,0xaa,0xe0,0x03,0x14,0xaa};
@@ -41,14 +42,18 @@ int main(){
  LuaRuntime::SetRuntimeExtensionInstaller(Extensions);
  const char* script=R"lua(
 local r=Game():GetRoom()
-r:SetWaterAmount(0.5);assert(_water()==0.5)
-r:SetWaterAmount(-0.25);assert(_water()==-0.25) -- PC setter does not clamp.
+assert(r:GetGridIndexByTile(4,2)==34 and r:GetGridIndexByTile({4,2})==34)
+assert(not pcall(function()r:GetGridIndexByTile({4})end))
+r:SetWaterAmount(0.5);assert(_water()==0.5 and r:GetWaterAmount()==0.5)
+r:SetWaterAmount(-0.25);assert(_water()==-0.25 and r:GetWaterAmount()==-0.25)
 r:SetWaterCurrent(Vector(3,-4))
 local v=r:GetWaterCurrent();assert(v.X==3 and v.Y==-4)
 assert(not pcall(function()r:SetWaterAmount('not-a-number')end));assert(_water()==-0.25)
 assert(not pcall(function()r:SetWaterCurrent({X=8,Y=9})end))
 v=r:GetWaterCurrent();assert(v.X==3 and v.Y==-4)
 _expire()
+assert(not pcall(function()r:GetGridIndexByTile(1,1)end))
+assert(not pcall(function()r:GetWaterAmount()end))
 assert(not pcall(function()r:SetWaterAmount(1)end))
 assert(not pcall(function()r:SetWaterCurrent(Vector(1,2))end))
 )lua";

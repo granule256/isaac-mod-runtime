@@ -138,6 +138,8 @@ constexpr std::uintptr_t kEntityPickupFlipStateOffset=0x610;
 constexpr std::uintptr_t kEntityPickupFlipSubtype=0x8;
 // handle_collision +0x5e0 -> QueueItem arg4; DropCollectible restores it from the active slot.
 constexpr std::uintptr_t kEntityPickupVarDataOffset=0x5e0;
+// This countdown pauses during Appear/AppearFast. Wait and Timeout are independent.
+constexpr std::uintptr_t kPickupDropDelayOffset=0x57c;
 // UpdatePickupGhosts loads and updates this EntityEffect pointer.
 constexpr std::uintptr_t kEntityPickupGhostOffset=0x5c8;
 constexpr std::uint32_t kEntityTypeSlot=6;
@@ -447,6 +449,29 @@ int RepentogonEntityPickupGetCollectibleCycle(lua_State* state) {
     lua_createtable(state,static_cast<int>(count),0);
     for(std::uint32_t i=0;i<count;++i){lua_pushinteger(state,values[i]);lua_rawseti(state,-2,static_cast<lua_Integer>(i+1));}
     return 1;
+}
+
+static std::uintptr_t DropDelayPickup(lua_State* state) {
+    const auto pickup=Pickup(state);
+#if defined(__SWITCH__)
+    static constexpr std::uint8_t countdown[]={0x68,0x7e,0x45,0xb9,0x08,0x05,0x00,0x51,0x68,0x7e,0x05,0xb9,0x48,0x03,0x40,0xb9};
+    Guard(state,0x26f23c,countdown,"EntityPickup DropDelay");
+#endif
+    return pickup;
+}
+
+int RepentogonEntityPickupGetDropDelay(lua_State* state) {
+    const auto pickup=DropDelayPickup(state);
+    lua_pushinteger(state,Read<std::int32_t>(state,pickup,kPickupDropDelayOffset,"EntityPickup DropDelay"));
+    return 1;
+}
+
+int RepentogonEntityPickupSetDropDelay(lua_State* state) {
+    const auto pickup=DropDelayPickup(state);
+    const auto value=static_cast<std::int32_t>(luaL_checkinteger(state,2));
+    if(!engine_memory::WriteField(pickup,kPickupDropDelayOffset,value,engine_memory::EngineMemoryWritable))
+        return luaL_error(state,"EntityPickup DropDelay is not writable");
+    return 0;
 }
 
 int RepentogonEntityPickupGetVarData(lua_State* state) {

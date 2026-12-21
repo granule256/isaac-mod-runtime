@@ -4,6 +4,9 @@ struct lua_State;
 
 namespace isaac::runtime {
 int RepentogonIsaacIsInGame(lua_State* state);
+int RepentogonRoomGetWaterAmount(lua_State* state);
+int RepentogonRoomGetGridIndexByTile(lua_State* state);
+int RepentogonRoomGetItemPool(lua_State* state);
 int RepentogonRoomSetWaterAmount(lua_State* state);
 int RepentogonRoomSetWaterCurrent(lua_State* state);
 int RepentogonGameAchievementUnlocksDisallowed(lua_State* state);
@@ -54,6 +57,10 @@ int RepentogonEntityFamiliarRemoveFromPlayer(lua_State* state);
 int RepentogonEntityFamiliarUpdateDirtColor(lua_State* state);
 int RepentogonEntityFamiliarTriggerRoomClear(lua_State* state);
 int RepentogonEntityLaserRotateToAngle(lua_State* state);
+int RepentogonEntityNPCSetFlyingOverride(lua_State* state);
+int RepentogonEntityNPCGetShieldStrength(lua_State* state);
+int RepentogonEntityNPCGetFlyingOverride(lua_State* state);
+int RepentogonEntityNPCClearFlyingOverride(lua_State* state);
 int RepentogonEntityNPCSpawnBloodSplash(lua_State* state);
 int RepentogonEntityNPCTryForceTarget(lua_State* state);
 int RepentogonEntityNPCUpdateDirtColor(lua_State* state);

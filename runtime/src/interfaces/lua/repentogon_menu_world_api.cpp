@@ -13,6 +13,7 @@
 #include "lua_object_handles.hpp"
 #include "lua_runtime.hpp"
 #include "runtime_constants.hpp"
+#include "room_descriptor_layout.hpp"
 #include "interfaces/lua/json_api.hpp"
 #include "ports/save_file_port.hpp"
 #include "program/xml_data_store.hpp"
@@ -873,7 +874,7 @@ int RepentogonPauseMenuGetCompletionMarksSprite(lua_State* state) {
 
 namespace {
 
-bool TranslateCompletionName(int language, const char* key, char* out, std::size_t* size) noexcept {
+bool TranslateString(const char* category, int language, const char* key, char* out, std::size_t* size) noexcept {
     constexpr std::uintptr_t offset = 0x525710;
     constexpr std::uint8_t guard[] = {
         0xfd,0x7b,0xbb,0xa9,0xf9,0x0b,0x00,0xf9,
@@ -891,15 +892,22 @@ bool TranslateCompletionName(int language, const char* key, char* out, std::size
     function = g_TestBindings.completionPlayerName;
 #endif
     bool failed{};
-    const auto* result = function(engine_memory::AsObject(manager + 0x36cc0), "Players", language, key, &failed);
-    if (failed || !result) return false;
+    const bool current = language == -1;
+    if (current && !engine_memory::ReadField(manager, 0x36cc0, &language, engine_memory::EngineMemoryReadable))
+        return false;
+    const auto* result = function(engine_memory::AsObject(manager + 0x36cc0), category, language, key, &failed);
+    if ((!current && failed) || !result) return false;
     const auto address = engine_memory::AddressOf(result);
     for (std::size_t index = 0; index < kCompletionKeyLimit; ++index) {
         if (address > UINTPTR_MAX - index || !engine_memory::ReadAt(address + index, out + index,
                 engine_memory::EngineMemoryReadable)) return false;
-        if (!out[index]) { *size = index; return index != 0; }
+        if (!out[index]) { *size = index; return current || index != 0; }
     }
     return false;
+}
+
+bool TranslateCompletionName(int language, const char* key, char* out, std::size_t* size) noexcept {
+    return TranslateString("Players", language, key, out, size);
 }
 
 [[nodiscard]] std::int32_t ResolveCompletionCounterId(
@@ -1007,6 +1015,18 @@ int CompletionPlayer(lua_State* state) {
     return static_cast<int>(player);
 }
 } // namespace
+
+int RepentogonIsaacGetString(lua_State* state) {
+    if (!LuaRuntime::IsOnGameThread()) return luaL_error(state, "Isaac.GetString requires the game thread");
+    const char* category = luaL_checkstring(state, 1);
+    const char* key = luaL_checkstring(state, 2);
+    if (*key == '#') ++key;
+    std::array<char, kCompletionKeyLimit> text{};
+    std::size_t size{};
+    if (!TranslateString(category, -1, key, text.data(), &size)) return luaL_error(state, "String table unavailable");
+    lua_pushlstring(state, text.data(), size);
+    return 1;
+}
 
 Status RepentogonCompletionMarkStore::Begin() noexcept {
     status_ = CompletionSession(&files_, &slot_);
@@ -1232,6 +1252,50 @@ int RepentogonNightmareSceneGetProgressBarSprite(lua_State* state) {
     }
     PushSceneSprite(state, manager + kManagerNightmareSceneOffset + kNightmareProgressBarSprite,
                     "NightmareScene.GetProgressBarSprite");
+    return 1;
+}
+
+int RepentogonIsaacGetCurrentStageConfigId(lua_State* state) {
+    RequireGameThread(state,"Isaac.GetCurrentStageConfigId");
+    const auto game=RequireGame(state);
+    const auto stage=ReadField<int>(state,game,kLevelStageOffset,"Stage unavailable");
+    const auto type=ReadField<int>(state,game,kLevelStageTypeOffset,"Stage type unavailable");
+    static constexpr std::uint8_t guard[]={0x5f,0x04,0x00,0x31,0x80,0x00,0x00,0x54,0x5f,0x04,0x00,0x71,0xc0,0x01,0x00,0x54};
+    static api100_native::Cache cache{};
+    const auto getId=engine_call::AsFunction<int(*)(int,int,int)>(
+        api100_native::Resolve(state,{0x49447c,guard},cache));
+    lua_pushinteger(state,getId(stage,type,-1));
+    return 1;
+}
+
+int RepentogonRoomDescriptorGetNeighboringRooms(lua_State* state) {
+    RequireGameThread(state,"RoomDescriptor.GetNeighboringRooms");
+    const auto desc=ResolveRoomDescriptorArgument(state,1);
+    if(!desc)return luaL_error(state,"RoomDescriptor reference is no longer available");
+    const auto grid=ReadField<int>(state,desc,layout::kRoomDescriptorGridIndexOffset,"Grid index unavailable");
+    const auto dim=ReadField<int>(state,desc,kRoomDescriptorDimension,"Dimension unavailable");
+    const auto data=ReadField<std::uintptr_t>(state,desc,layout::kRoomDescriptorDataOffset,"Room data unavailable");
+    lua_createtable(state,8,0);
+    if(!data||grid<0||grid>=169)return 1;
+    auto shape=ReadField<int>(state,data,layout::kRoomDescriptorDataShapeOffset,"Room shape unavailable");
+    if(shape<1||shape>12)return 1;
+    if(shape==2||shape==3)shape=1;
+    if(shape==5||shape==7)--shape;
+    // LevelGenerator returns a non-trivial XY through the indirect result register.
+    struct XY {int x,y; ~XY(){}};
+    using Position=XY(*)(const XY&,int,int,bool);
+    static constexpr std::uint8_t src[]={0xfd,0x7b,0xbd,0xa9,0xf6,0x57,0x01,0xa9,0xfd,0x03,0x00,0x91,0xf4,0x4f,0x02,0xa9};
+    static constexpr std::uint8_t dst[]={0xff,0x43,0x06,0xd1,0xfd,0x7b,0x14,0xa9,0xfd,0x03,0x05,0x91,0xfc,0xab,0x00,0xf9};
+    static api100_native::Cache sources{},targets{};
+    const auto source=engine_call::AsFunction<Position>(api100_native::Resolve(state,{0x3f1588,src},sources));
+    const auto target=engine_call::AsFunction<Position>(api100_native::Resolve(state,{0x3ef770,dst},targets));
+    const XY origin{grid%13,grid/13};
+    const auto valid=[](const XY& v){return v.x>=0&&v.x<13&&v.y>=0&&v.y<13;};
+    for(int slot=0;slot<8;++slot){
+        const auto a=source(origin,shape,slot,false),b=target(origin,shape,slot,false);
+        if(!valid(a)||!valid(b)||(a.x-b.x)*(a.x-b.x)+(a.y-b.y)*(a.y-b.y)!=1)continue;
+        if(TryPushGridRoom(state,b.x+13*b.y,dim))lua_rawseti(state,-2,slot);
+    }
     return 1;
 }
 

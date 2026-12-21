@@ -30,12 +30,15 @@ LuaRuntime::ObserveGameThread();assert(LuaRuntime::ShutdownForModReload());retur
 WORLD_SCRIPT=r'''
 local d=Game():GetLevel():GetCurrentRoomDesc();doors=d.AllowedDoors;mode=d.Data.Mode
 assert(type(doors)=='userdata','AllowedDoors must return PC enum userdata')
-assert(type(mode)=='userdata','RoomConfig.Mode must return PC enum userdata')
+assert((doors & 1)==1 and (2 & doors)==0 and (doors & 0xff)==0x55)
+assert((doors & (1 << 63))==(1 << 63))
+assert(not pcall(function()return doors & d.Data end))
+assert(type(mode)=='number' and (doors & mode)==(0x55 & mode))
 assert(not pcall(function()return doors.Value end));assert(not pcall(function()doors.Value=1 end))
 assert(not pcall(function()return mode.Value end));assert(not pcall(function()mode.Value=1 end))
 d.AllowedDoors=doors
 local m=RegisterMod("Opaque doors snapshot",1);m:AddCallback(ModCallbacks.MC_POST_UPDATE,function()d.AllowedDoors=doors end)
-assert(not pcall(function()d.AllowedDoors=mode end),'distinct enum families')
+assert(not pcall(function()d.AllowedDoors=d.Data end),'distinct userdata families')
 assert(not pcall(function()d.AllowedDoors=7 end));assert(not pcall(function()d.Data.Mode=mode end))
 '''
 # 复用原房间/描述符夹具与固定指令守卫，只替换本用例的Lua消费者和原生预期。

@@ -57,6 +57,7 @@ int GridEntityDoorIndex(lua_State* state);
 // 两者的 `__index` 都是函数（同时服务字段与方法），由 `lua_runtime.cpp` 注册元表时接线。
 // GetPtrHash共享描述符来源/可读性校验；无效或非本族对象返回0。
 [[nodiscard]] std::uintptr_t ResolveRoomDescriptorArgument(lua_State* state, int index) noexcept;
+bool TryPushGridRoom(lua_State* state, int grid, int dimension);
 int RoomDescriptorIndex(lua_State* state);
 int RoomDescriptorNewIndex(lua_State* state);
 int RoomDescriptorListIndex(lua_State* state);

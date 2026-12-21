@@ -43,6 +43,7 @@ int RepentogonGameGetPauseMenuState(lua_State* state);
 int RepentogonPauseMenuSetState(lua_State* state);
 int RepentogonPauseMenuGetSelectedElement(lua_State* state);
 int RepentogonPauseMenuSetSelectedElement(lua_State* state);
+int RepentogonIsaacGetString(lua_State* state);
 int RepentogonPauseMenuGetSprite(lua_State* state);
 int RepentogonPauseMenuGetStatsSprite(lua_State* state);
 int RepentogonPauseMenuGetMyStuffSprite(lua_State* state);
@@ -79,6 +80,8 @@ bool RepentogonApplyCustomCompletionMarks(
     int playerType, std::uintptr_t sprite) noexcept;
 
 int RepentogonRoomDescriptorGetDimension(lua_State* state);
+int RepentogonRoomDescriptorGetNeighboringRooms(lua_State* state);
+int RepentogonIsaacGetCurrentStageConfigId(lua_State* state);
 int RepentogonRoomDescriptorGetTaintedKeeperCoinSpawns(lua_State* state);
 int RepentogonRoomDescriptorSetTaintedKeeperCoinSpawns(lua_State* state);
 

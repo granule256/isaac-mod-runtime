@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <map>
+#include <span>
 #include <string>
 #include <string_view>
 #include "program/xml_data_store.hpp"
@@ -153,14 +154,14 @@ int EntityVector(lua_State* L,std::uintptr_t offset) {
     PushLuaVector(L,Read<float>(L,record,offset),Read<float>(L,record,offset+sizeof(float)));
     return 1;
 }
-const std::vector<std::string>& EntityCustomTags(lua_State* L) {
+std::span<const std::string> EntityCustomTags(lua_State* L) {
     const auto record=Record(L,false);
     // Resolve the actual native record, rather than the requested fallback key.
     const std::array<std::int32_t,3> key{Read<std::int32_t>(L,record,0),
         Read<std::int32_t>(L,record,4),Read<std::int32_t>(L,record,8)};
     const auto* xml=xml_data::FindEntityByTypeVarSub(key[0],key[1],key[2],true);
-    static const std::vector<std::string> empty;
-    if(!xml)return empty;
+    // No function-local vector: its first-use guard aborts on the game thread.
+    if(!xml)return {};
     const auto* attribute=xml->FindAttribute("customtags");
     const auto* legacy=xml->FindAttribute("familiarignorebffs");
     const std::string_view source=attribute?attribute->value:std::string_view{};

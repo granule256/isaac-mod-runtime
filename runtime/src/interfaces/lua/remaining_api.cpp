@@ -3655,6 +3655,19 @@ std::uintptr_t ResolveRoomDescriptorArgument(lua_State* state, int index) noexce
     return IsEngineMemoryReadable(descriptor, kDescriptorStride) ? descriptor : 0;
 }
 
+bool TryPushGridRoom(lua_State* state, int grid, int dimension) {
+    if (static_cast<unsigned>(grid)>=kDescriptorGridsPerDimension ||
+        static_cast<unsigned>(dimension)>kDescriptorMaximumDimension) return false;
+    const auto level=ResolveLevelForDescriptor();
+    if (!level) return false;
+    const auto descriptor=ResolveDescriptorNative(level,grid,dimension);
+    std::uintptr_t data{};
+    if (!descriptor || !engine_memory::ReadField(descriptor,kDataOffset,&data,&IsEngineMemoryReadable) ||
+        !data) return false;
+    PushRoomDescriptor(state,descriptor,level,true);
+    return true;
+}
+
 bool IsEmptyRoomTarget(std::int32_t index, std::int32_t dimension) noexcept {
     // Special rooms use negative IDs. Only validate ordinary grid changes.
     if (index < 0) return false;
