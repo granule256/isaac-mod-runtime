@@ -15,6 +15,9 @@ NATIVE_TOTAL_RESERVE=3*1024*1024*1024
 # 因此CPU预留需按8KiB上取整，不能只按NSO的4KiB占用原样相加。
 GRAPHICS_POOL_ALIGNMENT=4096
 CPU_RESERVE_ALIGNMENT=2*GRAPHICS_POOL_ALIGNMENT
+# Two adjacent NSO sizes hit the same native glslc crash with this heap split.
+# Skip only that layout, moving each graphics pool boundary by one page.
+GLSLC_UNSTABLE_RESERVE=0x1E724000
 
 def runtime_footprint(nso:bytes)->int:
  if len(nso)<256 or nso[:4]!=b'NSO0':raise ValueError('缺少完整NSO0头')
@@ -35,6 +38,7 @@ def generate(nro:bytes,nso:bytes):
  if len(nro)<MAIN_HEAP_OFFSET+4 or struct.unpack_from('<I',nro,MAIN_HEAP_OFFSET)[0]!=BASE_CPU_RESERVE:raise ValueError('原始CPU预留不是240MiB')
  footprint=runtime_footprint(nso);minimum=BASE_CPU_RESERVE+footprint
  reserve=(minimum+CPU_RESERVE_ALIGNMENT-1)&~(CPU_RESERVE_ALIGNMENT-1)
+ if reserve==GLSLC_UNSTABLE_RESERVE:reserve+=CPU_RESERVE_ALIGNMENT
  if reserve>=NATIVE_TOTAL_RESERVE:raise ValueError('对齐后的CPU预留超出可用进程预算')
  patch=encode_ips([(MAIN_HEAP_OFFSET,struct.pack('<I',reserve))])
  info={'runtime_sha256':hashlib.sha256(nso).hexdigest(),'runtime_footprint':footprint,

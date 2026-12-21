@@ -24,6 +24,15 @@ class NativeHeapBudgetTests(unittest.TestCase):
   self.assertEqual(reserve-info['runtime_footprint'],budget.BASE_CPU_RESERVE)
   self.assertEqual(changed[:budget.MAIN_HEAP_OFFSET],nro[:budget.MAIN_HEAP_OFFSET])
   self.assertEqual(len(decode_ips(patch)),1)
+ def test_avoids_unstable_shader_compiler_heap_split(self):
+  for minimum,expected in ((0x1e722000,0x1e722000),(0x1e723000,0x1e726000),
+                           (0x1e724000,0x1e726000),(0x1e725000,0x1e726000)):
+   nro,nso=self.fixture(minimum-budget.BASE_CPU_RESERVE)
+   patch,info=budget.generate(nro,nso)
+   changed=apply_records(nro,decode_ips(patch))
+   self.assertEqual(struct.unpack_from('<I',changed,budget.MAIN_HEAP_OFFSET)[0],expected)
+   self.assertEqual(info['cpu_padding'],expected-minimum)
+   self.assertEqual(info['graphics_heap']%4096,0)
  def test_changed_module_footprint_regenerates_reserve(self):
   a,b=self.fixture(0x8000000);_,one=budget.generate(a,b)
   a,b=self.fixture(0xa000000);_,two=budget.generate(a,b)
