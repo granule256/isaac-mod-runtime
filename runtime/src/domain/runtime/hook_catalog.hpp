@@ -178,6 +178,7 @@ enum class HookId : std::uint8_t {
     // 在这个事务入口内先放开它，才能参与引擎随后那次 AnmCache 全局回收。
     PerformLanguageSwitch,
     EntityFamiliarInit,
+    StartingRoomControls,
     Count,
 };
 
@@ -302,6 +303,7 @@ inline constexpr std::array<HookDescriptor, kHookIdCount> kHookCatalog = {{
     {HookId::EntityPickupInit, "EntityPickupInit", HookBackend::GotSlot, true},
     {HookId::PerformLanguageSwitch, "PerformLanguageSwitch", HookBackend::EntryRelay, false},
     {HookId::EntityFamiliarInit, "EntityFamiliarInit", HookBackend::GotSlot, true},
+    {HookId::StartingRoomControls, "StartingRoomControls", HookBackend::GotSlot, false},
 }};
 
 // 取登记项。传入 `HookId::Count` 或越界值属于调用方错误，这里退化成第一个登记项

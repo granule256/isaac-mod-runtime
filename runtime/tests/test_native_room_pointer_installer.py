@@ -13,6 +13,12 @@ class NativeRoomInstallerTests(unittest.TestCase):
   for name,off in [('Load',0x3d6cb0),('Tail',0x3d79e0),('Plt',0x67bf60)]:
    raw=re.search('k'+name+r'Bytes\{(.*?)\}',text).group(1)
    self.assertEqual(bytes(int(x,16)for x in re.findall(r'0x([a-f0-9]{2})',raw)),data[off:off+16])
+  key='_ZN15IsaacRepentance8Backdrop19pre_render_controlsEv'
+  self.assertEqual([(r.offset,r.relocation_type)for r in rows[key]],[(0xa9e4b0,1026)])
+  text=(ROOT/'runtime/source/mod_room_guards.hpp').read_text().split('namespace isaac::runtime::starting_controls {',1)[1]
+  for name,off in [('Original',0x1d9ec),('Lookup',0x422c30),('Plt',0x670a90)]:
+   raw=re.search('k'+name+r'Bytes\{(.*?)\}',text).group(1)
+   self.assertEqual(bytes(int(x,16)for x in re.findall(r'0x([a-f0-9]{2})',raw)),data[off:off+16])
   key='_ZN15IsaacRepentance5Level4InitEv'
   self.assertEqual([(r.offset,r.relocation_type)for r in rows[key]],[(0xa9eaf0,1026)])
   text=(ROOT/'runtime/source/mod_room_guards.hpp').read_text().split('namespace isaac::runtime::native_level {',1)[1]
@@ -57,7 +63,18 @@ std::vector<unsigned char>image(0xab0000);auto base=reinterpret_cast<std::uintpt
  const std::uint32_t branch=0x14000000;
  memcpy(image.data()+kLevelCurseFirstRandomOffset,&branch,4);
  memcpy(image.data()+kLevelCurseEvalOffset,&branch,4);
+ copy(starting_controls::kOriginalOffset,starting_controls::kOriginalBytes);
+ copy(starting_controls::kLookupOffset,starting_controls::kLookupBytes);
+ copy(starting_controls::kPltOffset,starting_controls::kPltBytes);
+ copy(kSpriteRenderOffset,kSpriteRenderExpectedBytes);
+ assert(!InstallStartingRoomControls(t).ok());
+ auto controls=base+starting_controls::kOriginalOffset;
+ memcpy(image.data()+starting_controls::kGotOffset,&controls,8);
+ image[starting_controls::kLookupOffset]^=1;
+ assert(!InstallStartingRoomControls(t).ok());
+ image[starting_controls::kLookupOffset]^=1;
  const auto before=image;
+ assert(InstallStartingRoomControls(t).ok()&&!InstallStartingRoomControls(t).ok());
  assert(InstallLevelInitPointerHook(t).ok());assert(!InstallLevelInitPointerHook(t).ok());
  assert(!memcmp(image.data(),before.data(),t.codeSize));
  assert(!memcmp(image.data()+native_room::kGotOffset,before.data()+native_room::kGotOffset,8));

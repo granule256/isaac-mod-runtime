@@ -128,6 +128,7 @@ Status ExlaunchHookAdapter::Install(HookId id, const HookTarget& target) noexcep
         case HookId::EntityEffectInit:
         case HookId::EntityPickupInit:
         case HookId::EntityFamiliarInit:
+        case HookId::StartingRoomControls:
         case HookId::ItemPoolTrinketFirstRandom:
         case HookId::ItemPoolTrinketSelected:
         case HookId::RoomClearAward:

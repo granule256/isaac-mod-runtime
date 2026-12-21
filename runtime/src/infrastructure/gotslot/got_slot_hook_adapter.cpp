@@ -68,6 +68,11 @@ Status GotSlotHookAdapter::Install(HookId id, const HookTarget& target) noexcept
         if(result.ok())installed_[index]=true;
         return result;
     }
+    if (id == HookId::StartingRoomControls) {
+        const auto result=InstallStartingRoomControls(target);
+        if(result.ok())installed_[index]=true;
+        return result;
+    }
     if (id == HookId::LevelInit) {
         const auto result=InstallLevelInitPointerHook(target);
         if(result.ok())installed_[index]=true;
