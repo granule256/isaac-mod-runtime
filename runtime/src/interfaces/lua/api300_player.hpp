@@ -3,6 +3,8 @@
 struct lua_State;
 namespace isaac::runtime {
 int Api300EntityPlayerCanShoot(lua_State*);
+int RepentogonEntityPlayerSetCanShoot(lua_State*);
+int RepentogonEntityPlayerGetCollectiblesList(lua_State*);
 int Api300EntityPlayerCanTurnHead(lua_State*);
 int Api300EntityPlayerRenderBody(lua_State*);
 int Api300EntityPlayerGetActiveWeaponEntity(lua_State*);

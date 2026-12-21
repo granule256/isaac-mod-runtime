@@ -16,6 +16,7 @@
 #include "interfaces/lua/repentogon_player_api.hpp"
 #include "interfaces/lua/repentogon_innate_collectible_api.hpp"
 #include "interfaces/lua/repentogon_player_manager_api.hpp"
+#include "interfaces/lua/api300_player.hpp"
 #include "interfaces/lua/api600_player.hpp"
 #include "interfaces/lua/api700_player.hpp"
 #include "interfaces/lua/repentogon_entity_api.hpp"
@@ -1207,6 +1208,10 @@ constexpr RepentogonApiBinding kApis[]={
       ApiMaturity::Experimental},RepentogonPauseMenuGetSelectedElement},
     {{0x0E024112,ApiDomain::Isaac,"PauseMenu","SetSelectedElement",{},0,ThreadAffinity::ManagedCallback,
       ApiMaturity::Experimental},RepentogonPauseMenuSetSelectedElement},
+    {{0x0E020023,ApiDomain::Isaac,"EntityPlayer","SetCanShoot",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonEntityPlayerSetCanShoot},
+    {{0x0E020024,ApiDomain::Isaac,"EntityPlayer","GetCollectiblesList",{},0,ThreadAffinity::ManagedCallback,
+      ApiMaturity::Experimental},RepentogonEntityPlayerGetCollectiblesList},
     {{0x0E02000A,ApiDomain::Isaac,"EntityPlayer","GetDeadEyeCharge",{},0,ThreadAffinity::ManagedCallback,
       ApiMaturity::Experimental},RepentogonEntityPlayerGetDeadEyeCharge},
     {{0x0E02000B,ApiDomain::Isaac,"EntityPlayer","GetPurityState",{},0,ThreadAffinity::ManagedCallback,

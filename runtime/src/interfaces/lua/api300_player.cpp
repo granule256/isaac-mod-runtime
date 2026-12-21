@@ -8,6 +8,7 @@
 #include "infrastructure/call/engine_call_access.hpp"
 #include "lua_runtime.hpp"
 #include "lua_object_handles.hpp"
+#include "runtime_constants.hpp"
 #include <cstring>
 #include <type_traits>
 extern "C" {
@@ -17,6 +18,7 @@ namespace isaac::runtime {
 namespace {
 namespace guards=api300_player;
 using Vec2=LuaRuntime::VectorHandle;
+constexpr std::uintptr_t kCanShootOffset=0x1c9d;
 constexpr api100_native::Entry kEntries[]={
  {guards::kCanTurnHeadEntry,guards::kCanTurnHeadGuard.data()},
  {guards::kGetActiveWeaponEntityEntry,guards::kGetActiveWeaponEntityGuard.data()},
@@ -67,7 +69,33 @@ void SetApi300PlayerNativeTestBindings(Api300PlayerNativeTestBindings value) noe
 int Api300EntityPlayerCanShoot(lua_State*state){
  const auto p=Player(state);
  Layout(state);
- lua_pushboolean(state,Read<std::uint8_t>(state,p,0x1c9d)!=0);return 1;
+ lua_pushboolean(state,Read<std::uint8_t>(state,p,kCanShootOffset)!=0);return 1;
+}
+int RepentogonEntityPlayerSetCanShoot(lua_State*state){
+ if(!LuaRuntime::IsOnGameThread())return luaL_error(state,"EntityPlayer:SetCanShoot requires the game thread");
+ const auto p=Player(state);
+ luaL_checktype(state,2,LUA_TBOOLEAN);
+ Layout(state);
+ Write<std::uint8_t>(state,p,kCanShootOffset,lua_toboolean(state,2)!=0);
+ return 0;
+}
+int RepentogonEntityPlayerGetCollectiblesList(lua_State*state){
+ if(!LuaRuntime::IsOnGameThread())return luaL_error(state,"EntityPlayer:GetCollectiblesList requires the game thread");
+ const auto p=Player(state);
+ Layout(state);
+ const auto first=Read<std::uintptr_t>(state,p,kEntityPlayerCollectibleBeginOffset);
+ const auto last=Read<std::uintptr_t>(state,p,kEntityPlayerCollectibleEndOffset);
+ if(last<first || (last-first)%sizeof(std::int32_t) || (last-first)/sizeof(std::int32_t)>4096 ||
+    (last!=first && !engine_memory::EngineMemoryReadable(first,last-first)))
+  return luaL_error(state,"EntityPlayer collectible list is invalid");
+ const int count=static_cast<int>((last-first)/sizeof(std::int32_t));
+ // REPENTOGON returns a dense snapshot, excluding slot zero and innate modifiers.
+ lua_createtable(state,count>0?count-1:0,0);
+ for(int i=1;i<count;++i){
+  lua_pushinteger(state,Read<std::int32_t>(state,first,i*sizeof(std::int32_t)));
+  lua_rawseti(state,-2,i);
+ }
+ return 1;
 }
 int Api300EntityPlayerCanTurnHead(lua_State*state){
  const auto p=Player(state);

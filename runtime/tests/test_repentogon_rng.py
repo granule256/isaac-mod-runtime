@@ -24,7 +24,8 @@ using namespace isaac::runtime;
 struct Files final : ISaveFilePort {
  bool enabled;
  explicit Files(bool value):enabled(value){}
- Status Read(std::string_view, char* out, std::size_t capacity, std::size_t* size) noexcept override {
+ Status Read(std::string_view name, char* out, std::size_t capacity, std::size_t* size) noexcept override {
+  if(name!="isaac-repentogon-state.txt"){*size=0;return Status{StatusCode::NotFound};}
   const char* value=enabled?"isaac-repentogon 1\nenabled 1\n":"isaac-repentogon 1\nenabled 0\n";
   *size=std::strlen(value);assert(capacity>=*size);std::memcpy(out,value,*size);return Status::Ok();
  }

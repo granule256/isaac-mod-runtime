@@ -10,6 +10,7 @@ from .test_repentogon_in_game import PREFIX
 SOURCE = Path(__file__).resolve().parents[1] / 'source'
 DRIVER = PREFIX + r'''
 #include "interfaces/lua/isaac_api.hpp"
+#include "interfaces/lua/api300_player.guards.hpp"
 #include "interfaces/lua/api600_player.hpp"
 #include "interfaces/lua/api600_player.guards.hpp"
 #include "interfaces/lua/api700_player.guards.hpp"
@@ -67,6 +68,12 @@ int main(){
  const auto vptr=base+kEntityPlayerVtableOffset;
  std::memcpy(player.data(),&vptr,sizeof(vptr));
  const std::uint32_t playerType=kEntityTypePlayer;std::memcpy(player.data()+kEntityTypeOffset,&playerType,4);
+ std::int32_t inventory[]={99,2,0,1};
+ const auto first=reinterpret_cast<std::uintptr_t>(inventory),last=first+sizeof(inventory);
+ std::memcpy(player.data()+kEntityPlayerCollectibleBeginOffset,&first,sizeof(first));
+ std::memcpy(player.data()+kEntityPlayerCollectibleEndOffset,&last,sizeof(last));
+ std::memcpy(moduleBytes.data()+api300_player::kLayoutConstructorEntry,api300_player::kLayoutConstructorGuard.data(),16);
+ std::memcpy(moduleBytes.data()+api300_player::kLayoutInitEntry,api300_player::kLayoutInitGuard.data(),16);
  const std::int32_t pocketId=41,pocketType=2;std::memcpy(player.data()+0x1c10,&pocketId,4);std::memcpy(player.data()+0x1c14,&pocketType,4);
  std::memcpy(moduleBytes.data()+api600_player::kMultiGuardOffset,api600_player::kMultiGuard.data(),16);
  std::memcpy(moduleBytes.data()+api600_player::kConstructorGuardOffset,api600_player::kConstructorGuard.data(),16);
@@ -88,6 +95,14 @@ int main(){
  LuaRuntime::SetRuntimeExtensionInstaller(Extensions);
  const char* script=R"lua(
 assert(player:GetHealthType()==4)
+local counts=player:GetCollectiblesList()
+assert(counts[0]==nil and #counts==3 and counts[1]==2 and counts[2]==0 and counts[3]==1)
+counts[1]=8
+assert(player:GetCollectiblesList()[1]==2)
+assert(not player:CanShoot())
+player:SetCanShoot(true);assert(player:CanShoot())
+assert(not pcall(function()player:SetCanShoot(0)end) and player:CanShoot())
+player:SetCanShoot(false);assert(not player:CanShoot())
 assert(GetPtrHash(player:GetMarkedTarget())==GetPtrHash(player))
 assert(player:IsLocalPlayer())
 assert(player:GetDeadEyeCharge()==0xf0000001)
@@ -145,6 +160,8 @@ assert(not pcall(function()player:GetMarkedTarget(1)end))
 assert(not pcall(function()player:IsLocalPlayer(1)end))
 local getSlot=pocket.GetSlot
 _retire();assert(not pcall(getSlot,pocket))
+assert(not pcall(function()player:GetCollectiblesList()end))
+assert(not pcall(function()player:SetCanShoot(true)end))
 assert(not pcall(function() borrowed:GetHealth() end) and desc:GetHealth()==7.25)
 assert(not pcall(function()player:GetDeadEyeCharge()end))
 assert(not pcall(function()player:GetPurityState()end))
