@@ -102,15 +102,16 @@ Status ReadRuntimeSdFile(std::string_view name, char* out, std::size_t capacity,
     return result;
 }
 
-Status InitializeSdStorage(SdSaveFileAdapter& port) noexcept {
-    static bool attempted = false;
-    static Status result{StatusCode::Unsupported};
-    if (attempted) return result;
-    attempted = true;
+namespace {
+constexpr char kDisplayFile[] = "display.txt";
+Status MountRuntimeSd(SdkImage& sdk) noexcept {
     auto fail = [&](StatusCode code, std::uint32_t rc = 0) {
         g_SdStorageState.result = rc ? rc : 0x80000000u | static_cast<std::uint32_t>(code);
-        result = Status{code}; return result;
+        return Status{code};
     };
+    if (g_SdStorageState.stage >= 3)
+        return Owner(nullptr) && ImageAt(g_SdStorageState.sdkBase, &sdk)
+            ? Status::Ok() : Status{StatusCode::Unsupported};
     u64 thread{};
     if (R_FAILED(svcGetThreadId(&thread, CUR_THREAD_HANDLE))) return fail(StatusCode::Unsupported);
     g_SdStorageState.ownerThread = thread; g_SdStorageState.stage = 1;
@@ -120,7 +121,6 @@ Status InitializeSdStorage(SdSaveFileAdapter& port) noexcept {
         !Import(*module, kFilesysOpenFileThunkOffset, kFilesysOpenFileThunkExpectedBytes, &slot, &open) ||
         !Import(*module, kFilesysGetFileSizeThunkOffset, kFilesysGetFileSizeThunkExpectedBytes, &slot, &size))
         return fail(StatusCode::Unsupported);
-    SdkImage sdk{};
     if (!ImageAt(open, &sdk) || sdk.FindFunction("_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci") != open ||
         sdk.FindFunction("_ZN2nn2fs11GetFileSizeEPlNS0_10FileHandleE") != size) return fail(StatusCode::Rejected);
     g_SdStorageState.sdkBase = sdk.base; g_SdStorageState.stage = 2;
@@ -136,17 +136,53 @@ Status InitializeSdStorage(SdSaveFileAdapter& port) noexcept {
     SD_BIND(rename, "_ZN2nn2fs10RenameFileEPKcS2_");
 #undef SD_BIND
     const auto mount = reinterpret_cast<std::uint32_t (*)(const char*)>(sdk.FindFunction("_ZN2nn2fs11MountSdCardEPKc"));
+    if (!mount) return fail(StatusCode::Unsupported);
+    const auto rc = mount("isaacsd");
+    if (rc) return fail(StatusCode::IoFailure, rc);
+    g_SdStorageState.stage = 3;
+    g_SdStorageState.result = 0;
+    return Status::Ok();
+}
+}
+
+Status ReadDisplaySettings(char* data, std::size_t capacity, std::size_t* size) noexcept {
+    SdkImage sdk{};
+    auto status = MountRuntimeSd(sdk);
+    if (!status.ok()) return status;
+    status = ReadRuntimeSdFile(kDisplayFile, data, capacity, size);
+    if (status.code() == StatusCode::NotFound)
+        return ReadRuntimeSdFile("display.txt.bak", data, capacity, size);
+    return status;
+}
+
+Status WriteDisplaySettings(std::string_view data) noexcept {
+    auto* session = SessionSaveFilePort();
+    if (!session || g_SdStorageState.stage != 5 || !Owner(nullptr))
+        return Status{StatusCode::Unsupported};
+    // Use the same flush/rename recovery protocol, without legacy save reads.
+    SdSaveFileAdapter global{*session};
+    auto status = global.Configure(g_api, "isaacsd:/switch/isaac-runtime/", Owner, nullptr);
+    return status.ok() ? global.Write(kDisplayFile, data) : status;
+}
+
+Status InitializeSdStorage(SdSaveFileAdapter& port) noexcept {
+    static bool attempted = false;
+    static Status result{StatusCode::Unsupported};
+    if (attempted) return result;
+    attempted = true;
+    SdkImage sdk{};
+    result = MountRuntimeSd(sdk);
+    if (!result.ok()) return result;
+    auto fail = [&](StatusCode code, std::uint32_t rc = 0) {
+        g_SdStorageState.result = rc ? rc : 0x80000000u | static_cast<std::uint32_t>(code);
+        result = Status{code}; return result;
+    };
     const auto mkdir = reinterpret_cast<std::uint32_t (*)(const char*)>(sdk.FindFunction("_ZN2nn2fs15CreateDirectoryEPKc"));
     const auto type = reinterpret_cast<std::uint32_t (*)(std::int32_t*, const char*)>(sdk.FindFunction("_ZN2nn2fs12GetEntryTypeEPNS0_18DirectoryEntryTypeEPKc"));
     struct Uid { std::uint64_t low, high; };
     const auto user = reinterpret_cast<std::uint32_t (*)(Uid*)>(sdk.FindFunction("_ZN2nn7account17GetLastOpenedUserEPNS0_3UidE"));
-    if (!mount || !mkdir || !type || !user) return fail(StatusCode::Unsupported);
-    // Own this mount only after our call succeeds. A pre-existing mount name is
-    // not assumed to refer to SD, even if it has an apparently familiar path.
-    auto rc = mount("isaacsd");
-    if (rc) return fail(StatusCode::IoFailure, rc);
-    g_SdStorageState.stage = 3;
-    Uid uid{}; rc = user(&uid);
+    if (!mkdir || !type || !user) return fail(StatusCode::Unsupported);
+    Uid uid{}; auto rc = user(&uid);
     if (rc || (!uid.low && !uid.high)) return fail(StatusCode::IoFailure, rc);
     char root[160]{};
     std::snprintf(root, sizeof(root), "isaacsd:/switch/isaac-runtime/users/%016llx%016llx/",

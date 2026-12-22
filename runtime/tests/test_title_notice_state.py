@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 HARNESS = r'''
 #include "title_notice_state.hpp"
 #include "title_notice_store.hpp"
+#include "application/shader/display_settings.hpp"
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -142,6 +143,12 @@ int main() {
             "daily challenge row toggles the online setting");
       static_cast<void>(s.Settings().ConsumeAction());
       step(s);step(s,Down);
+      check(s.Settings().selected()==title::Row::TripleBuffer,"triple buffer row");
+      step(s);step(s,Confirm);
+      check(s.Settings().ConsumeAction()==title::Action::ToggleTripleBuffer,"toggle buffers");
+      step(s);step(s,Down);step(s);step(s,Confirm);
+      check(s.Settings().ConsumeAction()==title::Action::ToggleFrameGeneration,"toggle prediction independently");
+      step(s);step(s,Down);
       check(s.Settings().selected()==title::Row::Guide,"guide is the last settings row");
       step(s);step(s,Confirm);
       check(s.Settings().guide_open()&&s.Settings().guide_page()==0,"guide opens on Console");
@@ -156,6 +163,7 @@ int main() {
       step(s);step(s,Back,4);
       check(s.Settings().open()&&!s.Settings().guide_open()&&s.BlocksTitleConfirm(),"Back returns to settings");
       check(s.Settings().selected()==title::Row::Guide,"Back restores guide selection");
+      step(s);step(s,Up);step(s);step(s,Up);
       step(s);step(s,Up);
       step(s);step(s,Up);
       check(s.Settings().selected()==title::Row::Repentogon,"up moves from daily challenge to RE PENT OG");
@@ -180,6 +188,22 @@ int main() {
       save.data="v1\ngarbage";check(ReadSeenVersion(save,"v1",&seen).ok()&&!seen,"exact record only");
       save.fail=true;check(!ReadSeenVersion(save,"v1",&seen).ok(),"read failure visible");
       check(!WriteSeenVersion(save,"v1").ok(),"write failure visible"); }
+    { DisplayOptions options;
+      check(options.Encode()=="30","default triple buffering, no prediction");
+      for(auto text:{"20","21","30","31"})
+        check(options.Decode(text)&&options.Encode()==text,"independent display options round trip");
+      check(!options.Decode("01")&&!options.Decode("3")&&!options.Decode("3x")&&
+            !options.Decode("300")&&options.Encode()=="31","reject malformed options atomically");
+      title::SettingView v{};
+      check(title::DisplayValueFor(v,title::Row::TripleBuffer)==title::DisplayValue::Unavailable,
+            "no claim of triple buffering without a verified startup");
+      v.displayAvailable=v.tripleActive=v.generationRequested=true;
+      check(title::DisplayValueFor(v,title::Row::TripleBuffer)==title::DisplayValue::OffReload&&
+            title::DisplayValueFor(v,title::Row::FrameGeneration)==title::DisplayValue::OnReload,
+            "pending settings differ from active session");
+      v.tripleSaveFailed=true;
+      check(title::DisplayValueFor(v,title::Row::TripleBuffer)==title::DisplayValue::SaveFailed,
+            "save error takes precedence over restart"); }
     return failures?1:0;
 }
 '''

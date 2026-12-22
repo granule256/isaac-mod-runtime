@@ -109,6 +109,18 @@ for _code, _copy in SETTINGS_HINTS.items():
         on_saving=_saving, off_saving=_saving, on_reload=_on,
         off_reload=_off, save_failed=_failed, unavailable=_unavailable)
 
+for _code, (_triple, _fg) in {
+    "en": ("Triple buffering", "Frame generation"),
+    "de": ("Dreifachpuffer", "Zwischenbilder"),
+    "es": ("Triple búfer", "Generar cuadros"),
+    "fr": ("Triple tampon", "Images générées"),
+    "jp": ("トリプルバッファ", "フレーム生成"),
+    "kr": ("삼중 버퍼링", "프레임 생성"),
+    "ru": ("Тройной буфер", "Генерация кадров"),
+    "zh": ("三重缓冲", "自动补帧"),
+}.items():
+    SETTINGS_UI[_code].update(triple=_triple, generation=_fg)
+
 # Atlas-local crops; the notice booklet above this block keeps its original art.
 SETTINGS_FRAMES = {
     "SettingsPaper": (0, 0, 288, 176, 144, 88),
@@ -141,6 +153,10 @@ SETTINGS_FRAMES = {
     "SettingsGuideRowSelected": (148, 180, 144, 18, 0, 0),
     "SettingsView": (0, 204, 72, 24, 0, 0),
     "SettingsGuideHelp": (0, 232, 264, 18, 0, 0),
+    "SettingsTripleBuffer": (0, 256, 144, 18, 0, 0),
+    "SettingsTripleBufferSelected": (148, 256, 144, 18, 0, 0),
+    "SettingsFrameGeneration": (0, 278, 144, 18, 0, 0),
+    "SettingsFrameGenerationSelected": (148, 278, 144, 18, 0, 0),
 }
 SETTINGS_INK = (27, 24, 21, 255)
 
@@ -288,6 +304,7 @@ class Glyph:
     xoffset: int
     yoffset: int
     advance: int
+    rows: tuple[str, ...] = ()
 
 
 @dataclass
@@ -300,6 +317,12 @@ class Font:
         try:
             return self.glyphs[ord(char)]
         except KeyError:
+            # The bundled CJK font lacks the last character of the FG label.
+            if char == "帧":
+                return Glyph(0, 0, 9, 9, 0, 3, 10, (
+                    "010000100", "010000111", "111000100",
+                    "111011111", "111010101", "111010101",
+                    "110010101", "010001010", "010010001"))
             raise ValueError(f"missing glyph U+{ord(char):04X} ({char!r})") from None
 
     def width(self, text: str) -> int:
@@ -453,7 +476,8 @@ def draw_text(image: Image, font: Font, text: str, x: int, y: int, color: tuple 
                 # black drop shadows. White RGB is the face coverage; alpha
                 # alone would merge adjacent 13px outlines at 10px advance.
                 # RGB is already premultiplied, so do not multiply alpha twice.
-                a = max(font.image.pixel(glyph.x + gx, glyph.y + gy)[:3])
+                a = (int(glyph.rows[gy][gx]) * 255 if glyph.rows else
+                     max(font.image.pixel(glyph.x + gx, glyph.y + gy)[:3]))
                 if a:
                     dst = image.pixel(px, py)
                     # Both bitmap and destination use premultiplied RGBA.
@@ -552,6 +576,7 @@ def validate_labels(content: dict, font: Font) -> None:
     labels.extend((settings_ui[key], limit, f"settings {key}") for key, limit in (
         ("entry", 192), ("entry_short", 184), ("header", 256), ("console", 104),
         ("repentogon", 136), ("network_mode", 136), ("footer", 256),
+        ("triple", 136), ("generation", 136),
         ("on", 40), ("off", 40), ("online", 64), ("offline", 64),
         ("console_help", 256), ("repentogon_help", 256), ("on_saving", 256),
         ("network_help", 256),
@@ -680,7 +705,9 @@ def render_asset(content: dict, font: Font, basename: str = "nnotice",
         tx = x + (width - font.width(text)) // 2 if name not in (
             "SettingsConsole", "SettingsConsoleSelected", "SettingsRepentogon",
             "SettingsRepentogonSelected", "SettingsDailyChallenge",
-            "SettingsDailyChallengeSelected", "SettingsGuideRow", "SettingsGuideRowSelected") else x + 3
+            "SettingsDailyChallengeSelected", "SettingsGuideRow", "SettingsGuideRowSelected",
+            "SettingsTripleBuffer", "SettingsTripleBufferSelected",
+            "SettingsFrameGeneration", "SettingsFrameGenerationSelected") else x + 3
         ty = settings_y + y + (height - font.line_height) // 2
         color = MUTED if muted else SETTINGS_INK
         draw_text(atlas, font, text, tx, ty, color)
@@ -690,6 +717,7 @@ def render_asset(content: dict, font: Font, basename: str = "nnotice",
     label("SettingsTooltip", "entry_short", bold=True, prefix="A  ")
     label("SettingsHeader", "header", bold=True)
     for name, key in (("SettingsConsole", "console"), ("SettingsRepentogon", "repentogon"),
+                      ("SettingsTripleBuffer", "triple"), ("SettingsFrameGeneration", "generation"),
                       ("SettingsDailyChallenge", "network_mode"), ("SettingsGuideRow", "guide")):
         label(name, key, muted=True)
         label(name + "Selected", key, bold=True)

@@ -121,9 +121,7 @@ $(CONSOLE_EXCEPTION_OBJECTS): CXXFLAGS += -fexceptions
 # builds use speed optimization; the linker still enforces the RX budget.
 ifneq ($(PROBE_BREAK),1)
 lua_runtime.o: CXXFLAGS += -O3
-ifeq ($(FRAME_GENERATION_TRIAL),1)
 shader_pipeline.o native_shader_backend.o console_lifecycle_hook.o: CXXFLAGS += -DISAAC_PRESENT_TRIAL=1
-endif
 endif
 
 # The per-family Lua API units were split out of `lua_runtime.o` (which is
@@ -491,6 +489,7 @@ $(OUTPUT).nso: $(TOPDIR)/../tools/seal_notice_code.py
 $(OUTPUT).elf: $(TOPDIR)/misc/specs/$(SPECS_NAME) $(TOPDIR)/misc/link.ld $(TOPDIR)/misc/link_startup_probe_compat.ld $(OFILES)
 
 $(OFILES_SRC)	: $(HFILES_BIN)
+shader_pipeline.o native_shader_backend.o console_lifecycle_hook.o: $(TOPDIR)/misc/mk/common.mk
 
 #---------------------------------------------------------------------------------
 # you need a rule like this for each extension you use as binary data

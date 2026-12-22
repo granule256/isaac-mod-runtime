@@ -211,6 +211,8 @@ class TitleNoticeAssetsTests(unittest.TestCase):
                 "SettingsRepentogonSelected": (144, 18),
                 "SettingsDailyChallenge": (144, 18),
                 "SettingsDailyChallengeSelected": (144, 18),
+                **{f"Settings{row}{suffix}": (144, 18)
+                   for row in ("TripleBuffer", "FrameGeneration") for suffix in ("", "Selected")},
                 "SettingsGuideRow": (144, 18),
                 "SettingsGuideRowSelected": (144, 18),
                 "SettingsView": (72, 24),

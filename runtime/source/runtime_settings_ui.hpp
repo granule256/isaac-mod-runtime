@@ -14,7 +14,7 @@ enum Key : unsigned {
 };
 
 enum class Focus : std::uint8_t { None, Notice, Settings };
-enum class Row : std::uint8_t { Console, Repentogon, NetworkMode, Guide, Count };
+enum class Row : std::uint8_t { Console, Repentogon, NetworkMode, TripleBuffer, FrameGeneration, Guide, Count };
 inline constexpr unsigned kGuidePageCount = 4;
 enum class Action : std::uint8_t {
     None,
@@ -23,6 +23,8 @@ enum class Action : std::uint8_t {
     ToggleConsole,
     ToggleRepentogon,
     ToggleNetworkMode,
+    ToggleTripleBuffer,
+    ToggleFrameGeneration,
 };
 
 // The title screen owns both entries and their single modal. Input is edge based:
@@ -111,6 +113,8 @@ struct State {
                 case Row::Console: action_ = Action::ToggleConsole; break;
                 case Row::Repentogon: action_ = Action::ToggleRepentogon; break;
                 case Row::NetworkMode: action_ = Action::ToggleNetworkMode; break;
+                case Row::TripleBuffer: action_ = Action::ToggleTripleBuffer; break;
+                case Row::FrameGeneration: action_ = Action::ToggleFrameGeneration; break;
                 case Row::Guide: guideOpen_ = true; guidePage_ = 0; break;
                 case Row::Count: break;
                 }
@@ -182,6 +186,9 @@ struct SettingView {
     bool networkModeAvailable{};
     bool networkModeActive{};
     bool networkModeSaveFailed{};
+    bool displayAvailable{};
+    bool tripleRequested{}, tripleActive{}, tripleSaveFailed{};
+    bool generationRequested{}, generationActive{}, generationSaveFailed{};
 };
 
 enum class DisplayValue : std::uint8_t {
@@ -196,6 +203,15 @@ enum class DisplayValue : std::uint8_t {
 };
 
 [[nodiscard]] inline DisplayValue DisplayValueFor(const SettingView& view, Row row) noexcept {
+    if (row == Row::TripleBuffer || row == Row::FrameGeneration) {
+        if (!view.displayAvailable) return DisplayValue::Unavailable;
+        const bool fg = row == Row::FrameGeneration;
+        if (fg ? view.generationSaveFailed : view.tripleSaveFailed) return DisplayValue::SaveFailed;
+        const bool requested = fg ? view.generationRequested : view.tripleRequested;
+        const bool active = fg ? view.generationActive : view.tripleActive;
+        if (active != requested) return requested ? DisplayValue::OnReload : DisplayValue::OffReload;
+        return active ? DisplayValue::On : DisplayValue::Off;
+    }
     if (row == Row::NetworkMode) {
         if (!view.networkModeAvailable) return DisplayValue::Unavailable;
         if (view.networkModeSaveFailed) return DisplayValue::SaveFailed;
@@ -304,7 +320,7 @@ struct Layout {
 };
 
 // Keep text at native size; only the blank paper is scaled.
-inline constexpr Layout kRuntimeSettingsLayout{0.96F, 1.0F, -70.0F, {-43.0F, -22.0F, -1.0F, 20.0F}, 62.0F,
+inline constexpr Layout kRuntimeSettingsLayout{1.14F, 1.0F, -86.0F, {-65.0F, -45.0F, -25.0F, -5.0F, 15.0F, 35.0F}, 71.0F,
                                                -103.0F, 116.0F};
 
 } // namespace isaac::runtime::title

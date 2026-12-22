@@ -2,6 +2,7 @@
 #include "application/shader/shader_identity.hpp"
 #include "application/shader/sprite_shader.hpp"
 #if defined(ISAAC_PRESENT_TRIAL)
+#include "application/shader/display_settings.hpp"
 #include "application/shader/native_shader_backend.hpp"
 #include "application/shader/frame_cadence.hpp"
 #include "native_room_events.hpp"
@@ -583,6 +584,7 @@ std::uint64_t g_DirectionOnset[128]{};
 std::uint64_t g_DirectionDispatch[128]{};
 static std::uint64_t directionTick{},dispatchDelay{};
 bool NoteFrameInput() noexcept {
+ if(!g_DisplaySettings.active.generation)return false;
  inputTick=generation::Tick();
  unsigned mask{};
  bool edge=false;
@@ -611,9 +613,10 @@ bool BeginShaderFrame() noexcept {
  h.active=false;
  const bool controlled=remaining && remaining<=3600;
  unsigned live{};
- const bool combat=GenerationInCombat(live);
+ const bool combat=g_DisplaySettings.active.generation && GenerationInCombat(live);
  const bool sustain=!(__atomic_load_n(&g_InterpolationTrial[23],__ATOMIC_ACQUIRE)&1);
- const bool automatic=sourceCadence.Advance(generation::Tick(),combat,live,sustain) &&
+ const bool automatic=g_DisplaySettings.active.generation &&
+     sourceCadence.Advance(generation::Tick(),combat,live,sustain) &&
      !__atomic_load_n(&g_InterpolationTrial[17],__ATOMIC_ACQUIRE);
  g_InterpolationTrial[18]=automatic;
  if(!controlled && !automatic) {

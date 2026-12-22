@@ -1,6 +1,9 @@
 #if !defined(EXL_DIAGNOSTIC_STAGE) || EXL_DIAGNOSTIC_STAGE == 6 || EXL_DIAGNOSTIC_STAGE == 7 || EXL_DIAGNOSTIC_STAGE == 8 || EXL_DIAGNOSTIC_STAGE == 9 || EXL_DIAGNOSTIC_STAGE == 11 || EXL_DIAGNOSTIC_STAGE == 12 || EXL_DIAGNOSTIC_STAGE == 13 || EXL_DIAGNOSTIC_STAGE == 14 || EXL_DIAGNOSTIC_STAGE == 15 || EXL_DIAGNOSTIC_STAGE == 16 || EXL_DIAGNOSTIC_STAGE == 17 || EXL_DIAGNOSTIC_STAGE == 45 || EXL_DIAGNOSTIC_STAGE == 48 || EXL_DIAGNOSTIC_STAGE == 88 || EXL_DIAGNOSTIC_STAGE == 89 || EXL_DIAGNOSTIC_STAGE == 102 || EXL_DIAGNOSTIC_STAGE == 104 || EXL_DIAGNOSTIC_STAGE == 108 || EXL_DIAGNOSTIC_STAGE == 109 || EXL_DIAGNOSTIC_STAGE == 110 || EXL_DIAGNOSTIC_STAGE == 112 || EXL_DIAGNOSTIC_STAGE == 118 || EXL_DIAGNOSTIC_STAGE == 127 || EXL_DIAGNOSTIC_STAGE == 128
 
 #include "main_module_load_hook.hpp"
+#include "application/shader/display_settings.hpp"
+#include "infrastructure/persistence/sd_storage.hpp"
+#include "lib/util/sys/rw_pages.hpp"
 #include "lib/util/sys/modules.hpp"
 #include "lib.hpp"
 
@@ -969,6 +972,67 @@ constexpr std::uint32_t kGameInitMountGateOpen = 1;
 std::atomic<std::uint32_t> g_GameInitMountGate{0};
 }  // namespace
 
+#if !defined(EXL_DIAGNOSTIC_STAGE)
+using ScanSize = std::size_t (*)(void*, unsigned char*);
+ScanSize g_OriginalScanSize{};
+unsigned char* g_DisplayInfo{};
+
+std::size_t CalculateDisplaySize(void* device, unsigned char* info) noexcept {
+    using namespace isaac::runtime;
+    if (info != g_DisplayInfo || info[0] != 2) return g_OriginalScanSize(device, info);
+    auto& settings = g_DisplaySettings;
+    if (!settings.available) {
+        char data[2]{};
+        std::size_t size{};
+        const auto status = ReadDisplaySettings(data, sizeof(data), &size);
+        DisplayOptions options{};
+        if (status.code() != StatusCode::NotFound &&
+            (!status.ok() || !options.Decode({data, size}))) return g_OriginalScanSize(device, info);
+        settings.active = settings.requested = options;
+        settings.available = true;
+    }
+    // The engine reuses this descriptor for alignment, allocation and both
+    // handheld/docked initialization. Never change a live swap chain.
+    if (settings.active.triple) info[0] = 3;
+    return g_OriginalScanSize(device, info);
+}
+
+void InstallDisplaySizeHook(const TargetModule& module) noexcept {
+    using namespace isaac::runtime;
+    constexpr std::uint32_t call[] = {0x390002d8, 0x94063987, 0xb936d260};
+    constexpr std::uint32_t plt[] = {0xb0002130, 0xf943b611, 0x911da210, 0xd61f0220};
+    const auto base = module.base;
+    const auto slot = base + 0xaa6768;
+    std::uintptr_t graphics{}, original{};
+    MemoryInfo sdk{};
+    u32 page{};
+    if (module.buildId != kTargetBuildId || module.size < 0xaac6f0 ||
+        !module.Contains(base + 0x681000, sizeof(plt)) ||
+        !IsMappedRxModuleCodeWindow(base + 0x4f29e0, sizeof(call)) ||
+        !IsMappedRxModuleCodeWindow(base + 0x681000, sizeof(plt)) ||
+        std::memcmp(engine_memory::AsObject(base + 0x4f29e0), call, sizeof(call)) ||
+        std::memcmp(engine_memory::AsObject(base + 0x681000), plt, sizeof(plt)) ||
+        !engine_memory::ReadAt(base + 0xaac6e8, &graphics, engine_memory::EngineMemoryReadable) ||
+        !graphics || !engine_memory::EngineMemoryWritable(graphics + 0x3688, 1) ||
+        !engine_memory::ReadAt(slot, &original, engine_memory::EngineMemoryReadable) ||
+        !original || (original & 3) || R_FAILED(svcQueryMemory(&sdk, &page, original)) ||
+        (sdk.type & MemState_Type) != MemType_CodeStatic || sdk.perm != Perm_Rx) return;
+    g_DisplayInfo = static_cast<unsigned char*>(engine_memory::AsObject(graphics + 0x3688));
+    g_OriginalScanSize = engine_call::AsFunction<ScanSize>(original);
+    const auto replacement = engine_call::AddressOfFunction(&CalculateDisplaySize);
+    auto install = [&](std::uintptr_t address) {
+        __atomic_compare_exchange_n(static_cast<std::uintptr_t*>(engine_memory::AsObject(address)),
+            &original, replacement, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+    };
+    if (engine_memory::EngineMemoryWritable(slot, sizeof(original))) install(slot);
+    else {
+        exl::util::RwPages pages(slot, sizeof(original));
+        install(pages.GetRw());
+        pages.Flush();
+    }
+}
+#endif
+
 // 2026-10-20：由Main实际LoadModule完成通知进入，早于调用者继续执行NRO。
 // 只装Game::Init和既有ContentGetMountedFilePath中继；不在加载器内读模组文件，
 // 不提前启用曾导致PauseScreen空图的ANM2中继。原两秒轮询及其证据保留在本轮source-before。
@@ -980,6 +1044,7 @@ bool PrepareEarlyResourcesAfterLoad() noexcept {
     if (scan.status != TargetModuleScanStatus::Found || !scan.module) return false;
     const auto& module = scan.module;
     state.gameModuleFoundTicks = isaac::runtime::RuntimePerfTick();
+    InstallDisplaySizeHook(*module);
 
     // ② 纯内存核靶点：对齐 + 落在模块的 `.text` 里 + 那一页**现在是可执行的**。
     //    最后一条不是可选的：`TryInstallEntryRelay` 第一步就 `memcpy` 读目标入口那 16 字节

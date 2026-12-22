@@ -8,6 +8,11 @@ namespace isaac::runtime {
 // Initialisation is attempted once; failure stays visible through the SD port.
 [[nodiscard]] Status InitializeSdStorage(SdSaveFileAdapter&) noexcept;
 
+// Graphics starts before the session selects a profile. Do not open account
+// services or publish a save port when reading these machine-wide settings.
+[[nodiscard]] Status ReadDisplaySettings(char* data, std::size_t capacity, std::size_t* size) noexcept;
+[[nodiscard]] Status WriteDisplaySettings(std::string_view data) noexcept;
+
 // Game-thread read of a global runtime file, not a game save or per-user file.
 [[nodiscard]] Status ReadRuntimeSdFile(std::string_view name, char* out,
                                        std::size_t capacity, std::size_t* size) noexcept;
