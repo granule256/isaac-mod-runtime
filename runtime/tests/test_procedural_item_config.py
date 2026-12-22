@@ -8,6 +8,7 @@ class ProceduralConfig(unittest.TestCase):
   src=(ROOT/'runtime/src/interfaces/lua/isaac_api.cpp').read_text()
   helper=function(src,'bool ReadProceduralItem(') if 'bool ReadProceduralItem(' in src else ''
   body=function(src,'int ItemConfigGetCollectible(lua_State* state) {')
+  entry=function(src,'int ItemConfigGetEntry(lua_State* state, std::uintptr_t beginOffset, std::uintptr_t endOffset) {')
   validate=function(src,'std::uintptr_t ValidatedItem(const ItemConfigItemHandle* handle) noexcept {')
   code=r'''
 #include <cstdint>
@@ -35,7 +36,7 @@ static bool ReadItemId(lua_State*L,int,lua_Integer*v){*v=L->requested;return tru
 static void RecordFilterChain(unsigned){}static void RecordItemConfigResult(bool){}
 static void lua_pushnil(lua_State*L){L->nil=true;}
 static void PushItemConfigItemHandle(lua_State*L,std::uintptr_t p,std::uintptr_t b,std::uintptr_t a,std::size_t i){L->nil=false;L->out={reinterpret_cast<void*>(p),reinterpret_cast<void*>(a),static_cast<std::uint32_t>(b),static_cast<std::uint32_t>(i)};}
-static int ItemConfigGetEntry(lua_State*L,std::uintptr_t b,std::uintptr_t e){ItemVectorView v{};ReadItemVector(ResolveItemConfig(),b,e,&v);if(L->requested<0||static_cast<unsigned long long>(L->requested)>=v.count){lua_pushnil(L);return 1;}std::uintptr_t p=0;ReadEngine(v.begin+L->requested*8,&p);if(p)PushItemConfigItemHandle(L,p,b,v.begin,L->requested);return 1;}
+ENTRY
 HELPER
 VALIDATE
 BODY
@@ -45,8 +46,17 @@ std::uintptr_t normals[]={0,other};auto nb=reinterpret_cast<std::uintptr_t>(norm
 for(auto id:{4294967295LL,-1LL}){lua_State L{id};ItemConfigGetCollectible(&L);if(L.nil){std::fprintf(stderr,"generated id %lld returned nil\n",id);return 1;}assert(engine_memory::AddressOf(L.out.item)==item);assert(ValidatedItem(&L.out)==item);auto h=L.out;std::uintptr_t expanded[]={desc,desc};auto eb=reinterpret_cast<std::uintptr_t>(expanded);auto ee=eb+16;std::memcpy(game.data()+0x345f18,&eb,8);std::memcpy(game.data()+0x345f20,&ee,8);assert(ValidatedItem(&h)==item);std::memcpy(game.data()+0x345f18,&begin,8);std::memcpy(game.data()+0x345f20,&end,8);item=other;assert(ValidatedItem(&h)==0);item=0x123400;auto saved=gamePtr;gamePtr=0;assert(ValidatedItem(&h)==0);gamePtr=saved;entries[0]=0;assert(ValidatedItem(&h)==0);entries[0]=desc;}
 for(auto id:{4294967294LL,-2LL,2147483648LL,4294967296LL,-4294967297LL}){lua_State L{id};ItemConfigGetCollectible(&L);assert(L.nil);}
 lua_State normal{1};ItemConfigGetCollectible(&normal);assert(!normal.nil&&ValidatedItem(&normal.out)==other);
+std::uintptr_t more[]={0,other,item};
+auto moved=reinterpret_cast<std::uintptr_t>(more),limit=moved+sizeof(more);
+std::memcpy(config.data(),&moved,8);std::memcpy(config.data()+8,&limit,8);
+assert(ValidatedItem(&normal.out)==other);
+more[1]=item;assert(!ValidatedItem(&normal.out));
+more[1]=other;limit=moved+8;std::memcpy(config.data()+8,&limit,8);
+assert(!ValidatedItem(&normal.out));
+limit=moved+sizeof(more);std::memcpy(config.data()+8,&limit,8);
+auto replacement=config;config.swap(replacement);assert(!ValidatedItem(&normal.out));
 }
-'''.replace('HELPER',helper).replace('VALIDATE',validate).replace('BODY',body)
+'''.replace('HELPER',helper).replace('VALIDATE',validate).replace('BODY',body).replace('ENTRY',entry)
   with tempfile.TemporaryDirectory() as d:
    p=Path(d);(p/'t.cpp').write_text(code)
    r=subprocess.run(['c++','-std=c++17',str(p/'t.cpp'),'-o',str(p/'t')],capture_output=True,text=True);self.assertEqual(r.returncode,0,r.stderr)

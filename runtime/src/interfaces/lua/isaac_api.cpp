@@ -454,7 +454,7 @@ struct ItemVectorView {
 bool ReadItemVector(std::uintptr_t owner, std::uintptr_t beginOffset, std::uintptr_t endOffset,
                     ItemVectorView* view) noexcept;
 void PushItemConfigItemHandle(lua_State* state, std::uintptr_t item, std::uintptr_t beginOffset,
-                              std::uintptr_t itemsBegin, std::size_t index);
+                              std::uintptr_t owner, std::size_t index);
 // `player.QueuedItem.Item` 用的那段"按条目 `Type` 选向量、再线性找下标"逻辑（实现见
 // `PushQueuedItemTable`，紧跟 `PushEntityPlayerField` 之后）。
 bool PushQueuedItemTable(lua_State* state, std::uintptr_t player);
@@ -2860,7 +2860,7 @@ bool PushValidatedItemConfigItemImpl(lua_State* state, std::uintptr_t item) {
                         candidate != item) {
                         continue;
                     }
-                    PushItemConfigItemHandle(state, item, beginOffset, view.begin, index);
+                    PushItemConfigItemHandle(state, item, beginOffset, config, index);
                     return true;
                 }
             }
@@ -6165,11 +6165,11 @@ void PushItemConfigHandle(lua_State* state, std::uintptr_t config, const ItemVec
 }
 
 void PushItemConfigItemHandle(lua_State* state, std::uintptr_t item, std::uintptr_t beginOffset,
-                              std::uintptr_t itemsBegin, std::size_t index) {
+                              std::uintptr_t owner, std::size_t index) {
     auto* handle =
         static_cast<ItemConfigItemHandle*>(lua_newuserdata(state, sizeof(ItemConfigItemHandle)));
     handle->item = engine_memory::AsObject(item);
-    handle->items = engine_memory::AsObject(itemsBegin);
+    handle->items = engine_memory::AsObject(owner);
     handle->beginOffset = static_cast<std::uint32_t>(beginOffset);
     handle->index = static_cast<std::uint32_t>(index);
     luaL_getmetatable(state, kItemConfigItemMetatable);
@@ -6259,7 +6259,8 @@ std::uintptr_t ValidatedItem(const ItemConfigItemHandle* handle) noexcept {
                         &view)) {
         return 0;
     }
-    if (view.begin != engine_memory::AddressOf(handle->items) ||
+    // Another mod can grow the pointer vector without replacing the cached item.
+    if (config != engine_memory::AddressOf(handle->items) ||
         handle->index >= view.count) {
         return 0;
     }
@@ -6805,7 +6806,7 @@ int ItemConfigGetEntry(lua_State* state, std::uintptr_t beginOffset, std::uintpt
         return 1;
     }
     RecordItemConfigResult(true);
-    PushItemConfigItemHandle(state, item, beginOffset, view.begin, index);
+    PushItemConfigItemHandle(state, item, beginOffset, config, index);
     return 1;
 }
 
@@ -6912,7 +6913,7 @@ int ItemConfigListGet(lua_State* state) {
         return luaL_error(state, "ItemConfigList entry is not readable");
     }
     if (item == 0) { lua_pushnil(state); return 1; }
-    PushItemConfigItemHandle(state, item, handle->beginOffset, view.begin, index);
+    PushItemConfigItemHandle(state, item, handle->beginOffset, handle->config, index);
     return 1;
 }
 
@@ -14684,7 +14685,7 @@ int Api200PushNullItemView(lua_State*state,std::uintptr_t item,std::int32_t inde
  std::uintptr_t actual{};
  if(!ReadEngine(view.begin+static_cast<std::size_t>(index)*sizeof(std::uintptr_t),&actual)||actual!=item)
     return luaL_error(state,"ItemConfig native returned an unavailable null item");
- PushItemConfigItemHandle(state,item,kItemConfigNullItemBeginOffset,view.begin,static_cast<std::size_t>(index));return 1;
+ PushItemConfigItemHandle(state,item,kItemConfigNullItemBeginOffset,config,static_cast<std::size_t>(index));return 1;
 }
 
 std::uintptr_t ResolveEngineReceiver(lua_State* state,FieldReceipt receipt,int index) {
