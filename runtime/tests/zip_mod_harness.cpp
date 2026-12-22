@@ -56,6 +56,19 @@ void Test() {
         if (p.path().extension() == ".zip") Add(p.path().filename().c_str(), true);
     assert(Scan() && mounted == 3);
     allocatePath = [](std::size_t n) -> void* { return new char[n]; };
+    for (auto path : {"isaac_mods/mods/Wrapped/metadata.xml",
+                      "isaac_mods/mods/Wrapped/content/items.xml",
+                      "isaac_mods/mods/Wrapped/content-repentogon/items.xml"}) {
+        auto expected = std::string("rom:/") + path;
+        auto relative = ResolveModFile(path);
+        auto absolute = ResolveModFile(expected);
+        assert(relative && absolute && expected == relative && expected == absolute);
+        delete[] relative;
+        delete[] absolute;
+    }
+    assert(!ResolveModFile("isaac_mods/mods/Wrapped/content/absent.xml"));
+    assert(!ResolveModFile("isaac_mods/mods/Loose/main.lua"));
+    assert(!ResolveModFile("save:/isaac_mods/mods/Wrapped/main.lua"));
     assert(!ResourceRoot("isaac_mods/mods/Loose"));
     auto root = ResourceRoot("isaac_mods/mods/Flat");
     assert(root);

@@ -259,6 +259,18 @@ const Archive* ResourceRoot(View root) noexcept {
     return nullptr;
 }
 
+char* ResolveModFile(View path) noexcept {
+    if (!mounts) return nullptr;
+    if (path.starts_with("rom:/")) path.remove_prefix(5);
+    constexpr auto base = kRoot.substr(5);
+    if (path.size() <= base.size() || path[base.size()] != '/' ||
+        Compare(path.substr(0, base.size()), base)) return nullptr;
+    const auto slash = path.find('/', base.size() + 1);
+    if (slash == View::npos) return nullptr;
+    const auto archive = ResourceRoot(path.substr(0, slash));
+    return archive ? ResolveResource(*archive, path, slash + 1) : nullptr;
+}
+
 char* ResolveResource(const Archive& archive, View candidate, std::size_t relativeOffset) noexcept {
     if (!allocatePath || relativeOffset >= candidate.size() ||
         !archive.Find(candidate.substr(relativeOffset))) return nullptr;

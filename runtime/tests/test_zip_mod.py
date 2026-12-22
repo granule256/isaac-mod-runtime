@@ -23,6 +23,9 @@ class ZipModTest(unittest.TestCase):
             with zipfile.ZipFile(root / 'example.zip', 'w', zipfile.ZIP_DEFLATED) as f:
                 f.comment = b'comment'
                 f.writestr('release/Wrapped/main.lua', bytes(range(256)) * 1000)
+                f.writestr('release/Wrapped/metadata.xml', b'<metadata/>')
+                f.writestr('release/Wrapped/content/items.xml', b'<items/>')
+                f.writestr('release/Wrapped/content-repentogon/items.xml', b'<items version="2"/>')
                 for name in ['one.lua', 'nested/main.lua', 'nested/two.lua']:
                     f.writestr('release/Wrapped/Scripts/' + name, b'return 42')
             for name, member in [('Flat', 'resources/gfx/test.png'), ('second', 'Wrapped/main.lua'),
