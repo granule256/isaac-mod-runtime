@@ -189,7 +189,7 @@ int main() {
       save.fail=true;check(!ReadSeenVersion(save,"v1",&seen).ok(),"read failure visible");
       check(!WriteSeenVersion(save,"v1").ok(),"write failure visible"); }
     { DisplayOptions options;
-      check(options.Encode()=="30","default triple buffering, no prediction");
+      check(options.Encode()=="31","default triple buffering and frame generation");
       for(auto text:{"20","21","30","31"})
         check(options.Decode(text)&&options.Encode()==text,"independent display options round trip");
       check(!options.Decode("01")&&!options.Decode("3")&&!options.Decode("3x")&&

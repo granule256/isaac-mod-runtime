@@ -14,7 +14,8 @@
 
 - 适配 `Isaac`、`Game`、`Level`、`Room`、实体、道具配置、输入和音频等接口。
 - 支持精灵、字体、图层、自定义着色器适配及多语言标题说明。
-- 提供模组自动发现、游戏内开关和配置持久化。
+- 自动发现文件夹和 ZIP 模组，可在游戏内启用或停用，并保存配置。
+- 支持触屏模拟鼠标、部分 REPENTOGON（忏悔龙）扩展接口，以及联机和每日挑战。
 - 完整安装包包含核心、配套资源及兼容层自身全部补丁，无需单独安装补丁。
 
 | 补丁目录（`atmosphere/nro_patches/` 下） | 用途 |
@@ -31,7 +32,7 @@
 下载中文包 [isaac-runtime-v2.1.2-zh-CN.zip](https://github.com/granule256/isaac-mod-runtime/releases/download/v2.1.2/isaac-runtime-v2.1.2-zh-CN.zip) 或英文包 [isaac-runtime-v2.1.2-en.zip](https://github.com/granule256/isaac-mod-runtime/releases/download/v2.1.2/isaac-runtime-v2.1.2-en.zip)。每个包内仅附对应语言的 `INSTALL.txt`，不包含游戏、Atmosphère 或第三方模组。版本更新记录见 [Releases](https://github.com/granule256/isaac-mod-runtime/releases)。
 
 1. 准备已配置大气层的设备和受支持的游戏构建，备份存档并完全关闭游戏。
-2. 解压安装包，将整个 `atmosphere/` 文件夹复制到 SD 卡根目录，合并目录并覆盖同名文件。核心、资源和补丁一起安装，避免混用版本。
+2. 安装或升级时都要**解压兼容层安装包**，将整个 `atmosphere/` 文件夹复制到 SD 卡根目录，合并目录并覆盖同名文件。不要只替换核心文件。
 3. 启动游戏，确认兼容层说明显示 `v2.1.2`。
 4. 将模组的完整文件夹或单个模组的 ZIP 直接放入以下目录：
 
@@ -47,15 +48,29 @@
 
 ## 游戏内说明
 
-在标题画面右上角的「兼容层设置」中，可分别切换三重缓冲和自动补帧。首次使用时三重缓冲默认开启，自动补帧默认关闭。更改后完全退出并重启游戏。自动补帧为实验性功能，不提高游戏逻辑帧率。
-
 左右方向、摇杆或 L/R 翻页。首次启动或版本更新后，读完全部页面，再长按 B 关闭；同版本后续启动默认收起。在标题画面右下角选择“兼容层说明”并按 A 可重新打开，手动打开后可在任意页点按 B 关闭。
+
+### 显示设置
+
+在标题画面右上角打开「兼容层设置」。**三重缓冲和自动补帧默认均开启**，可独立切换。升级保留已保存的选择。更改任一选项后，请完全退出并重启游戏。
+
+| 选项 | 作用与使用建议 |
+| --- | --- |
+| 三重缓冲 | 增加一个画面缓冲区，减少等待画面提交的时间，同时占用更多显存。若更在意输入延迟，可单独关闭并比较手感。 |
+| 自动补帧（实验性） | 根据渲染负载按需生成画面，不提高游戏逻辑帧率。若快速移动时出现重影，可只关闭补帧。 |
+
+### 操作与联网
+
+- **触摸操作**：启用模组后，单指点按或按住拖动，双指轻点模拟右键。四指长按约 0.7 秒切换触控板模式；五指长按约 1 秒切换触摸瞄准（默认关闭）。手柄输入优先。
+- **忏悔龙扩展**：需要扩展接口的模组可在设置中开启此项，重启生效。双指滑动模拟滚轮也需要此项。更多操作见「兼容层设置 → 使用说明」。
+- **联机与每日挑战**：联机或参加正式每日挑战前，开启联网模式，关闭模组与控制台并重启游戏。关闭联网模式后，可在主菜单按 X 带模组进行每日练习。
 
 ## 兼容性与已知问题
 
 已有部分功能验证记录的模组包括 EID、Mod Config Menu、MinimapAPI、StageAPI、GoodTrip、Planetarium Chance、MusicModCallback、TimeMachine 和 Watch out, laser!，不代表其全部功能、版本或组合均已通过。
 
 - 部分 API 行为、回调时机、自定义角色和多模组组合仍需进一步验证。
+- 《大地巡礼》的弹壳脚本可能因缺少 `GetLayerID()` 报错。
 - 重负载场景可能出现长帧，不保证所有场景稳定满帧。
 
 加载成功或零报错不代表模组完整兼容。反馈问题时请提供发行版本、模组版本、触发步骤、预期与实际行为，以及清除私人信息后的日志。
@@ -105,7 +120,8 @@ The current stable version is **v2.1.2**, targeting the supported **1.7.9b** gam
 
 - Adaptations for `Isaac`, `Game`, `Level`, `Room`, entities, item configuration, input and audio.
 - Support for sprites, fonts, layers, custom shader adaptations and multilingual title notices.
-- Automatic mod discovery, in-game mod toggles and configuration persistence.
+- Automatic discovery of mod folders and ZIPs, in-game toggles and saved settings.
+- Touchscreen mouse controls, a subset of REPENTOGON APIs, online play and Daily Runs.
 - One complete installation containing the core, supporting resources and all compatibility-layer patches.
 
 | Patch directory under `atmosphere/nro_patches/` | Purpose |
@@ -122,7 +138,7 @@ The timing fix does not imply a general rendering frame-rate improvement. Patche
 Download the [Chinese package](https://github.com/granule256/isaac-mod-runtime/releases/download/v2.1.2/isaac-runtime-v2.1.2-zh-CN.zip) or the [English package](https://github.com/granule256/isaac-mod-runtime/releases/download/v2.1.2/isaac-runtime-v2.1.2-en.zip). Each package includes only the matching `INSTALL.txt`; the game, Atmosphère and third-party mods are not bundled. See [Releases](https://github.com/granule256/isaac-mod-runtime/releases) for version changes.
 
 1. Use an NX device configured for Atmosphère and the supported game build. Back up your saves and fully close the game.
-2. Extract the package and copy its entire `atmosphere/` folder to the SD card root. Merge folders and overwrite matching files. Install the core, resources and patches together and avoid mixing versions.
+2. For both new installations and upgrades, **extract the runtime package** and copy its entire `atmosphere/` folder to the SD card root. Merge folders and overwrite matching files. Do not replace the core alone.
 3. Launch the game and check that the runtime notice displays `v2.1.2`.
 4. Place each complete mod folder or single-mod ZIP directly in the following directory:
 
@@ -138,15 +154,29 @@ The package includes `atmosphere/contents/010021C000B6A000/exefs/isaac_runtime_s
 
 ## In-game notice
 
-Open Runtime Settings at the top right of the title screen to toggle triple buffering and frame generation independently. Triple buffering defaults to on and frame generation to off. Fully close and restart the game after changing either setting. Frame generation is experimental and does not increase the game logic rate.
-
 Use left/right, the stick or L/R to turn pages. On first launch or after an update, read every page and hold B to close it. Later launches of the same version leave it closed by default. Select the notice entry at the bottom right of the title screen and press A to reopen it; when opened manually, press B on any page to close it.
+
+### Display settings
+
+Open Runtime Settings at the top right of the title screen. **Triple buffering and frame generation are both on by default.** You can toggle them independently. Updates preserve saved choices. Fully close and restart the game after changing either option.
+
+| Option | Effect and usage |
+| --- | --- |
+| Triple buffering | Uses an extra frame buffer to reduce waits when presenting frames, at the cost of more graphics memory. If input latency matters most, try turning it off and compare responsiveness. |
+| Frame generation (experimental) | Generates extra frames as needed under load without increasing the game logic rate. If you notice ghosting during fast movement, try turning off only frame generation. |
+
+### Controls and online play
+
+- **Touch controls:** With mods enabled, tap or drag with one finger, or tap with two fingers to right-click. Hold four fingers for about 0.7 seconds to toggle touchpad mode or five fingers for about one second to toggle touch aiming (off by default). Controller input takes priority.
+- **REPENTOGON:** Enable this option and restart for mods that require extensions. Two-finger scrolling also requires it. For more controls, see Runtime Settings → How to play.
+- **Online play and Daily Runs:** Enable online mode, disable mods and the console, then restart before online play or ranked Daily Runs. With online mode off, press X at the main menu to practice the Daily Run with mods.
 
 ## Compatibility and known issues
 
 Partial validation records exist for EID, Mod Config Menu, MinimapAPI, StageAPI, GoodTrip, Planetarium Chance, MusicModCallback, TimeMachine and Watch out, laser! These records do not certify every feature, version or combination.
 
 - Some API behavior, callback timing, custom characters and mod combinations need further testing.
+- The cartridge case script in Arknights: Terra, a Journey may report a missing `GetLayerID()` method.
 - Heavy workloads may produce long frames; stable full frame rate is not guaranteed in every scene.
 
 Successful loading or zero logged errors does not prove full compatibility. For bug reports, include the release version, mod version, reproduction steps, expected and actual behavior, and logs with private information removed.

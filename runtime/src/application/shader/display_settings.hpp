@@ -6,7 +6,7 @@ namespace isaac::runtime {
 
 struct DisplayOptions {
     bool triple{true};
-    bool generation{};
+    bool generation{true};
 
     bool Decode(std::string_view text) noexcept {
         if (text.size() != 2 || (text[0] != '2' && text[0] != '3') ||
