@@ -8,7 +8,7 @@
 
 面向 NX 版《以撒的结合：忏悔》的 PC Lua 模组兼容层，提供模组菜单、游戏 API、回调、资源加载与配置持久化，尽可能保留原模组的调用方式和行为。
 
-当前正式版为 **v2.0.0**，目标游戏版本为 **1.7.9b** 的指定构建。兼容层免费，核心源码已开源，赞赏自愿且不影响使用。为防止倒卖，公告部分的代码未开源。
+当前正式版为 **v2.1.2**，目标游戏版本为 **1.7.9b** 的指定构建。兼容层免费，核心源码已开源，赞赏自愿且不影响使用。为防止倒卖，公告部分的代码未开源。
 
 ## 功能
 
@@ -28,22 +28,26 @@
 
 ## 下载与安装
 
-下载中文包 [isaac-runtime-v2.0.0-zh-CN.zip](https://github.com/granule256/isaac-mod-runtime/releases/download/v2.0.0/isaac-runtime-v2.0.0-zh-CN.zip) 或英文包 [isaac-runtime-v2.0.0-en.zip](https://github.com/granule256/isaac-mod-runtime/releases/download/v2.0.0/isaac-runtime-v2.0.0-en.zip)。每个包内仅附对应语言的 `INSTALL.txt`，不包含游戏、Atmosphère 或第三方模组。版本更新记录见 [Releases](https://github.com/granule256/isaac-mod-runtime/releases)。
+下载中文包 [isaac-runtime-v2.1.2-zh-CN.zip](https://github.com/granule256/isaac-mod-runtime/releases/download/v2.1.2/isaac-runtime-v2.1.2-zh-CN.zip) 或英文包 [isaac-runtime-v2.1.2-en.zip](https://github.com/granule256/isaac-mod-runtime/releases/download/v2.1.2/isaac-runtime-v2.1.2-en.zip)。每个包内仅附对应语言的 `INSTALL.txt`，不包含游戏、Atmosphère 或第三方模组。版本更新记录见 [Releases](https://github.com/granule256/isaac-mod-runtime/releases)。
 
 1. 准备已配置大气层的设备和受支持的游戏构建，备份存档并完全关闭游戏。
 2. 解压安装包，将整个 `atmosphere/` 文件夹复制到 SD 卡根目录，合并目录并覆盖同名文件。核心、资源和补丁一起安装，避免混用版本。
-3. 启动游戏，确认兼容层说明显示 `v1.3.0`。
-4. 将每个模组的完整文件夹单独放入以下目录，避免多套一层文件夹：
+3. 启动游戏，确认兼容层说明显示 `v2.1.2`。
+4. 将模组的完整文件夹或单个模组的 ZIP 直接放入以下目录：
 
    ```text
    SD:/atmosphere/contents/010021C000B6A000/romfs/isaac_mods/mods/
    ```
+
+   两种格式可混用。ZIP 需为未加密的存储或 Deflate 格式，每包只放一个模组。同名模组文件夹优先，更新 ZIP 时请先移走旧的同名文件夹。
 
    安装或更换模组前先完全关闭游戏，再重新启动并通过游戏内模组菜单管理开关。
 
 包内 `atmosphere/contents/010021C000B6A000/exefs/isaac_runtime_sha256.md` 记录核心 `subsdk9` 的版本、构建号、大小与 SHA-256，可用于核对安装文件。
 
 ## 游戏内说明
+
+在标题画面右上角的「兼容层设置」中，可分别切换三重缓冲和自动补帧。首次使用时三重缓冲默认开启，自动补帧默认关闭。更改后完全退出并重启游戏。自动补帧为实验性功能，不提高游戏逻辑帧率。
 
 左右方向、摇杆或 L/R 翻页。首次启动或版本更新后，读完全部页面，再长按 B 关闭；同版本后续启动默认收起。在标题画面右下角选择“兼容层说明”并按 A 可重新打开，手动打开后可在任意页点按 B 关闭。
 
@@ -65,7 +69,7 @@
 | [`tools/`](tools/) | 构建、打包和验证工具 |
 | [`tests/`](tests/) | 工具及跨模块测试 |
 
-从当前源码构建的运行时支持直接读写 SD 卡；须一并安装生成的 `main.npdm`，以提供 SD 权限。MCM 等模组配置及兼容层设置写入 `SD:/switch/isaac-runtime/users/<账号标识>/`，保留存档槽隔离；首次读取时迁移缺少的旧配置，原存档文件保留。
+从当前源码构建的运行时支持直接读写 SD 卡；须一并安装生成的 `main.npdm`，以提供 SD 权限。显示设置保存在 `SD:/switch/isaac-runtime/display.txt`，MCM 等模组配置写入 `SD:/switch/isaac-runtime/users/<账号标识>/`，保留存档槽隔离；首次读取时迁移缺少的旧配置，原存档文件保留。
 
 模组和可选的 `manifest.json` 清单只从游戏的 `romfs/isaac_mods/` 目录读取。若此前将 `isaac_mods` 放在 SD 卡根目录，请在游戏关闭时将其内容合并到该目录。
 
@@ -95,7 +99,7 @@ QQ群：**1124953430** · [Discord](https://discord.gg/JMQc2jMsve)。也可通�
 
 A community runtime for running PC Lua mods in **The Binding of Isaac: Repentance on NX**. It provides a mod menu, game APIs, callbacks, resource loading and configuration persistence while aiming to preserve original mod calls and behavior.
 
-The current stable version is **v2.0.0**, targeting the supported **1.7.9b** game build. The layer is free and its core source is public; donations are optional and do not affect access. To prevent resale, the notice-related code is not open source.
+The current stable version is **v2.1.2**, targeting the supported **1.7.9b** game build. The layer is free and its core source is public; donations are optional and do not affect access. To prevent resale, the notice-related code is not open source.
 
 ## Features
 
@@ -115,22 +119,26 @@ The timing fix does not imply a general rendering frame-rate improvement. Patche
 
 ## Download and install
 
-Download the [Chinese package](https://github.com/granule256/isaac-mod-runtime/releases/download/v2.0.0/isaac-runtime-v2.0.0-zh-CN.zip) or the [English package](https://github.com/granule256/isaac-mod-runtime/releases/download/v2.0.0/isaac-runtime-v2.0.0-en.zip). Each package includes only the matching `INSTALL.txt`; the game, Atmosphère and third-party mods are not bundled. See [Releases](https://github.com/granule256/isaac-mod-runtime/releases) for version changes.
+Download the [Chinese package](https://github.com/granule256/isaac-mod-runtime/releases/download/v2.1.2/isaac-runtime-v2.1.2-zh-CN.zip) or the [English package](https://github.com/granule256/isaac-mod-runtime/releases/download/v2.1.2/isaac-runtime-v2.1.2-en.zip). Each package includes only the matching `INSTALL.txt`; the game, Atmosphère and third-party mods are not bundled. See [Releases](https://github.com/granule256/isaac-mod-runtime/releases) for version changes.
 
 1. Use an NX device configured for Atmosphère and the supported game build. Back up your saves and fully close the game.
 2. Extract the package and copy its entire `atmosphere/` folder to the SD card root. Merge folders and overwrite matching files. Install the core, resources and patches together and avoid mixing versions.
-3. Launch the game and check that the runtime notice displays `v1.3.0`.
-4. Place each complete mod folder in the following directory without an extra nested folder:
+3. Launch the game and check that the runtime notice displays `v2.1.2`.
+4. Place each complete mod folder or single-mod ZIP directly in the following directory:
 
    ```text
    SD:/atmosphere/contents/010021C000B6A000/romfs/isaac_mods/mods/
    ```
+
+   Folders and ZIPs can coexist. Use one mod per unencrypted ZIP with stored or Deflate entries. A folder with the same mod name takes priority, so move the old folder out before switching to a ZIP.
 
    Fully close the game before installing or changing mods, then restart it and manage mod toggles from the in-game menu.
 
 The package includes `atmosphere/contents/010021C000B6A000/exefs/isaac_runtime_sha256.md`, recording the version, build, size and SHA-256 of `subsdk9` for file verification.
 
 ## In-game notice
+
+Open Runtime Settings at the top right of the title screen to toggle triple buffering and frame generation independently. Triple buffering defaults to on and frame generation to off. Fully close and restart the game after changing either setting. Frame generation is experimental and does not increase the game logic rate.
 
 Use left/right, the stick or L/R to turn pages. On first launch or after an update, read every page and hold B to close it. Later launches of the same version leave it closed by default. Select the notice entry at the bottom right of the title screen and press A to reopen it; when opened manually, press B on any page to close it.
 
@@ -152,7 +160,7 @@ Successful loading or zero logged errors does not prove full compatibility. For 
 | [`tools/`](tools/) | Build, packaging and verification tools |
 | [`tests/`](tests/) | Tool and cross-module tests |
 
-Runtime builds from the current source support direct SD access. Install the generated `main.npdm` alongside the core to grant SD permission. Mod configuration, including MCM, and runtime settings are stored under `SD:/switch/isaac-runtime/users/<account-id>/`, preserving save-slot isolation. Missing configuration is migrated on first read; original save files are retained.
+Runtime builds from the current source support direct SD access. Install the generated `main.npdm` alongside the core to grant SD permission. Display settings are saved in `SD:/switch/isaac-runtime/display.txt`. Mod settings, including MCM, are stored under `SD:/switch/isaac-runtime/users/<account-id>/`, preserving save-slot isolation. Missing configuration is migrated on first read; original save files are retained.
 
 Mods and the optional `manifest.json` are read only from the game's `romfs/isaac_mods/` directory. If you previously kept `isaac_mods` at the SD card root, close the game and merge its contents into that directory.
 
