@@ -95,7 +95,17 @@ int main() {
         Check(state.ConsumeAction() == Action::ToggleConsole, "console row toggles first");
         Press(state, Up);
         Press(state, Up);
-        Check(state.selected() == Row::Console, "up from top does not leave the two rows");
+        Check(state.selected() == Row::Console, "up from top stays on Console");
+        Press(state, Down);
+        Press(state, Down);
+        Press(state, Down);
+        Press(state, Confirm);
+        Check(state.ConsumeAction() == Action::ToggleTripleBuffer, "toggle triple buffering");
+        Press(state, Down);
+        Press(state, Confirm);
+        Check(state.ConsumeAction() == Action::ToggleFrameGeneration, "toggle frame generation");
+        Press(state, Down);
+        Check(state.selected() == Row::Guide, "guide follows the display options");
         state.Tick(false, false, false, Right);
         Check(!state.open() && state.focus() == Focus::None,
               "leaving title fully resets modal and focus");
@@ -131,6 +141,14 @@ int main() {
         rgon.repentogonPending = true;
         Check(DisplayValueFor(rgon, Row::Repentogon) == DisplayValue::OffPending,
               "pending takes precedence over reload while saving");
+
+        SettingView display{};
+        display.displayAvailable = true;
+        display.tripleActive = true;
+        display.generationRequested = true;
+        Check(DisplayValueFor(display, Row::TripleBuffer) == DisplayValue::OffReload &&
+              DisplayValueFor(display, Row::FrameGeneration) == DisplayValue::OnReload,
+              "display options have independent restart states");
     }
     Check(std::strcmp(EntryLabel(0), "Runtime Settings") == 0,
           "English entry uses Runtime Settings");
@@ -143,13 +161,13 @@ int main() {
           "reload state is explicit");
     Check(std::strcmp(ValueLabel(DisplayValue::SaveFailed, 0), "Save failed") == 0,
           "save failure is explicit");
-    Check(kRuntimeSettingsLayout.rowY[0] < kRuntimeSettingsLayout.rowY[1] &&
-              kRuntimeSettingsLayout.titleY < kRuntimeSettingsLayout.rowY[0] &&
-              kRuntimeSettingsLayout.rowY[1] < kRuntimeSettingsLayout.footerY,
-          "modal layout order is title, Console, REPENTOGON, footer");
-    Check(kRuntimeSettingsLayout.paperScale > 0.0F &&
-              kRuntimeSettingsLayout.paperScale < 1.0F,
-          "settings reuse the notice paper as a smaller modal");
+    float previousY = kRuntimeSettingsLayout.titleY;
+    for (float y : kRuntimeSettingsLayout.rowY) {
+        Check(y > previousY, "settings rows follow the title in order");
+        previousY = y;
+    }
+    Check(previousY < kRuntimeSettingsLayout.footerY, "footer follows all settings");
+    Check(kRuntimeSettingsLayout.textScale == 1.0F, "text stays at native size");
     const float halfPaperHeight = 88.0F * kRuntimeSettingsLayout.paperScale;
     Check(kRuntimeSettingsLayout.titleY > -halfPaperHeight &&
               kRuntimeSettingsLayout.footerY < halfPaperHeight,
